@@ -1,4 +1,4 @@
-import { AlertTriangle, Info, Sparkles, User } from "lucide-react";
+import { AlertTriangle, Image as ImageIcon, Info, Sparkles, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ChatMessage, ContentBlock } from "@shared/protocol";
 import type { ToolExecution } from "@/stores/useAgentStore";
@@ -21,6 +21,12 @@ export function MessageBubble({ message, toolExec }: MessageBubbleProps) {
           </Avatar>
           <div className="selectable min-w-0 flex-1 whitespace-pre-wrap break-words pt-0.5 text-[13.5px] leading-relaxed">
             {message.text}
+            {message.images > 0 && (
+              <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-muted/70">
+                <ImageIcon size={11} />
+                图片 ×{message.images}
+              </span>
+            )}
           </div>
         </div>
       );

@@ -9,6 +9,7 @@ import type {
   SessionState,
   SessionStats,
   SessionSummary,
+  WireImage,
   SlashCommand,
 } from "./protocol";
 
@@ -35,7 +36,7 @@ export type LogLevel = "info" | "warn" | "error";
 export type AgentRequest =
   | { id: number; cmd: "init"; options: AgentInitOptions }
   | { id: number; cmd: "state" }
-  | { id: number; cmd: "prompt"; text: string; streamingBehavior?: "steer" | "followUp" }
+  | { id: number; cmd: "prompt"; text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[] }
   | { id: number; cmd: "abort" }
   | { id: number; cmd: "newSession" }
   | { id: number; cmd: "switchSession"; sessionPath: string }

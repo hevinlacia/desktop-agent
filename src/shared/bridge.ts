@@ -11,6 +11,7 @@ import type {
   SessionStats,
   SessionSummary,
   SlashCommand,
+  WireImage,
   WindowMode,
 } from "./protocol";
 
@@ -85,7 +86,7 @@ export type CommandName = (typeof COMMANDS)[number];
 export interface CommandIO {
   agent_state: { args: null; result: SessionState };
   agent_send: {
-    args: { text: string; streamingBehavior?: "steer" | "followUp" };
+    args: { text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[] };
     result: PromptOutcome;
   };
   agent_abort: { args: null; result: void };

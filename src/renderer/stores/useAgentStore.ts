@@ -19,6 +19,7 @@ import type {
   SessionStats,
   Usage,
   WindowMode,
+  WireImage,
 } from "@shared/protocol";
 import { agentClient, cachedCommands, configClient, windowClient } from "@/services/agentClient";
 import { ensureGroups, openSession } from "@shared/session-groups";
@@ -87,7 +88,7 @@ interface AgentStore {
   // ---- actions ----
   bootstrap: () => Promise<void>;
   applyEvent: (event: AgentEvent) => void;
-  send: (text: string) => Promise<void>;
+  send: (text: string, images?: WireImage[]) => Promise<void>;
   abort: () => Promise<void>;
   newSession: () => Promise<void>;
   switchSession: (path: string) => Promise<void>;
@@ -410,9 +411,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
-  async send(text) {
+  async send(text, images) {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed && !images?.length) return;
     // 斜杠命令先查是不是扩展命令：扩展命令只是交互入口（弹窗、绑定、开关），pi 在
     // prompt() 里直接执行并回 "handled"，不跑模型。所以既不该把命令文本当成对话内容，
     // 也不该进入「等待模型响应」（REQ-338 复测）。
@@ -426,7 +427,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     } else {
       // 乐观插入用户消息：pi 不回传 user 事件，等 messageCommitted 会缺一条。
       set((s) => ({
-        messages: [...s.messages, userMessage(trimmed, stamp)],
+        messages: [...s.messages, userMessage(trimmed, stamp, images?.length ?? 0)],
         running: true,
         live: [],
       }));
@@ -435,6 +436,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       // 运行中继续发消息按 steer 排队，符合"边看边纠偏"的使用习惯。
       const outcome = await agentClient.send(trimmed, {
         streamingBehavior: get().running ? "steer" : undefined,
+        images,
       });
       if (outcome === "handled") {
         // 命令跑完了（没跑模型）：收工，并撕掉乐观插入的那条命令行。
@@ -777,8 +779,8 @@ function notice(text: string, level: "error" | "info" = "info"): ChatMessage {
   return { role: "notice", text, timestamp: Date.now(), ...(level === "error" ? { level } : {}) };
 }
 
-function userMessage(text: string, timestamp: number): ChatMessage {
-  return { role: "user", text, images: 0, timestamp };
+function userMessage(text: string, timestamp: number, images = 0): ChatMessage {
+  return { role: "user", text, images, timestamp };
 }
 
 /**

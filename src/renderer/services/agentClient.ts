@@ -10,6 +10,7 @@ import type {
   PromptOutcome,
   SessionSummary,
   SlashCommand,
+  WireImage,
   WindowMode,
 } from "@shared/protocol";
 import type { CommandIO, CommandName, EventChannel, EventPayloads, IpcResult } from "@shared/bridge";
@@ -67,8 +68,8 @@ export function onMaximizedChanged(handler: (maximized: boolean) => void): () =>
 
 export const agentClient = {
   state: () => call("agent_state"),
-  send: (text: string, opts?: { streamingBehavior?: "steer" | "followUp" }): Promise<PromptOutcome> =>
-    call("agent_send", { text, streamingBehavior: opts?.streamingBehavior }),
+  send: (text: string, opts?: { streamingBehavior?: "steer" | "followUp"; images?: WireImage[] }): Promise<PromptOutcome> =>
+    call("agent_send", { text, streamingBehavior: opts?.streamingBehavior, images: opts?.images }),
   abort: () => call("agent_abort"),
   newSession: () => call("agent_new_session"),
   switchSession: (sessionPath: string) => call("agent_switch_session", { sessionPath }),

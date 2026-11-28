@@ -18,6 +18,7 @@ import type {
   SessionStats,
   SessionSummary,
   SlashCommand,
+  WireImage,
 } from "../shared/protocol";
 import type { AgentInitOptions, AgentRequest, AgentStatus, AgentToMain, LogLevel } from "../shared/agentIpc";
 
@@ -204,12 +205,13 @@ export class AgentProcess {
     return this.send<SessionState>((id) => ({ id, cmd: "state" }));
   }
 
-  prompt(text: string, streamingBehavior?: "steer" | "followUp") {
+  prompt(text: string, streamingBehavior?: "steer" | "followUp", images?: WireImage[]) {
     return this.send<PromptOutcome>((id) => ({
       id,
       cmd: "prompt",
       text,
       ...(streamingBehavior ? { streamingBehavior } : {}),
+      ...(images?.length ? { images } : {}),
     }));
   }
 

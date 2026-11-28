@@ -65,6 +65,12 @@ export interface Usage {
   costTotal: number;
 }
 
+/** 线上传输的图片附件（base64 无 data: 前缀；host 侧转成 pi 的 ImageContent）。 */
+export interface WireImage {
+  data: string;
+  mimeType: string;
+}
+
 /** 会话消息（已归一，前端直接渲染）。 */
 export type ChatMessage =
   | { role: "user"; text: string; images: number; timestamp: number }

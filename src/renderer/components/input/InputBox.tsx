@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Expand, Loader2, Square } from "lucide-react";
+import { ArrowUp, Expand, Loader2, Square, X } from "lucide-react";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cachedCommands, windowClient } from "@/services/agentClient";
-import type { SlashCommand } from "@shared/protocol";
+import { addImages, imageFilesFromDataTransfer, type PendingImage } from "@/lib/images";
+import type { SlashCommand, WireImage } from "@shared/protocol";
 import { CommandSuggestions } from "./CommandSuggestions";
 import { cn } from "@/lib/utils";
 
@@ -29,6 +30,8 @@ export function InputBox({ compact }: { compact: boolean }) {
   const [commands, setCommands] = useState<CommandCache | null>(null);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  /** 待发送的图片附件：粘贴/拖入后先挂在这儿（输入框上方缩略图），随文字一起发送。 */
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const send = useAgentStore((s) => s.send);
   const abort = useAgentStore((s) => s.abort);
   const running = useAgentStore((s) => s.running);
@@ -110,11 +113,21 @@ export function InputBox({ compact }: { compact: boolean }) {
 
   const submit = async () => {
     const value = text.trim();
-    if (!value) return;
+    if (!value && pendingImages.length === 0) return;
+    const images: WireImage[] = pendingImages.map((p) => ({ data: p.data, mimeType: p.mimeType }));
     setText("");
-    await send(value);
+    setPendingImages([]);
+    await send(value, images);
     // 发送后切到完整形态，否则紧凑窗看不到回答。
     if (mode === "compact") void setMode("full");
+  };
+
+  /** 粘贴/拖入的图片先入附件区（不直接发送），文字照常输入。 */
+  const attachImages = async (files: File[]) => {
+    if (files.length === 0) return;
+    const { list, rejected } = await addImages(pendingImages, files);
+    setPendingImages(list);
+    for (const reason of rejected) useAgentStore.getState().pushNotice(reason);
   };
 
   /** 把输入框替换成「/命令名 」，光标留在后面等用户补参数。回车提交仍由 pi 识别命令。 */
@@ -130,6 +143,29 @@ export function InputBox({ compact }: { compact: boolean }) {
     <div className={cn("relative shrink-0", compact ? "px-2 pt-1.5 pb-1" : "px-3 pt-1.5 pb-3")}>
       {open && (
         <CommandSuggestions items={matches} active={active} onPick={acceptCommand} containerRef={popupRef} />
+      )}
+      {pendingImages.length > 0 && (
+        <div className="mb-1 flex flex-wrap items-center gap-1.5 px-1">
+          {pendingImages.map((img) => (
+            <div key={img.id} className="group relative">
+              <img
+                src={img.preview}
+                alt={img.name ?? "待发送图片"}
+                title={img.name}
+                className="size-11 rounded-md border border-border-subtle object-cover"
+              />
+              <button
+                type="button"
+                title="移除"
+                onClick={() => setPendingImages((list) => list.filter((p) => p.id !== img.id))}
+                className="absolute -right-1.5 -top-1.5 grid size-4 place-items-center rounded-full bg-danger text-white shadow-sm transition hover:bg-danger/85"
+              >
+                <X size={9} strokeWidth={3} />
+              </button>
+            </div>
+          ))}
+          <span className="text-[10.5px] text-ink-muted/60">随下一条消息一起发送</span>
+        </div>
       )}
       <div className="rounded-2xl border border-border-subtle bg-surface-raised shadow-sm">
         <div className={cn("px-3", compact ? "pt-1.5" : "pt-2")}>
@@ -170,8 +206,29 @@ export function InputBox({ compact }: { compact: boolean }) {
                 void windowClient.hide();
               }
             }}
+            onPaste={(e) => {
+              const files = imageFilesFromDataTransfer(e.clipboardData);
+              if (files.length > 0) {
+                // 有图片时接管粘贴（图片不进文本框）；纯文本粘贴走默认行为。
+                e.preventDefault();
+                void attachImages(files);
+              }
+            }}
+            onDragOver={(e) => {
+              // 允许 drop 事件触发；拖的是纯文本时交给默认行为（拖字进输入框）。
+              if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+              e.preventDefault();
+            }}
+            onDrop={(e) => {
+              const files = imageFilesFromDataTransfer(e.dataTransfer);
+              if (files.length > 0 || Array.from(e.dataTransfer.types).includes("Files")) {
+                // 图片附件化；非图片文件吞掉，避免 Electron 默认行为导航走。
+                e.preventDefault();
+                void attachImages(files);
+              }
+            }}
             rows={1}
-            placeholder={running ? "运行中…回车可插入补充指令" : "问点什么，或 / 触发命令"}
+            placeholder={running ? "运行中…回车可插入补充指令" : pendingImages.length > 0 ? "补充说明后回车发送…" : "问点什么，可粘贴图片，或 / 触发命令"}
             className="selectable max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none placeholder:text-ink-muted/60"
             spellCheck={false}
           />
@@ -197,7 +254,7 @@ export function InputBox({ compact }: { compact: boolean }) {
                 <Square size={11} className="fill-current" />
               </RoundButton>
             ) : (
-              <RoundButton label="发送" onClick={() => void submit()} disabled={!text.trim()} tone="accent">
+              <RoundButton label="发送" onClick={() => void submit()} disabled={!text.trim() && pendingImages.length === 0} tone="accent">
                 <ArrowUp size={14} strokeWidth={2.5} />
               </RoundButton>
             )}

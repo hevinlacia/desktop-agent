@@ -22,6 +22,7 @@ import type {
   SessionStats,
   SessionSummary,
   SlashCommand,
+  WireImage,
 } from "@shared/protocol";
 import type { AgentInitOptions, AgentRequest, LogLevel } from "@shared/agentIpc";
 import type { EarlierMessagesResult } from "@shared/protocol";
@@ -295,7 +296,7 @@ export class AgentHost {
       case "state":
         return this.state();
       case "prompt":
-        return this.prompt(req.text, req.streamingBehavior);
+        return this.prompt(req.text, req.streamingBehavior, req.images);
       case "abort":
         await this.session.abort();
         return null;
@@ -387,7 +388,11 @@ export class AgentHost {
    * `prompt()` 在整轮运行结束后才 resolve，所以用 `preflightResult` 尽早拿到受理结果：
    * started = 已开跑；queued = 排队（steer / followUp）；handled = 被扩展命令直接处理。
    */
-  private prompt(text: string, streamingBehavior?: "steer" | "followUp"): Promise<PromptOutcome> {
+  private prompt(
+    text: string,
+    streamingBehavior?: "steer" | "followUp",
+    images?: WireImage[],
+  ): Promise<PromptOutcome> {
     return new Promise<PromptOutcome>((resolve) => {
       let done = false;
       const settle = (outcome: PromptOutcome) => {
@@ -396,8 +401,14 @@ export class AgentHost {
           resolve(outcome);
         }
       };
+      // 线上格式转 pi 的 ImageContent：base64 无 data: 前缀，type 恒为 "image"。
+      const attachments = images?.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }));
       this.session
-        .prompt(text, { streamingBehavior, preflightResult: (disposition) => settle(disposition) })
+        .prompt(text, {
+          streamingBehavior,
+          preflightResult: (disposition) => settle(disposition),
+          ...(attachments?.length ? { images: attachments } : {}),
+        })
         .then(
           () => settle("started"),
           (err: unknown) => {

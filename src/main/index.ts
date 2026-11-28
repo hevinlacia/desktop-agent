@@ -219,7 +219,7 @@ async function boot(): Promise<void> {
 function createHandlers(): CommandHandlers {
   return {
     agent_state: () => agent.state(),
-    agent_send: ({ text, streamingBehavior }) => agent.prompt(text, streamingBehavior),
+    agent_send: ({ text, streamingBehavior, images }) => agent.prompt(text, streamingBehavior, images),
     agent_abort: () => agent.abort(),
     agent_new_session: () => agent.newSession(),
     agent_switch_session: ({ sessionPath }) => agent.switchSession(sessionPath),

@@ -80,11 +80,14 @@ describe("removeGroup / setActiveGroup", () => {
 });
 
 describe("openSession / closeSession", () => {
-  it("打开放到最前；重复打开只挪位置不重复", () => {
-    let state = openSession(base(), "wms-1", "/s/c.jsonl");
+  it("新会话置顶追加", () => {
+    const state = openSession(base(), "wms-1", "/s/c.jsonl");
     expect(state.openSessions["wms-1"]).toEqual(["/s/c.jsonl", "/s/a.jsonl", "/s/b.jsonl"]);
-    state = openSession(state, "wms-1", "/s/b.jsonl");
-    expect(state.openSessions["wms-1"]).toEqual(["/s/b.jsonl", "/s/c.jsonl", "/s/a.jsonl"]);
+  });
+
+  it("打开已打开的会话：顺序不变且返回原引用（openInApp 靠它跳过 persist）", () => {
+    const state = base();
+    expect(openSession(state, "wms-1", "/s/b.jsonl")).toBe(state);
   });
 
   it("关闭只从清单移除，不影响其它分组", () => {

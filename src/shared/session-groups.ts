@@ -98,10 +98,11 @@ export function setActiveGroup(state: GroupState, groupId: string): GroupState {
   return { ...state, activeGroupId: groupId };
 }
 
-/** 打开一个会话：放到清单最前（最近活跃在前），重复打开只挪位置。 */
+/** 打开一个会话：清单里没有才置顶追加（新会话在最上）；已打开的不挪位置——切换不改展示顺序，否则点击后行跳走、像没点上。 */
 export function openSession(state: GroupState, groupId: string, sessionPath: string): GroupState {
   const current = state.openSessions[groupId] ?? [];
-  const next = [sessionPath, ...current.filter((p) => p !== sessionPath)];
+  if (current.includes(sessionPath)) return state;
+  const next = [sessionPath, ...current];
   return { ...state, openSessions: { ...state.openSessions, [groupId]: next } };
 }
 

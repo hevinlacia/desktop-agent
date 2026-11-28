@@ -61,6 +61,8 @@ interface AgentStore {
   hasOlder: boolean;
   /** 正在拉更早的消息。 */
   loadingOlder: boolean;
+  /** 池内各会话的运行状态（key = sessionFile，内存会话退化为 sessionId）：侧栏状态点用。 */
+  sessionStatuses: Record<string, { running: boolean; permission: boolean }>;
   stats: SessionStats | null;
   lastUsage: Usage | null;
 
@@ -176,6 +178,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   olderMessages: [],
   hasOlder: false,
   loadingOlder: false,
+  sessionStatuses: {},
 
   async bootstrap() {
     try {
@@ -215,6 +218,16 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         messages: s.messages.filter((m) => m.role === "notice" && m.timestamp >= keepFrom),
       }));
       void get().refreshSession();
+      return;
+    }
+    if (event.type === "sessionStatus") {
+      // 池内任意会话的状态广播：必须在 sessionId 过滤之前处理（后台会话的状态正是主体）。
+      set((s) => ({
+        sessionStatuses: {
+          ...s.sessionStatuses,
+          [event.sessionFile ?? event.sessionId]: { running: event.running, permission: event.waitingPermission },
+        },
+      }));
       return;
     }
     // 会话切换期间旧事件必须丢弃，否则会串到新会话视图里。
@@ -757,6 +770,8 @@ function hydrate(state: SessionState): Partial<AgentStore> {
     compacting: state.isCompacting,
     live: [],
     toolExec: {},
+    // 对话框跟着会话走：切回有待答对话框（如后台会话的权限确认）时重现，否则清空。
+    extensionUi: state.pendingUi ?? null,
   };
 }
 

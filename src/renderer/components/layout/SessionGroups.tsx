@@ -53,6 +53,7 @@ export function SessionGroups({ compact }: Props) {
   const saveConfig = useAgentStore((s) => s.saveConfig);
   const currentFile = useAgentStore((s) => s.sessionFile);
   const switchSession = useAgentStore((s) => s.switchSession);
+  const sessionStatuses = useAgentStore((s) => s.sessionStatuses);
   const newSession = useAgentStore((s) => s.newSession);
   /** 全局会话（历史会话不绑定 cwd，所以用跨目录列表）。当前 cwd 列表已并入全局，不再单独拉（REQ-344 ⑥）。 */
   const [allSessions, setAllSessions] = useState<SessionSummary[]>([]);
@@ -362,6 +363,7 @@ export function SessionGroups({ compact }: Props) {
               label={name}
               active={path === currentFile}
               subtitle={rawName ? name : undefined}
+              status={sessionStatuses[path]}
               onOpen={() => void openInApp(path)}
               onClose={() => void closeInApp(path)}
             />
@@ -585,18 +587,23 @@ function SessionRow({
   label,
   subtitle,
   active,
+  status,
   onOpen,
   onClose,
 }: {
   label: string;
   subtitle?: string;
   active?: boolean;
+  /** 池内实时状态：运行中绿点、申请权限黄点（REQ-346 修复轮四）。 */
+  status?: { running: boolean; permission: boolean };
   onOpen: () => void;
   onClose?: () => void;
 }) {
   return (
     <div
       data-session-row
+      data-status={status?.running ? "running" : status?.permission ? "permission" : undefined}
+      title={status?.permission ? "等待权限/输入" : status?.running ? "运行中" : undefined}
       className={cn(
         "group mb-0.5 flex items-center gap-1 rounded-md px-2 py-1 transition",
         active ? "bg-accent-soft" : "hover:bg-surface-raised",
@@ -609,6 +616,12 @@ function SessionRow({
         </span>
         {subtitle && <span className="shrink-0 text-[9.5px] text-ink-muted/50">{subtitle}</span>}
       </button>
+      {status?.permission && (
+        <span className="size-1.5 shrink-0 rounded-full bg-amber-400" title="申请权限/等待输入" />
+      )}
+      {status?.running && !status?.permission && (
+        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" title="运行中" />
+      )}
       {onClose && (
         <button
           type="button"

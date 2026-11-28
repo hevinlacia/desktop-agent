@@ -36,7 +36,12 @@ export type AgentEvent =
   | { type: "compaction"; sessionId: string; phase: "start" | "end"; reason?: string }
   | { type: "error"; sessionId: string; message: string }
   /** 需要用户在 UI 上作答的扩展对话框（权限确认等）。 */
-  | { type: "extensionUi"; sessionId: string; request: ExtensionUiRequest };
+  | { type: "extensionUi"; sessionId: string; request: ExtensionUiRequest }
+  /**
+   * 池内任意会话的运行状态变化（REQ-346 修复轮四）：后台会话的事件不转发，
+   * 只广播轻量状态，侧栏用它画运行中/申请权限的圆点。在 sessionId 过滤之前处理。
+   */
+  | { type: "sessionStatus"; sessionId: string; sessionFile: string | null; running: boolean; waitingPermission: boolean };
 
 /**
  * 对联合类型逐分支 Omit。直接 `Omit<联合, K>` 会把各分支揉成一个对象、丢掉判别字段。
@@ -123,6 +128,8 @@ export interface SessionState {
    * 更早的用 `agent_earlier_messages` 按页拉。
    */
   messagesTotal: number;
+  /** 当前会话有待答的扩展对话框（权限确认等）：切换回来时重新弹出，不丢。 */
+  pendingUi: ExtensionUiRequest | null;
 }
 
 /** `agent_earlier_messages` 的返回：从尾部往前数的第 `fromEnd + 1` 页更早的消息。 */

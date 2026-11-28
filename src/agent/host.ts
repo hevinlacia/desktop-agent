@@ -40,6 +40,11 @@ type ThinkingLevel = Parameters<AgentSession["setThinkingLevel"]>[0];
 interface PendingDialog {
   kind: ExtensionUiRequestBody["kind"];
   settle: (response: ExtensionUiResponse | "timeout") => void;
+  /** 发起对话框的会话：后台会话的权限申请要能归属到行（侧栏状态点）并在切回时重现。 */
+  sessionFile: string | null;
+  sessionId: string;
+  /** 原始请求（含 id）：state() 带回 pendingUi，切回会话时不丢对话框。 */
+  request: ExtensionUiRequestBody & { id: string };
 }
 
 export class AgentHost {
@@ -68,7 +73,7 @@ export class AgentHost {
 
   // ---- 会话常驻池（REQ-346） ---------------------------------------------
   /** sessionFile → 常驻运行时。最近用过的会话各持一个完整 runtime，池内切换≈0 成本。 */
-  private readonly pool = new Map<string, { runtime: AgentSessionRuntime; lastUsedAt: number }>();
+  private readonly pool = new Map<string, { runtime: AgentSessionRuntime; lastUsedAt: number; unsub?: () => void }>();
   /** 当前接线的会话文件（池 key；内存会话为 null）。 */
   private currentFile: string | null = null;
   private poolSize = clampPoolSize(Number.NaN);
@@ -103,7 +108,32 @@ export class AgentHost {
     });
     return { ...created, services, diagnostics: [] };
   };
-  private unsubscribe: (() => void) | undefined;
+  /** 上次广播的状态签名（key → sig）：状态没变不重复发。 */
+  private readonly statusCache = new Map<string, string>();
+
+  /** 池内运行时的订阅：当前会话事件照常转发渲染层；所有会话（含后台）都驱动状态广播。 */
+  private subscribeRuntime(rt: AgentSessionRuntime): () => void {
+    return rt.session.subscribe((event) => {
+      if (rt === this.runtime) {
+        for (const mapped of mapSessionEvent(event, rt.session.sessionId)) {
+          this.send({ kind: "event", event: mapped });
+        }
+      }
+      this.emitStatusValues(rt.session.sessionId, rt.session.sessionFile ?? null);
+    });
+  }
+
+  /** 广播一个会话的运行状态（去重）；running 不传时从池内 runtime 实时取。 */
+  private emitStatusValues(sessionId: string, sessionFile: string | null): void {
+    const rt = sessionFile ? this.pool.get(sessionFile)?.runtime : undefined;
+    const running = rt ? rt.session.isStreaming || rt.session.isCompacting : false;
+    const waitingPermission = [...this.pendingDialogs.values()].some((d) => d.sessionId === sessionId);
+    const key = sessionFile ?? sessionId;
+    const sig = JSON.stringify({ running, waitingPermission });
+    if (this.statusCache.get(key) === sig) return;
+    this.statusCache.set(key, sig);
+    this.send({ kind: "event", event: { type: "sessionStatus", sessionId, sessionFile, running, waitingPermission } });
+  }
   /** 上一次 rebind 时的会话 id：用来发现「不经过渲染进程的会话替换」（如扩展调 ctx.switchSession）。 */
   private lastSessionId: string | null = null;
 
@@ -143,10 +173,13 @@ export class AgentHost {
     if (this.currentFile && this.currentFile !== file) {
       const prev = this.pool.get(this.currentFile);
       // runtime 内部替换（新建/扩展切换/fork）：旧 session 对象已被 pi 销毁，池 key 跟着 runtime 挪到新文件。
-      if (prev?.runtime === rt) this.pool.delete(this.currentFile);
+      if (prev?.runtime === rt) {
+        prev.unsub?.(); // 旧 session 对象已销毁，它的订阅一起退掉
+        this.pool.delete(this.currentFile);
+      }
     }
     if (file) {
-      this.pool.set(file, { runtime: rt, lastUsedAt: Date.now() });
+      this.pool.set(file, { runtime: rt, lastUsedAt: Date.now(), unsub: this.subscribeRuntime(rt) });
       this.evictIfNeeded();
     }
     this.currentFile = file;
@@ -162,27 +195,19 @@ export class AgentHost {
     this.session = rt.session;
     this.runtime = rt;
 
-    // 先订阅再绑定扩展：session_start 处理器里产生的事件也要能送达；换接前先退订旧会话。
-    this.unsubscribe?.();
-    this.unsubscribe = this.session.subscribe((event) => {
-      for (const mapped of mapSessionEvent(event, this.session.sessionId)) {
-        this.send({ kind: "event", event: mapped });
-      }
-    });
-
-    // 扩展发起的切换（如 /resume-session 调 ctx.switchSession）不经过渲染进程，
-    // 渲染层不知道会话换了；不同步的话它会把新会话的事件全当成过期事件丢掉，
-    // 界面看起来就死了。这里主动广播一条 sessionReplaced 让渲染层重新 hydrate。
+    // 订阅在入池时已建（subscribeRuntime，当前+后台会话都在听）；这里只负责接线与会话替换广播。
     const previousSessionId = this.lastSessionId;
     this.lastSessionId = this.session.sessionId;
     if (previousSessionId && previousSessionId !== this.session.sessionId) {
+      // 扩展发起的切换（如 /resume-session 调 ctx.switchSession）不经过渲染进程，
+      // 渲染层不知道会话换了；不同步的话它会把新会话的事件全当成过期事件丢掉。
       this.emit({ type: "sessionReplaced", previousSessionId });
     }
 
     if (!opts?.bind) return;
-    // 先订阅再绑定扩展：session_start 处理器里产生的事件也要能送达。
     await this.session.bindExtensions({
-      uiContext: this.createUiContext(),
+      // uiContext 按「被绑定的会话」归属：后台会话的权限申请也能正确带上它自己的 sessionId。
+      uiContext: this.createUiContext(() => ({ id: rt.session.sessionId, file: rt.session.sessionFile ?? null })),
       // 与 pi 的 RPC 模式相同：告诉扩展「没有 TUI」。
       mode: "rpc",
       commandContextActions: {
@@ -238,7 +263,7 @@ export class AgentHost {
       if (rt !== this.runtime) return Promise.resolve();
       return this.rebind();
     });
-    this.pool.set(sessionPath, { runtime: rt, lastUsedAt: Date.now() });
+    this.pool.set(sessionPath, { runtime: rt, lastUsedAt: Date.now(), unsub: this.subscribeRuntime(rt) });
     this.evictIfNeeded();
     await this.wire(rt, { bind: true });
     this.lastModel = refOf(this.session.model);
@@ -250,24 +275,36 @@ export class AgentHost {
     while (this.pool.size > this.poolSize) {
       const victim = pickEvict(poolStates(this.pool), this.currentFile);
       if (!victim) return; // 全忙或只剩当前：允许暂时超员，忙会话不能杀
+      // 先取 entry 再删：disposeRuntime 靠它退订 + dispose（旧实现在删除后查找，永远拿到 undefined）。
+      const entry = this.pool.get(victim);
       this.pool.delete(victim);
-      void this.disposeRuntime(victim, "evict");
+      void this.disposeRuntime(victim, entry, "evict");
     }
   }
 
   private suspendIdle() {
     for (const key of pickIdle(poolStates(this.pool), this.currentFile, Date.now(), this.idleSuspendMs)) {
+      const entry = this.pool.get(key);
       this.pool.delete(key);
-      void this.disposeRuntime(key, "idle");
+      void this.disposeRuntime(key, entry, "idle");
     }
   }
 
-  private async disposeRuntime(key: string, reason: "evict" | "idle") {
-    const hit = this.pool.get(key);
+  private async disposeRuntime(
+    key: string,
+    entry: { runtime: AgentSessionRuntime; lastUsedAt: number; unsub?: () => void } | undefined,
+    reason: "evict" | "idle",
+  ) {
     try {
-      if (hit) {
+      if (entry) {
+        entry.unsub?.();
+        const sessionId = entry.runtime.session.sessionId;
+        const sessionFile = entry.runtime.session.sessionFile ?? null;
+        this.statusCache.delete(sessionFile ?? sessionId);
+        // 会话没了：状态归零，侧栏点熄灭。
+        this.send({ kind: "event", event: { type: "sessionStatus", sessionId, sessionFile, running: false, waitingPermission: false } });
         this.log("info", `挂起会话（${reason}）：${key}`);
-        await hit.runtime.dispose();
+        await entry.runtime.dispose();
       }
     } catch (err) {
       this.log("warn", `挂起会话失败（忽略）：${errorMessage(err)}`);
@@ -370,6 +407,8 @@ export class AgentHost {
       // 只带最近一页（REQ-346）：大会话全量过 IPC + 全量渲染是切换卡顿的另一半根因。
       messages: mapped.slice(-SESSION_MESSAGES_PAGE),
       messagesTotal: mapped.length,
+      // 当前会话有待答的扩展对话框：切走再切回来不丢（后台会话的权限申请就是靠它重现的）。
+      pendingUi: [...this.pendingDialogs.values()].find((d) => d.sessionFile === (s.sessionFile ?? null))?.request ?? null,
     };
   }
 
@@ -565,22 +604,34 @@ export class AgentHost {
 
   // ---- 扩展 UI ----------------------------------------------------------
 
-  private createUiContext(): ExtensionUIContext {
+  private createUiContext(origin: () => { id: string; file: string | null }): ExtensionUIContext {
     const select = (title: string, options: string[], opts?: DialogOptions) =>
-      this.ask({ kind: "select", title, options, timeout: opts?.timeout }, opts, (r) =>
-        r?.kind === "select" ? r.value : undefined,
+      this.ask(
+        { kind: "select", title, options, timeout: opts?.timeout },
+        opts,
+        (r) => (r?.kind === "select" ? r.value : undefined),
+        origin(),
       );
     const confirm = (title: string, message: string, opts?: DialogOptions) =>
-      this.ask({ kind: "confirm", title, message, timeout: opts?.timeout }, opts, (r) =>
-        r?.kind === "confirm" ? r.confirmed : false,
+      this.ask(
+        { kind: "confirm", title, message, timeout: opts?.timeout },
+        opts,
+        (r) => (r?.kind === "confirm" ? r.confirmed : false),
+        origin(),
       );
     const input = (title: string, placeholder?: string, opts?: DialogOptions) =>
-      this.ask({ kind: "input", title, placeholder }, opts, (r) =>
-        r?.kind === "input" ? r.value : undefined,
+      this.ask(
+        { kind: "input", title, placeholder },
+        opts,
+        (r) => (r?.kind === "input" ? r.value : undefined),
+        origin(),
       );
     const editor = (title: string, prefill?: string, opts?: DialogOptions) =>
-      this.ask({ kind: "editor", title, prefill }, opts, (r) =>
-        r?.kind === "editor" ? r.value : undefined,
+      this.ask(
+        { kind: "editor", title, prefill },
+        opts,
+        (r) => (r?.kind === "editor" ? r.value : undefined),
+        origin(),
       );
     const notify = (message: string, level: "info" | "warning" | "error" = "info") => {
       this.emit({ type: "extensionUi", request: { kind: "notify", id: "", message, level } });
@@ -631,26 +682,31 @@ export class AgentHost {
     } as unknown as ExtensionUIContext;
   }
 
-  /** 发起一次对话框请求，等渲染进程作答；超时或 abort 时按默认值结算。 */
+  /** 发起一次对话框请求，等渲染进程作答；超时或 abort 时按默认值结算。origin 是发起它的会话（后台会话也要能归属状态）。 */
   private ask<T>(
     request: ExtensionUiRequestBody,
     opts: DialogOptions | undefined,
     pick: (response: ExtensionUiResponse | undefined) => T,
+    origin?: { id: string; file: string | null },
   ): Promise<T> {
     if (opts?.signal?.aborted) return Promise.resolve(pick(undefined));
     const id = `ui-${++this.dialogSeq}`;
+    const sessionId = origin?.id ?? this.session.sessionId;
+    const sessionFile = origin ? origin.file : (this.session.sessionFile ?? null);
     return new Promise<T>((resolve) => {
       const finish = (response: ExtensionUiResponse | "timeout") => {
         opts?.signal?.removeEventListener("abort", onAbort);
         if (timer) clearTimeout(timer);
         this.pendingDialogs.delete(id);
+        this.emitStatusValues(sessionId, sessionFile);
         resolve(pick(response === "timeout" ? undefined : response));
       };
       const onAbort = () => finish("timeout");
       const timer = opts?.timeout ? setTimeout(() => finish("timeout"), opts.timeout) : undefined;
-      this.pendingDialogs.set(id, { kind: request.kind, settle: finish });
+      this.pendingDialogs.set(id, { kind: request.kind, settle: finish, sessionFile, sessionId, request: { ...request, id } });
+      this.emitStatusValues(sessionId, sessionFile);
       opts?.signal?.addEventListener("abort", onAbort, { once: true });
-      this.emit({ type: "extensionUi", request: { ...request, id } });
+      this.emit({ type: "extensionUi", request: { ...request, id } }, sessionId);
     });
   }
 
@@ -660,8 +716,11 @@ export class AgentHost {
 
   // ---- 工具 -------------------------------------------------------------
 
-  private emit(event: AgentEventBody) {
-    this.send({ kind: "event", event: { ...event, sessionId: this.session.sessionId } as AgentEvent });
+  private emit(event: AgentEventBody, sessionIdOverride?: string) {
+    this.send({
+      kind: "event",
+      event: { ...event, sessionId: sessionIdOverride ?? this.session.sessionId } as AgentEvent,
+    });
   }
 
   private emitError(message: string) {

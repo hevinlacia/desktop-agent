@@ -9,6 +9,7 @@ import {
   type SessionSummary,
 } from "@/services/agentClient";
 import { cn, formatTokens } from "@/lib/utils";
+import { historySessions } from "@shared/session-groups";
 
 /**
  * 自绘标题栏：无边框窗口下负责拖拽与窗口控制。
@@ -103,24 +104,31 @@ function BarButton({
   );
 }
 
-/** 历史会话切换菜单。 */
+/** 历史会话切换菜单：跟随当前激活分组，只列该分组目录下未打开的会话。 */
 function SessionMenu() {
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const switchSession = useAgentStore((s) => s.switchSession);
   const currentFile = useAgentStore((s) => s.sessionFile);
+  const config = useAgentStore((s) => s.config);
+  const activeGroup = config?.groups.find((g) => g.id === config.activeGroupId) ?? null;
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setLoading(true);
-    agentClient
-      .sessions()
-      .then(setSessions)
-      .catch(() => setSessions([]))
-      .finally(() => setLoading(false));
-  }, [open]);
+    const load = activeGroup
+      ? // 分组口径：只扫该分组目录，排除所有分组里已打开的（它们已在侧栏列表里），按时间倒序取前 50。
+        agentClient
+          .sessionsAll([activeGroup.path])
+          .then((all) =>
+            historySessions(all, Object.values(config?.openSessions ?? {}).flat()).slice(0, 50),
+          )
+      : // 没有分组（旧配置）：退回当前工作目录口径。
+        agentClient.sessions();
+    load.then(setSessions).catch(() => setSessions([])).finally(() => setLoading(false));
+  }, [open, activeGroup, config]);
 
   // 点击外部关闭。
   useEffect(() => {
@@ -159,7 +167,7 @@ function SessionMenu() {
               )}
             >
               <span className="w-full truncate text-[11.5px] text-ink">
-                {s.name || s.sessionId.slice(0, 8)}
+                {s.name || s.sessionId.slice(0, 13)}
               </span>
               <span className="text-[10px] text-ink-muted/70">
                 {new Date(s.modifiedMs).toLocaleString("zh-CN", {

@@ -6,7 +6,7 @@ interface CommandSuggestionsProps {
   items: SlashCommand[];
   active: number;
   onPick: (command: SlashCommand) => void;
-  /** 挂到列表容器上：InputBox 用它量高度，好让悬浮窗腾出位置。 */
+  /** 挂到列表容器上：供点击外部关闭与定位用。 */
   containerRef: React.RefObject<HTMLDivElement | null>;
 }
 

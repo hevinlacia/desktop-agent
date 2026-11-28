@@ -12,7 +12,6 @@ import type {
   SessionSummary,
   SlashCommand,
   WireImage,
-  WindowMode,
 } from "./protocol";
 
 /**
@@ -23,7 +22,6 @@ export const AGENT_EVENT_CHANNEL = "agent://event";
 export const AGENT_RESET_CHANNEL = "agent://reset";
 export const AGENT_BOOT_ERROR_CHANNEL = "agent://boot-error";
 export const EXTERNAL_ASK_CHANNEL = "external://ask";
-export const WINDOW_MODE_CHANNEL = "window://mode-changed";
 /** 对话窗口最大化状态变化（按钮、窗口管理器快捷键都会触发）。 */
 export const WINDOW_MAXIMIZED_CHANNEL = "window://maximized-changed";
 
@@ -32,7 +30,6 @@ export const EVENT_CHANNELS = [
   AGENT_RESET_CHANNEL,
   AGENT_BOOT_ERROR_CHANNEL,
   EXTERNAL_ASK_CHANNEL,
-  WINDOW_MODE_CHANNEL,
   WINDOW_MAXIMIZED_CHANNEL,
 ] as const;
 export type EventChannel = (typeof EVENT_CHANNELS)[number];
@@ -48,7 +45,6 @@ export interface EventPayloads {
   "agent://reset": { sessionFile: string | null };
   "agent://boot-error": string;
   "external://ask": string;
-  "window://mode-changed": WindowMode;
   "window://maximized-changed": boolean;
 }
 
@@ -69,12 +65,10 @@ export const COMMANDS = [
   "agent_sessions_all",
   "agent_commands",
   "agent_models",
-  "window_hide",
-  "window_switch_mode",
-  "window_mode",
+  "window_minimize",
+  "window_close",
   "window_toggle_maximize",
   "window_is_maximized",
-  "window_resize",
   "dialog_pick_directory",
   "config_get",
   "config_set",
@@ -107,13 +101,13 @@ export interface CommandIO {
   agent_commands: { args: null; result: SlashCommand[] };
   /** 切换模型用的可选列表：当前有可用凭据的模型。 */
   agent_models: { args: null; result: ModelInfo[] };
-  window_hide: { args: null; result: void };
-  window_switch_mode: { args: { mode: WindowMode }; result: void };
-  window_mode: { args: null; result: WindowMode };
+  /** 最小化窗口（标题栏按钮）。 */
+  window_minimize: { args: null; result: void };
+  /** 关闭窗口（= 退出应用；退出流程在主进程 will-quit 里等 Agent 收尾）。 */
+  window_close: { args: null; result: void };
   /** 最大化 / 还原对话窗口。 */
   window_toggle_maximize: { args: null; result: void };
   window_is_maximized: { args: null; result: boolean };
-  window_resize: { args: { width: number | null; height: number | null }; result: void };
   /** 弹出系统的目录选择框；用户取消时返回 null。 */
   dialog_pick_directory: { args: { defaultPath: string | null }; result: string | null };
   config_get: { args: null; result: AppConfig };

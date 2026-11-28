@@ -192,9 +192,6 @@ export interface SlashCommand {
   argumentHint?: string;
 }
 
-/** 托盘/快捷键能触发的窗口形态。 */
-export type WindowMode = "compact" | "full";
-
 /** 定位一个模型：provider + 模型 id。 */
 export interface ModelRef {
   provider: string;
@@ -210,13 +207,10 @@ export interface AppConfig {
   extensions: boolean;
   /** 全局快捷键，Electron accelerator 写法，如 "Super+Space"。 */
   toggleShortcut: string;
-  /** 悬浮窗尺寸。 */
-  compactWidth: number;
-  compactHeight: number;
   /** 完整窗口尺寸。 */
   fullWidth: number;
   fullHeight: number;
-  /** 对话窗口是否最大化。记住用户的选择：切到悬浮窗再回来、下次启动都照此恢复。 */
+  /** 对话窗口是否最大化。记住用户的选择：下次启动照此恢复。 */
   fullMaximized: boolean;
   /** 上个会话使用的模型：新建会话时沿用。为空或该模型已不可用时回落到 pi 的默认模型。 */
   lastModel: ModelRef | null;

@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Expand, Loader2, Square, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Loader2, Square, X } from "lucide-react";
 import { useAgentStore } from "@/stores/useAgentStore";
-import { cachedCommands, windowClient } from "@/services/agentClient";
+import { cachedCommands } from "@/services/agentClient";
 import { addImages, imageFilesFromDataTransfer, type PendingImage } from "@/lib/images";
 import type { SlashCommand, WireImage } from "@shared/protocol";
 import { CommandSuggestions } from "./CommandSuggestions";
@@ -17,14 +17,13 @@ interface CommandCache {
 
 /**
  * 输入框。卡片式样式（REQ-343，参考 DeepSeek）：大圆角独立容器，上行 textarea、
- * 下行操作行——左侧胶囊插槽（运行状态），右侧圆形发送/中止与 compact 展开按钮。
+ * 下行操作行——左侧胶囊插槽（运行状态），右侧圆形发送/中止按钮。
  * 关键交互：
  * - Enter 发送，Shift+Enter 换行
- * - Esc 收起窗口
  * - 运行中 Enter = steer 排队
  * - 输入 `/` 开头的命令词时弹出联想：↑↓ 选择，Tab / 回车补全，Esc 关闭
  */
-export function InputBox({ compact }: { compact: boolean }) {
+export function InputBox() {
   const [text, setText] = useState("");
   const [caret, setCaret] = useState(0);
   const [commands, setCommands] = useState<CommandCache | null>(null);
@@ -35,9 +34,6 @@ export function InputBox({ compact }: { compact: boolean }) {
   const send = useAgentStore((s) => s.send);
   const abort = useAgentStore((s) => s.abort);
   const running = useAgentStore((s) => s.running);
-  const setMode = useAgentStore((s) => s.setMode);
-  const mode = useAgentStore((s) => s.mode);
-  const setCommandPopupHeight = useAgentStore((s) => s.setCompactCommandPopupHeight);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
 
@@ -82,28 +78,16 @@ export function InputBox({ compact }: { compact: boolean }) {
     setActive(0);
   }, [query]);
 
-  // 悬浮窗里给联想列表腾位置：窗口临时加高；列表收起或切到完整形态时恢复。
-  useLayoutEffect(() => {
-    if (!compact || !open) {
-      void setCommandPopupHeight(0);
-      return;
-    }
-    void setCommandPopupHeight((popupRef.current?.offsetHeight ?? 0) + 6);
-  }, [compact, open, setCommandPopupHeight]);
-
-  useEffect(() => () => void setCommandPopupHeight(0), [setCommandPopupHeight]);
-
-  // 自动增高，上限 6 行（紧凑形态上限 2 行：悬浮窗总高 132px，卡片 padding 后 3 行会溢出，超出部分在 textarea 内滚动）。
+  // 自动增高，上限 6 行。
   useEffect(() => {
     const el = taRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const maxRows = compact ? 2 : 6;
     const lineHeight = 20;
-    el.style.height = `${Math.min(el.scrollHeight, maxRows * lineHeight + 10)}px`;
-  }, [text, compact]);
+    el.style.height = `${Math.min(el.scrollHeight, 6 * lineHeight + 10)}px`;
+  }, [text]);
 
-  // 窗口重新可见时聚焦输入框（悬浮窗的核心体验）。
+  // 窗口重新可见时聚焦输入框。
   useEffect(() => {
     const focus = () => taRef.current?.focus();
     focus();
@@ -118,8 +102,6 @@ export function InputBox({ compact }: { compact: boolean }) {
     setText("");
     setPendingImages([]);
     await send(value, images);
-    // 发送后切到完整形态，否则紧凑窗看不到回答。
-    if (mode === "compact") void setMode("full");
   };
 
   /** 粘贴/拖入的图片先入附件区（不直接发送），文字照常输入。 */
@@ -140,7 +122,7 @@ export function InputBox({ compact }: { compact: boolean }) {
   };
 
   return (
-    <div className={cn("relative shrink-0", compact ? "px-2 pt-1.5 pb-1" : "px-3 pt-1.5 pb-3")}>
+    <div className="relative shrink-0 px-3 pt-1.5 pb-3">
       {open && (
         <CommandSuggestions items={matches} active={active} onPick={acceptCommand} containerRef={popupRef} />
       )}
@@ -168,7 +150,7 @@ export function InputBox({ compact }: { compact: boolean }) {
         </div>
       )}
       <div className="rounded-2xl border border-border-subtle bg-surface-raised shadow-sm">
-        <div className={cn("px-3", compact ? "pt-1.5" : "pt-2")}>
+        <div className="px-3 pt-2">
           <textarea
             ref={taRef}
             value={text}
@@ -203,7 +185,6 @@ export function InputBox({ compact }: { compact: boolean }) {
                 void submit();
               } else if (e.key === "Escape") {
                 e.currentTarget.blur();
-                void windowClient.hide();
               }
             }}
             onPaste={(e) => {
@@ -233,7 +214,7 @@ export function InputBox({ compact }: { compact: boolean }) {
             spellCheck={false}
           />
         </div>
-        <div className={cn("flex items-center justify-between gap-2 pl-3", compact ? "pb-1 pr-1" : "pb-1.5 pr-1.5")}>
+        <div className="flex items-center justify-between gap-2 pl-3 pb-1.5 pr-1.5">
           {/* 左侧胶囊插槽：运行中显示状态胶囊（替代旧的底部提示行）；后续可挂更多胶囊能力 */}
           <div className="flex min-w-0 items-center">
             {running && (
@@ -244,11 +225,6 @@ export function InputBox({ compact }: { compact: boolean }) {
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {compact && (
-              <IconButton label="展开为对话窗口" onClick={() => void setMode("full")}>
-                <Expand size={12} />
-              </IconButton>
-            )}
             {running ? (
               <RoundButton label="中止" onClick={() => void abort()} tone="danger">
                 <Square size={11} className="fill-current" />
@@ -278,20 +254,6 @@ function filterCommands(list: SlashCommand[], query: string): SlashCommand[] {
   return q ? list.filter((cmd) => cmd.name.toLowerCase().startsWith(q)) : list;
 }
 
-/** ghost 方形小按钮（compact 展开这类次级动作）。 */
-function IconButton({ children, onClick, label }: { children: React.ReactNode; onClick: () => void; label: string }) {
-  return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      onClick={onClick}
-      className="grid size-7 shrink-0 place-items-center rounded-full text-ink-muted transition hover:bg-surface-sunken hover:text-ink"
-    >
-      {children}
-    </button>
-  );
-}
 
 /** 圆形主操作按钮：发送（accent）与中止（danger），同参考图的圆形强调色按钮。 */
 function RoundButton({

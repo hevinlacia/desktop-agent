@@ -17,8 +17,6 @@ export function defaultConfig(homeDir: string): AppConfig {
     persistSession: true,
     extensions: true,
     toggleShortcut: DEFAULT_SHORTCUT,
-    compactWidth: 720,
-    compactHeight: 132,
     fullWidth: 1080,
     fullHeight: 720,
     fullMaximized: false,
@@ -44,8 +42,6 @@ export function resolveConfig(raw: unknown, homeDir: string): AppConfig {
     persistSession: bool(raw.persistSession, d.persistSession),
     extensions: bool(raw.extensions, d.extensions),
     toggleShortcut: shortcut(raw.toggleShortcut) ?? d.toggleShortcut,
-    compactWidth: num(raw.compactWidth, d.compactWidth, MIN_WINDOW.width),
-    compactHeight: num(raw.compactHeight, d.compactHeight, MIN_WINDOW.height),
     fullWidth: num(raw.fullWidth, d.fullWidth, MIN_WINDOW.width),
     fullHeight: num(raw.fullHeight, d.fullHeight, MIN_FULL_HEIGHT),
     fullMaximized: bool(raw.fullMaximized, d.fullMaximized),
@@ -97,23 +93,6 @@ function bool(v: unknown, fallback: boolean): boolean {
 
 function num(v: unknown, fallback: number, min: number, max = Number.POSITIVE_INFINITY): number {
   return typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : fallback;
-}
-
-/**
- * 把请求的窗口尺寸夹到合法范围。`null` 或非有限值表示该轴沿用当前值；
- * 返回 `null` 表示无需调整。
- */
-export function resolveSize(
-  requested: { width: number | null; height: number | null },
-  current: { width: number; height: number },
-): { width: number; height: number } | null {
-  const width = pick(requested.width, current.width, MIN_WINDOW.width);
-  const height = pick(requested.height, current.height, MIN_WINDOW.height);
-  return width === current.width && height === current.height ? null : { width, height };
-}
-
-function pick(want: number | null, cur: number, min: number): number {
-  return typeof want === "number" && Number.isFinite(want) ? Math.max(want, min) : cur;
 }
 
 /** 分组列表：脏数据（缺 path / 重复 id）逐项丢弃，不让坏配置把侧边栏搞崩。 */

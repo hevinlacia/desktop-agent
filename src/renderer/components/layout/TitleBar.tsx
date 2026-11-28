@@ -1,4 +1,4 @@
-import { Copy, MessageSquarePlus, MoreHorizontal, PanelTop, Square, X } from "lucide-react";
+import { Copy, MessageSquarePlus, Minus, MoreHorizontal, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { ModelPicker } from "./ModelPicker";
@@ -9,28 +9,26 @@ import {
   type SessionSummary,
 } from "@/services/agentClient";
 import { cn, formatTokens } from "@/lib/utils";
-import type { WindowMode } from "@shared/protocol";
 
 /**
- * 自绘标题栏：无边框窗口下负责拖拽与形态切换。
+ * 自绘标题栏：无边框窗口下负责拖拽与窗口控制。
  * `.app-drag`（-webkit-app-region: drag）让 Electron 接管拖拽，无需 JS 处理坐标。
  */
-export function TitleBar({ mode }: { mode: WindowMode }) {
+export function TitleBar() {
   const sessionName = useAgentStore((s) => s.sessionName);
   const stats = useAgentStore((s) => s.stats);
-  const setMode = useAgentStore((s) => s.setMode);
   // 入口统一（REQ-344 ②）：标题栏也走分组语义的新建，空分组首次新建才会在正确的目录重启。
   const createSession = useAgentStore((s) => s.createSessionInActiveGroup);
 
   const pct = stats?.contextUsage?.percent ?? null;
   const [maximized, setMaximized] = useState(false);
 
-  // 最大化状态以宿主为准（按钮和窗口管理器都能改）。切到对话窗口后宿主会按记住的偏好恢复，所以形态变了要重取。
+  // 最大化状态以宿主为准（按钮和窗口管理器都能改）。
   useEffect(() => {
     const off = onMaximizedChanged(setMaximized);
     void windowClient.isMaximized().then(setMaximized).catch(() => undefined);
     return off;
-  }, [mode]);
+  }, []);
 
   return (
     <div
@@ -65,21 +63,17 @@ export function TitleBar({ mode }: { mode: WindowMode }) {
           <MessageSquarePlus size={12} />
         </BarButton>
         <SessionMenu />
-        {mode === "full" && (
-          <BarButton
-            label={maximized ? "还原" : "最大化"}
-            onClick={() => void windowClient.toggleMaximize()}
-          >
-            {maximized ? <Copy size={11} /> : <Square size={11} />}
-          </BarButton>
-        )}
-        <BarButton
-          label={mode === "compact" ? "展开" : "收起为悬浮窗"}
-          onClick={() => void setMode(mode === "compact" ? "full" : "compact")}
-        >
-          <PanelTop size={12} />
+        {/* 窗口控制：最小化在最大化的左边；关窗即退出应用。 */}
+        <BarButton label="最小化" onClick={() => void windowClient.minimize()}>
+          <Minus size={12} />
         </BarButton>
-        <BarButton label="收起窗口" onClick={() => void windowClient.hide()}>
+        <BarButton
+          label={maximized ? "还原" : "最大化"}
+          onClick={() => void windowClient.toggleMaximize()}
+        >
+          {maximized ? <Copy size={11} /> : <Square size={11} />}
+        </BarButton>
+        <BarButton label="关闭窗口（退出应用）" onClick={() => void windowClient.close()}>
           <X size={12} />
         </BarButton>
       </div>

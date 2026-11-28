@@ -7,7 +7,7 @@
 /** 轮询间隔：会话切换外，页面可见时每 30s 刷一次。 */
 export const REQ_PANEL_POLL_MS = 30_000;
 export interface PollGate {
-  /** 页面可见才轮询（悬浮窗常驻后台，隐藏时空转无意义）。 */
+  /** 页面可见才轮询（窗口隐藏时轮询无意义）。 */
   visible: boolean;
   /** 折叠成窄轨时不刷（展开时会先拉一次）。 */
   collapsed: boolean;

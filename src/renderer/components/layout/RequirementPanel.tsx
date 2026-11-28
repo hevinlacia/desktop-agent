@@ -45,7 +45,6 @@ function formatUpdated(ts: number | undefined): string {
 /**
  * 右侧需求信息栏（REQ-345）。
  *
- * - 只在完整形态出现：悬浮窗只有 132px 高，塞不进侧栏。
  * - 数据来自主进程代理的 Agent Panel（按当前会话的 sessionId 反查绑定需求）。
  * - 刷新时机：会话切换、展开需求栏、页面从隐藏恢复、页面可见时每 30s（REQ_PANEL_POLL_MS）。
  * - 失败容错：拿不到数据时保留上一次的成功结果并标「已过期」（stale），空着比误导强，误导比报错强。

@@ -8,29 +8,19 @@ import {
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn, formatTokens } from "@/lib/utils";
 import { SessionGroups } from "./SessionGroups";
-import type { WindowMode } from "@shared/protocol";
 
 const COLLAPSE_KEY = "desktop-agent:sidebar-collapsed";
 const WIDTH_KEY = "desktop-agent:sidebar-width";
 const MIN_WIDTH = 180;
 const MAX_WIDTH = 360;
-/** 悬浮窗展开后的侧边栏宽度：窗口本身只有 720 宽，固定值即可。 */
-const COMPACT_WIDTH = 224;
 
 /**
  * 会话侧边栏。
  *
  * 职责边界：只管"选择/新建会话"和轻量状态展示，不持有对话数据（那在 store 里）。
- * 会话列表来自 Rust 侧扫描 pi 的 sessions 目录（`agent_sessions`），
- * 这样不需要客户端镜像 pi 的存储结构。
- *
- * 两种形态：
- * - `full`：完整窗口。可搜索、拖宽、进设置；折叠状态记在 localStorage。
- * - `compact`：悬浮窗。默认收起成一条窄栏，展开时由 store 把窗口加高；
- *   只保留列表，选中会话后切到完整窗口（悬浮窗不显示消息流）。
+ * 可搜索、拖宽、进设置；折叠状态记在 localStorage。
  */
-export function Sidebar({ variant }: { variant: WindowMode }) {
-  const compact = variant === "compact";
+export function Sidebar() {
   const [collapsedFull, setCollapsedFull] = useState(
     () => localStorage.getItem(COLLAPSE_KEY) === "1",
   );
@@ -40,16 +30,11 @@ export function Sidebar({ variant }: { variant: WindowMode }) {
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const compactOpen = useAgentStore((s) => s.compactSidebarOpen);
-  const setCompactSidebarOpen = useAgentStore((s) => s.setCompactSidebarOpen);
   const createSession = useAgentStore((s) => s.createSessionInActiveGroup);
   const stats = useAgentStore((s) => s.stats);
 
-  const open = compact ? compactOpen : !collapsedFull;
-  const toggle = () => {
-    if (compact) void setCompactSidebarOpen(!compactOpen);
-    else setCollapsedFull((v) => !v);
-  };
+  const open = !collapsedFull;
+  const toggle = () => setCollapsedFull((v) => !v);
   useEffect(() => {
     localStorage.setItem(WIDTH_KEY, String(width));
   }, [width]);
@@ -88,7 +73,7 @@ export function Sidebar({ variant }: { variant: WindowMode }) {
   return (
     <aside
       className="relative flex shrink-0 flex-col border-r border-border-subtle bg-surface-sunken/50"
-      style={{ width: compact ? COMPACT_WIDTH : width }}
+      style={{ width }}
     >
       <div className="flex items-center gap-1 px-2 pb-1 pt-2">
         <span className="flex-1 text-[10.5px] font-medium uppercase tracking-wide text-ink-muted/60">
@@ -102,11 +87,9 @@ export function Sidebar({ variant }: { variant: WindowMode }) {
       </div>
 
       {/* 分组 + 打开的会话 + 历史会话（REQ-341） */}
-      <SessionGroups compact={compact} />
+      <SessionGroups />
 
-      {!compact && (
-        <>
-          <div className="border-t border-border-subtle px-2 py-1.5">
+      <div className="border-t border-border-subtle px-2 py-1.5">
             {stats && (
               <div className="mb-1 flex items-center justify-between text-[10px] text-ink-muted/70">
                 <span>{stats.totalMessages} 条消息</span>
@@ -123,18 +106,16 @@ export function Sidebar({ variant }: { variant: WindowMode }) {
               <Settings2 size={11} />
               设置
             </button>
-          </div>
+      </div>
 
-          {/* 宽度拖拽把手 */}
-          <div
-            onMouseDown={onDragStart}
-            className="absolute -right-0.5 top-0 h-full w-1 cursor-col-resize transition hover:bg-accent/40"
-            title="拖动调整宽度"
-          />
-        </>
-      )}
+      {/* 宽度拖拽把手 */}
+      <div
+        onMouseDown={onDragStart}
+        className="absolute -right-0.5 top-0 h-full w-1 cursor-col-resize transition hover:bg-accent/40"
+        title="拖动调整宽度"
+      />
 
-      {settingsOpen && !compact && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
     </aside>
   );
 }

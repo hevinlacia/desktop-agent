@@ -2,7 +2,7 @@
  * 端到端自检：不依赖截屏工具，直接问渲染进程「你实际渲染成了什么样」。
  *
  * 用法：设置环境变量 DESKTOP_AGENT_SELFTEST=<输出目录> 后启动应用。
- * 流程：等 Agent 就绪 → 完整形态下取布局快照与窗口截图 → 宿主切到悬浮窗 → 再取一次
+ * 流程：等 Agent 就绪 → 取布局快照与窗口截图 → 真实对话往返 → 外部提问 → 链接安全 →
  * → 回到完整形态，走界面路径真实提问一轮 → 经 `desktop-agent ask` 从外部再提问一轮
  * → 点一个链接，确认只交给系统浏览器 → 输入 / 验证斜杠命令联想
  * → 改一次工作目录再改回 → 最大化 / 切形态 / 还原 → 点模型名切换模型再切回 → 写 result.json 后退出。
@@ -20,7 +20,6 @@ import type { AgentStatus } from "../shared/agentIpc";
 import type { AgentEvent, AppConfig, ChatMessage } from "../shared/protocol";
 
 const FULL_SIDEBAR_WIDTH = 224;
-const COMPACT_SIDEBAR_WIDTH = 40;
 const TIMEOUT_MS = 150_000;
 const AGENT_DEADLINE_MS = 15_000;
 const PROMPT_DEADLINE_MS = 60_000;
@@ -59,7 +58,6 @@ export interface SelfTestContext {
   agent: AgentProcess;
   /** 最近一次 Agent 状态通知。 */
   agentStatus: () => AgentStatus | null;
-  switchMode(mode: "compact" | "full"): void;
   /** 改配置（与设置面板保存走同一个函数）与读当前配置。 */
   applyConfig(config: AppConfig): AppConfig;
   getConfig(): AppConfig;
@@ -105,7 +103,6 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
     // 2) 完整形态：侧边栏展开、输入框存在（说明 React 已挂载）、会话数据渲染出来。
     //    REQ-341 后冷启动没有「打开的会话」且历史默认收起，所以拿到 agent 数据的信号是
     //    历史计数标签（historyCount）或已渲染的会话行（新建会话之后才有）。
-    ctx.switchMode("full");
     const full = await waitFor(
       ctx.win,
       (p) => p.hasInput && (sessionCount === 0 || p.sessionRows > 0 || p.historyCount > 0),
@@ -120,21 +117,8 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
       throw new Error(`会话列表为空：Agent 报告有 ${sessionCount} 个会话，但侧边栏没有渲染出任何会话数据`);
     }
 
-    // 3) 宿主切到悬浮窗：渲染进程必须跟着换布局，窗口尺寸跟着变
-    ctx.switchMode("compact");
-    await sleep(400);
-    const compact = await probeLayout(ctx.win);
-    report.compact = { layout: compact, windowSize: sizeOf(ctx.win) };
-    await sleep(350);
-    await snapshot(ctx.win, outDir, "2-compact.png");
-    assertWidth("悬浮窗形态", compact.sidebarWidth, COMPACT_SIDEBAR_WIDTH);
-    if (sizeOf(ctx.win).height >= 300) {
-      throw new Error(`切到悬浮窗后窗口高度应明显变小，实际 ${JSON.stringify(sizeOf(ctx.win))}`);
-    }
-
-    // 4) 真实对话往返，走用户实际使用的路径：点「新建会话」→ 在输入框打字 → 回车。
+    // 3) 真实对话往返，走用户实际使用的路径：点「新建会话」→ 在输入框打字 → 回车。
     //    证明 pi SDK、凭据、IPC、事件链路、消息渲染整条路都通。
-    ctx.switchMode("full");
     const before = await ctx.agent.state();
     if (!(await clickNewSession(ctx.win))) throw new Error("没有找到「新建会话」按钮");
     // 等主进程完成会话替换，再留给渲染进程一次刷新的时间：
@@ -155,13 +139,13 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
       const rendered = await waitFor(ctx.win, (p) => p.assistantCount > 0, 5_000);
       report.reply = { ...outcome, events: round.events, text: rendered.lastAssistantText.slice(0, 120) };
       await sleep(350);
-      await snapshot(ctx.win, outDir, "3-reply.png");
+      await snapshot(ctx.win, outDir, "2-reply.png");
       if (rendered.assistantCount === 0) throw new Error("Agent 已回复，但消息区没有渲染出 assistant 消息");
     } finally {
       round.stop();
     }
 
-    // 5) 外部提问：`desktop-agent ask "<问题>"`。第二个实例拿不到单实例锁，
+    // 4) 外部提问：`desktop-agent ask "<问题>"`。第二个实例拿不到单实例锁，
     //    只把参数转交给已经在跑的这个实例，然后自己退出。
     const beforeAsk = await probeLayout(ctx.win);
     const ask = trackRun(ctx.agent);
@@ -195,7 +179,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
       ask.stop();
     }
 
-    // 6) 链接安全：回复里的链接只能由系统浏览器打开，应用窗口自己不导航、不开新窗口。
+    // 5) 链接安全：回复里的链接只能由系统浏览器打开，应用窗口自己不导航、不开新窗口。
     //    自检里把 shell.openExternal 换成只记录不真开，免得弹出浏览器。
     const opened: string[] = [];
     const originalOpenExternal = shell.openExternal;
@@ -234,7 +218,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
       app.off("browser-window-created", onCreated);
     }
 
-    // 7) 斜杠命令联想：输入 / 弹出命令列表，方向键 + Tab 把命令名补进输入框。
+    // 6) 斜杠命令联想：输入 / 弹出命令列表，方向键 + Tab 把命令名补进输入框。
     //    补全只改输入框内容、不提交，所以这一步不花模型调用。
     await typeInto(ctx.win, "/");
     const suggested = await waitFor(ctx.win, (p) => p.commandSuggestions > 0, 5_000);
@@ -256,7 +240,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
     })()`)) as Record<string, unknown> | null;
     commands.popup = popup;
     await sleep(350);
-    await snapshot(ctx.win, outDir, "4-commands.png");
+    await snapshot(ctx.win, outDir, "3-commands.png");
     await pressKey(ctx.win, "ArrowDown");
     await pressKey(ctx.win, "Tab");
     const completed = await probeLayout(ctx.win);
@@ -267,7 +251,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
     if (completed.commandSuggestions !== 0) throw new Error("补全后联想列表应关闭");
     await typeInto(ctx.win, "");
 
-    // 8) 工作目录可改：保存新目录后 Agent 按新参数重启，会话状态里的 cwd 跟着变；改回原值同理。
+    // 7) 工作目录可改：保存新目录后 Agent 按新参数重启，会话状态里的 cwd 跟着变；改回原值同理。
     const originalConfig = ctx.getConfig();
     const tryCwd = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-agent-selftest-cwd-"));
     try {
@@ -283,7 +267,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
       fs.rmSync(tryCwd, { recursive: true, force: true });
     }
 
-    // 9) 最大化：状态记进配置并通知渲染进程；切到悬浮窗会还原，切回来恢复；还原后配置跟着更新。
+    // 8) 最大化：状态记进配置并通知渲染进程；还原后配置跟着更新、尺寸回到对话窗口。
     //    这一段依赖合成器的异步时序，只跑一轮说明不了问题，连做三轮把竞态压实。
     const rounds: Array<Record<string, unknown>> = [];
     report.maximize = { rounds };
@@ -299,32 +283,8 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
       }
       if (!ctx.getConfig().fullMaximized) throw new Error(`第 ${round} 轮：最大化偏好没有写进配置`);
 
-      ctx.switchMode("compact");
-      const compactOk = await until(
-        () => !ctx.isMaximized() && sizeOf(ctx.win).height === ctx.getConfig().compactHeight,
-        3_000,
-      );
-      state.afterCompact = {
-        maximized: ctx.isMaximized(),
-        remembered: ctx.getConfig().fullMaximized,
-        size: sizeOf(ctx.win),
-      };
-      if (!compactOk) {
-        throw new Error(`第 ${round} 轮：最大化状态下切到悬浮窗后尺寸不对：${JSON.stringify(sizeOf(ctx.win))}`);
-      }
-
-      ctx.switchMode("full");
-      const afterBack = {
-        maximized: await until(() => ctx.isMaximized(), 3_000),
-        remembered: ctx.getConfig().fullMaximized,
-      };
-      state.afterBack = afterBack;
-      if (afterBack.maximized !== true) {
-        throw new Error(`第 ${round} 轮：切回对话窗口后没有按偏好恢复最大化`);
-      }
-
       ctx.toggleMaximize();
-      // 还原后必须回到对话窗口的尺寸：合成器记住的「最大化前尺寸」可能还是悬浮窗的。
+      // 还原后必须回到对话窗口的记住尺寸。
       const fullSize = { width: ctx.getConfig().fullWidth, height: ctx.getConfig().fullHeight };
       const restored = await until(
         () => !ctx.isMaximized() && sizeOf(ctx.win).width === fullSize.width && sizeOf(ctx.win).height === fullSize.height,
@@ -342,7 +302,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
       }
     }
 
-    // 10) 模型切换：点标题栏的模型名弹出可选模型列表，里面要标出当前模型；切到另一个，再切回来。
+    // 9) 模型切换：点标题栏的模型名弹出可选模型列表，里面要标出当前模型；切到另一个，再切回来。
     //    切换只影响当前会话（不传 persist），不会动 pi 的全局默认模型。
     const modelReport: Record<string, unknown> = {};
     report.modelPicker = modelReport;
@@ -362,7 +322,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
     modelReport.options = first.modelOptions;
     modelReport.currentListed = first.currentModelOption;
     await sleep(350);
-    await snapshot(ctx.win, outDir, "5-models.png");
+    await snapshot(ctx.win, outDir, "4-models.png");
     if (first.modelOptions === 0) throw new Error("模型列表为空或一直没加载出来");
     if (!first.currentModelOption) throw new Error("模型列表里没有标出当前模型");
     if (originalModel) {

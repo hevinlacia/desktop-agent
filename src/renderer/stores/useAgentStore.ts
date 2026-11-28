@@ -18,15 +18,11 @@ import type {
   SessionState,
   SessionStats,
   Usage,
-  WindowMode,
   WireImage,
 } from "@shared/protocol";
-import { agentClient, cachedCommands, configClient, windowClient } from "@/services/agentClient";
+import { agentClient, cachedCommands, configClient } from "@/services/agentClient";
 import { ensureGroups, openSession } from "@shared/session-groups";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
-
-/** 悬浮窗展开会话侧边栏时的窗口高度（逻辑像素）：表头 + 约 8 行会话。 */
-export const COMPACT_SIDEBAR_WINDOW_HEIGHT = 420;
 
 export interface LiveBlock {
   contentIndex: number;
@@ -78,11 +74,6 @@ interface AgentStore {
   extensionUi: ExtensionUiRequest | null;
 
   // ---- UI ----
-  mode: WindowMode;
-  /** 悬浮窗里的会话侧边栏是否展开。不持久化：每次进入悬浮窗形态都从收起开始。 */
-  compactSidebarOpen: boolean;
-  /** 悬浮窗里斜杠命令联想列表需要的高度（逻辑像素），0 = 没有弹出。弹出时窗口临时加高。 */
-  compactCommandPopupHeight: number;
   bootError: string | null;
   config: AppConfig | null;
   ready: boolean;
@@ -100,11 +91,6 @@ interface AgentStore {
   refreshSession: () => Promise<void>;
   restoreAfterRestart: () => Promise<void>;
   refreshStats: () => Promise<void>;
-  setMode: (mode: WindowMode) => Promise<void>;
-  /** 宿主改了窗口形态：只同步状态，不回写宿主。 */
-  applyHostMode: (mode: WindowMode) => void;
-  setCompactSidebarOpen: (open: boolean) => Promise<void>;
-  setCompactCommandPopupHeight: (height: number) => Promise<void>;
   respondUi: (confirmed: boolean, value?: string) => Promise<void>;
   dismissUi: () => void;
   setBootError: (msg: string | null) => void;
@@ -169,9 +155,6 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   live: [],
   toolExec: {},
   extensionUi: null,
-  mode: "compact",
-  compactSidebarOpen: false,
-  compactCommandPopupHeight: 0,
   bootError: null,
   config: null,
   ready: false,
@@ -569,27 +552,6 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
-  async setMode(mode) {
-    set(enterMode(mode));
-    await windowClient.switchMode(mode).catch(() => undefined);
-  },
-
-  applyHostMode(mode) {
-    set(enterMode(mode));
-  },
-
-  async setCompactSidebarOpen(open) {
-    set({ compactSidebarOpen: open });
-    await resizeCompactWindow(get());
-  },
-
-  async setCompactCommandPopupHeight(height) {
-    const next = Math.max(0, Math.round(height));
-    if (get().compactCommandPopupHeight === next) return;
-    set({ compactCommandPopupHeight: next });
-    await resizeCompactWindow(get());
-  },
-
   async respondUi(confirmed, value) {
     const req = get().extensionUi;
     if (!req) return;
@@ -733,25 +695,6 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     set({ thinkingLevel: level });
   },
 }));
-
-/**
- * 悬浮窗只有 132px 高，叠在它上面的列表（会话侧边栏、斜杠命令联想）都需要把窗口临时加高。
- * 取两者各自所需高度的较大值；都不需要时恢复配置高度。
- */
-async function resizeCompactWindow(state: AgentStore): Promise<void> {
-  const base = state.config?.compactHeight;
-  if (!base) return;
-  const wanted = Math.max(
-    state.compactSidebarOpen ? COMPACT_SIDEBAR_WINDOW_HEIGHT : base,
-    base + state.compactCommandPopupHeight,
-  );
-  await windowClient.resize({ height: wanted }).catch(() => undefined);
-}
-
-/** 进入某形态时的状态变更。切到悬浮窗必须收起侧边栏：宿主会按 config 复位窗口高度。 */
-function enterMode(mode: WindowMode): Partial<AgentStore> {
-  return { mode, ...(mode === "compact" ? { compactSidebarOpen: false } : {}) };
-}
 
 function hydrate(state: SessionState): Partial<AgentStore> {
   return {

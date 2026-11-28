@@ -32,11 +32,6 @@ import { agentClient, configClient, type SessionSummary } from "@/services/agent
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 
-interface Props {
-  /** 悬浮窗里空间小：隐藏历史会话与统计。 */
-  compact: boolean;
-}
-
 /**
  * 会话分组区（REQ-341）。
  *
@@ -48,7 +43,7 @@ interface Props {
  * 边界：历史会话只列**当前激活分组**的（列表接口按 cwd 扫描），其它分组只显示各自
  * 打开的会话名——切过去就能看到它们的历史。
  */
-export function SessionGroups({ compact }: Props) {
+export function SessionGroups() {
   const config = useAgentStore((s) => s.config);
   const saveConfig = useAgentStore((s) => s.saveConfig);
   const currentFile = useAgentStore((s) => s.sessionFile);
@@ -94,10 +89,9 @@ export function SessionGroups({ compact }: Props) {
   // 历史会话按需加载（REQ-346 修复轮二）：全局/全量扫描成本高，只在面板真正可见
   // （展开或搜索自动展开）时才拉；切换、新建、普通浏览零调用，不拖累切换。
   useEffect(() => {
-    if (compact) return;
     if (!historyOpen && !query.trim()) return;
     void reloadSessions();
-  }, [reloadSessions, compact, historyOpen, query]);
+  }, [reloadSessions, historyOpen, query]);
 
   /**
    * 把分组状态写回配置（不动 cwd 时不触发 Agent 重启）。
@@ -372,8 +366,7 @@ export function SessionGroups({ compact }: Props) {
       </div>
 
       {/* 历史会话 */}
-      {!compact && (
-        <div className="shrink-0 border-t border-border-subtle px-1.5 py-1">
+      <div className="shrink-0 border-t border-border-subtle px-1.5 py-1">
           <button
             type="button"
             onClick={() => setHistoryOpen((v) => !v)}
@@ -412,8 +405,7 @@ export function SessionGroups({ compact }: Props) {
               )}
             </div>
           )}
-        </div>
-      )}
+      </div>
     </div>
   );
 }

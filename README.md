@@ -1,6 +1,6 @@
 # Desktop Agent
 
-个人桌面 AI Agent 客户端。KDE Plasma 6 / Wayland 原生，托盘常驻，快捷键唤起；对话能力由 [pi](https://github.com/earendil-works/pi) 官方 SDK 提供，跑在独立子进程里。
+个人桌面 AI Agent 客户端。KDE Plasma 6 / Wayland 原生，无边框透明窗口，全局快捷键唤起；对话能力由 [pi](https://github.com/earendil-works/pi) 官方 SDK 提供，跑在独立子进程里。
 
 **解决什么**：把 `pi` 这类 CLI agent 变成随手可唤起的桌面工具，流式回答、工具调用过程可视化。
 **不解决什么**：不做多用户/多租户、不做云端同步、不做团队协作。
@@ -73,7 +73,7 @@ just package pacman appimage  # 可以混着点
 
 ## 快捷键
 
-默认 `Meta+Space`：悬浮窗可见且有焦点时收起，否则唤起悬浮窗（Wayland 下出现的位置由合成器决定）。发送后会自动切到完整窗口看回答，`Esc` 收起。
+默认 `Meta+Space`：窗口可见且有焦点时收起，否则唤起。
 
 改法有两种：
 
@@ -115,7 +115,7 @@ desktop-agent toggle               # 有焦点就收起，没显示就唤起
 desktop-agent ask "<问题>"          # 外部程序代用户提问，等同在输入框里发了一句
 ```
 
-其它唤起方式：托盘菜单。
+其它唤起方式：任务栏再点一次应用图标（或 `desktop-agent toggle`）。
 
 ## 从旧版（Tauri）迁移
 
@@ -142,9 +142,8 @@ qdbus6 org.kde.KWin /KWin reconfigure
 | `persistSession` | 会话是否保存到 pi 的会话目录；`false` = 内存会话，关闭即丢 |
 | `extensions` | 是否加载 pi 的扩展（等同 CLI 的 `--no-extensions` 取反） |
 | `toggleShortcut` | 全局快捷键，Electron 写法；**置空 = 不注册**（打包版也不注册，改用系统自定义快捷键调 `desktop-agent toggle`） |
-| `compactWidth` / `compactHeight` | 悬浮窗尺寸，默认 720×132 |
 | `fullWidth` / `fullHeight` | 完整窗口尺寸，默认 1080×720；最大化时的还原尺寸 |
-| `fullMaximized` | 对话窗口是否最大化。点过标题栏的最大化按钮就会记住：切到悬浮窗再回来、下次启动都照此恢复 |
+| `fullMaximized` | 对话窗口是否最大化。点过标题栏的最大化按钮就会记住：下次启动照此恢复 |
 | `lastModel` | 上个会话使用的模型（provider + id）。切换模型时自动写入，新建会话时沿用；不需要手改 |
 
 工作目录、`persistSession`、`extensions` 是 Agent 子进程的启动参数，改动后子进程会重启（换工作目录后 Agent 在新目录下新建会话）。工作目录可以在设置里直接改，也可以点「浏览…」用系统的目录选择框。
@@ -153,7 +152,7 @@ qdbus6 org.kde.KWin /KWin reconfigure
 
 ```
 ┌─ 主进程 src/main ──────────────┐      ┌─ Agent 子进程 src/agent ───────┐
-│ 窗口形态 / 托盘 / 快捷键 / 配置 │ IPC  │ AgentHost（pi SDK）            │
+│ 窗口 / 快捷键 / 配置           │ IPC  │ AgentHost（pi SDK）            │
 │ AgentProcess：请求配对、崩溃重启│ ←──→ │   ├ SessionRuntime 新建/切换   │
 └──────────┬──────────────────────┘      │   ├ rebind：重新订阅 + 绑定扩展│
         preload（只放行契约通道）          │   └ mapping：事件归一化        │
@@ -165,11 +164,11 @@ qdbus6 org.kde.KWin /KWin reconfigure
 
 契约都在 `src/shared/`：`protocol.ts`（事件与消息）、`bridge.ts`（渲染进程 ↔ 主进程）、`agentIpc.ts`（主进程 ↔ 子进程）。
 
-窗口形态（悬浮窗 / 对话窗口）以主进程为真源，每次变更都广播 `window://mode-changed`。悬浮窗左侧也有同一个会话侧边栏：默认收起成窄栏，展开时窗口自动加高以显示列表；在列表里选中会话会切到完整窗口。
+窗口为透明无边框单形态：标题栏右上角依次是最小化、最大化/还原、关闭（关窗即退出，无托盘常驻）。
 
-输入框里键入 `/` 会弹出斜杠命令联想（扩展命令、prompt 模板、skill，与 pi 终端界面里的同源）：↑↓ 选择，Tab 或回车补全命令名，Esc 关闭。补全只改输入框内容，回车提交后仍由 pi 自己识别并执行命令。悬浮窗里列表弹出时窗口会临时加高。
+输入框里键入 `/` 会弹出斜杠命令联想（扩展命令、prompt 模板、skill，与 pi 终端界面里的同源）：↑↓ 选择，Tab 或回车补全命令名，Esc 关闭。补全只改输入框内容，回车提交后仍由 pi 自己识别并执行命令。
 
-对话窗口右上角有最大化按钮。它记的是你的选择而不只是当前状态：用快捷键收起、再从悬浮窗切回来，或者下次启动，都会恢复成最大化。
+标题栏的最大化按钮记的是你的选择而不只是当前状态：下次启动也会恢复成最大化。
 
 点标题栏的模型名可以切换模型：列表只列出当前有可用凭据的模型，按 provider 分组、可搜索，打开时高亮当前模型。切换会记住——**新建会话沿用上个会话使用的模型**，重启应用后也是；该模型不可用时回落到默认。不改 pi 的全局默认模型，所以不影响终端里的 pi。
 
@@ -177,7 +176,7 @@ qdbus6 org.kde.KWin /KWin reconfigure
 
 ## 已知限制
 
-- Wayland 下悬浮窗无法置顶、无法自定位。需要置顶时在「系统设置 → 窗口规则」里给窗口类 `desktop-agent` 加「保持在最前」
+- Wayland 下客户端无法自置顶。需要置顶时在「系统设置 → 窗口规则」里给窗口类 `desktop-agent` 加「保持在最前」
 - 全局快捷键需要带桌面身份的安装方式，且首次要本人授权；只在 KDE Plasma 6 上验证过
 - 默认给 Agent 全工具权限（含 `bash` / `write`，无二次确认）。工具集跟随 pi 的设置（`~/.pi/agent/settings.json`）
 - 扩展的自定义界面组件（`ctx.ui.custom`）不支持；pi CLI 启动时的项目信任确认、HTTP 代理设置属于 CLI 的启动逻辑，这里没有接入

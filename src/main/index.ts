@@ -1,8 +1,8 @@
 /**
- * 主进程入口：装配窗口、托盘、快捷键、IPC 与 Agent 子进程。
+ * 主进程入口：装配窗口、快捷键、IPC 与 Agent 子进程。
  * 这里只做启动与编排，各能力的实现都在同目录的单个模块里。
  */
-import { app, dialog, type Tray } from "electron";
+import { app, dialog } from "electron";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -15,18 +15,14 @@ import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from 
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
 import { fetchSessionRequirements } from "./panel-client";
-import { createTray } from "./tray";
 import {
+  applyWindowSize,
+  closeWindow,
   createMainWindow,
-  currentMode,
-  hideWindow,
   isMaximized,
   mainWindow,
-  markQuitting,
-  reapplyMode,
-  resizeWindow,
+  minimizeWindow,
   showWindow,
-  switchMode,
   toggleMaximize,
   toggleWindow,
 } from "./window";
@@ -37,7 +33,6 @@ import type { AgentInitOptions, AgentStatus } from "../shared/agentIpc";
 import type { AppConfig } from "../shared/protocol";
 
 const agent = new AgentProcess();
-let tray: Tray | null = null;
 let lastAgentStatus: AgentStatus | null = null;
 
 // 配置固定放在 appData/desktop-agent（Linux: ~/.config/desktop-agent），单实例锁也在这个目录。
@@ -114,24 +109,20 @@ function wireAppEvents(): void {
     // 外部程序代用户提问，等同于在输入框里发了一句。
     const text = askText(argv);
     if (text !== null) {
-      showWindow("full");
+      showWindow();
       sendToRenderer(EXTERNAL_ASK_CHANNEL, text);
       return;
     }
     if (wantsToggle(argv)) toggleWindow();
-    else showWindow("full");
+    else showWindow();
   });
-  // 关窗只是隐藏，没有窗口也不退出，靠托盘 / 快捷键再唤起。
-  app.on("window-all-closed", () => undefined);
-  app.on("activate", () => showWindow("full"));
-  // 所有退出路径（托盘退出、Cmd+Q、系统注销发来的 SIGTERM）都会先到这里：
-  // 先置退出标志，否则「关窗只是隐藏」会拦下退出流程里的关窗请求，应用就退不出去。
-  app.on("before-quit", markQuitting);
+  // 所有窗口都关了 = 退出（没有托盘常驻）；走 app.quit() 让 will-quit 里的 Agent 收尾跑完。
+  app.on("window-all-closed", () => app.quit());
+  app.on("activate", () => showWindow());
   app.on("will-quit", (event) => {
     // 真正退出前等 Agent 收尾（会话落盘）。拦下默认退出后必须自己调 app.exit。
     event.preventDefault();
     unregisterShortcuts();
-    tray?.destroy();
     const startedAt = Date.now();
     void agent
       .shutdown()
@@ -165,26 +156,14 @@ async function boot(): Promise<void> {
   const legacy = process.platform === "linux" ? legacyKWinWarning(os.homedir()) : null;
   if (legacy) warnings.push(legacy);
 
-  // 首次启动直接给完整窗口，否则用户只看到一个托盘图标，不知道程序跑起来没有。
+  // 首次启动直接显示窗口；按记住的偏好恢复最大化。
   const win = createMainWindow();
-  win.once("ready-to-show", () => showWindow("full"));
+  win.once("ready-to-show", () => showWindow());
   win.webContents.once("did-finish-load", () => {
     for (const warning of warnings) sendBootError(warning);
   });
 
   registerIpc(createHandlers());
-  tray = createTray({
-    show: (mode) => showWindow(mode),
-    toggle: () => toggleWindow(),
-    newSession: async () => {
-      // 契约（REQ-344 ②）：宿主新建完把新会话文件交给渲染进程登记；
-      // 此前发的是无 payload 的 reset，渲染进程会再建一个会话（双会话，第一个变孤儿）。
-      const info = await agent.newSession();
-      sendToRenderer(AGENT_RESET_CHANNEL, { sessionFile: info.sessionFile });
-      showWindow("full");
-    },
-    quit: () => app.quit(),
-  });
   applyShortcut(config.toggleShortcut);
 
   try {
@@ -201,7 +180,6 @@ async function boot(): Promise<void> {
         win,
         agent,
         agentStatus: () => lastAgentStatus,
-        switchMode,
         applyConfig,
         getConfig,
         toggleMaximize,
@@ -209,7 +187,6 @@ async function boot(): Promise<void> {
       },
       selfTestDir,
     );
-    markQuitting();
     // Chromium 在退出过程中还会往 userData 里写几个收尾文件，当场删不干净：起一个脱离进程的延时清理。
     scheduleUserDataCleanup(app.getPath("userData"));
     app.exit(code);
@@ -236,12 +213,10 @@ function createHandlers(): CommandHandlers {
     agent_sessions_all: ({ cwds }) => agent.sessionsAll(cwds),
     agent_commands: () => agent.commands(),
     agent_models: () => agent.models(),
-    window_hide: () => hideWindow(),
-    window_switch_mode: ({ mode }) => switchMode(mode),
-    window_mode: () => currentMode(),
+    window_minimize: () => minimizeWindow(),
+    window_close: () => closeWindow(),
     window_toggle_maximize: () => toggleMaximize(),
     window_is_maximized: () => isMaximized(),
-    window_resize: ({ width, height }) => resizeWindow({ width, height }),
     config_get: () => getConfig(),
     config_set: ({ config }) => applyConfig(config),
     // 右侧需求栏：只读 Agent Panel，失败降级为可展示的 error（不抛）。
@@ -272,7 +247,7 @@ function applyShortcut(accelerator: string): boolean {
     return true;
   }
   sendBootError(
-    `全局快捷键 ${accelerator} 注册失败：写法不合法或已被其他应用占用。可以改配置文件里的 toggleShortcut，或用托盘菜单唤起。`,
+    `全局快捷键 ${accelerator} 注册失败：写法不合法或已被其他应用占用。可以改配置文件里的 toggleShortcut，或从任务栏再启动一次来唤起窗口。`,
   );
   return false;
 }
@@ -293,13 +268,8 @@ function applyConfig(next: AppConfig): AppConfig {
     if (prev.toggleShortcut) unregisterShortcut(prev.toggleShortcut);
   }
 
-  if (
-    saved.fullWidth !== prev.fullWidth ||
-    saved.fullHeight !== prev.fullHeight ||
-    saved.compactWidth !== prev.compactWidth ||
-    saved.compactHeight !== prev.compactHeight
-  ) {
-    reapplyMode();
+  if (saved.fullWidth !== prev.fullWidth || saved.fullHeight !== prev.fullHeight) {
+    applyWindowSize();
   }
 
   if (saved.cwd !== prev.cwd || saved.persistSession !== prev.persistSession || saved.extensions !== prev.extensions) {

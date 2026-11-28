@@ -69,7 +69,7 @@ interface AgentStore {
   commandRunning: boolean;
   compacting: boolean;
   /** 重启/恢复会话期间的进度提示（REQ-344 ④）：这个窗口期没有事件流，不提示就像卡死。 */
-  sessionBusy: "restart" | "resume" | null;
+  sessionBusy: "restart" | "resume" | "switch" | null;
   live: LiveBlock[];
   toolExec: Record<string, ToolExecution>;
   extensionUi: ExtensionUiRequest | null;
@@ -199,6 +199,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // 扩展发起的会话替换：新会话 id 与当前不同，必须抢在过滤之前接住，
     // 否则这条事件自己也会被丢掉，界面从此再也收不到任何新会话事件。
     if (event.type === "sessionReplaced") {
+      // 渲染层主动切换进行中时，host 因这次切换广播的 sessionReplaced 不再处理：
+      // switchSession 自己会拉 state 原子替换；这里再来一次 EMPTY+refresh 就是重复
+      // 加载（且事件晚到时会把已渲染好的新会话清屏闪一下）。
+      if (get().sessionBusy === "switch") return;
       // 刚到的界面提示（例如扩展发的「已恢复会话 …」）要保留：它们是 UI 反馈，
       // 不属于会话内容，跟着会话重置一起清掉就再也看不到了。
       const keepFrom = Date.now() - NOTICE_KEEP_MS;
@@ -477,10 +481,19 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   async switchSession(path) {
-    set({ ...EMPTY, running: false, compacting: false });
-    await agentClient.switchSession(path);
-    const state = await agentClient.state();
-    set(hydrate(state));
+    // 切换进行中或目标就是当前会话时直接忽略：连点不该排队多次整页重挂（实测表现为越点越卡）。
+    const cur = get();
+    if (cur.sessionBusy === "switch") return;
+    if (cur.sessionFile === path) return;
+    // 不再先清屏等待：旧内容垫底，新状态拉回来后原子替换，避免「闪白一下再重现」。
+    set({ sessionBusy: "switch" });
+    try {
+      await agentClient.switchSession(path);
+      const state = await agentClient.state();
+      set({ ...hydrate(state), sessionBusy: null });
+    } catch (e) {
+      set((s) => ({ messages: [...s.messages, notice(errText(e), "error")], sessionBusy: null }));
+    }
   },
 
   async loadEarlier() {

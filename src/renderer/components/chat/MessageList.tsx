@@ -67,7 +67,7 @@ export function MessageList() {
       {sessionBusy && (
         <div className="flex items-center gap-2 px-2 py-2 text-[12px] text-ink-muted">
           <Loader2 size={12} className="animate-spin" />
-          {sessionBusy === "restart" ? "正在重启 Agent…" : "正在恢复会话…"}
+          {sessionBusy === "restart" ? "正在重启 Agent…" : sessionBusy === "switch" ? "正在切换会话…" : "正在恢复会话…"}
         </div>
       )}
 

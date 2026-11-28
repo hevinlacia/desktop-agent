@@ -141,11 +141,12 @@ export function SessionGroups({ compact }: Props) {
   const labelOf = (path: string): string => {
     const hit = info.byPath.get(path);
     if (hit?.name) return hit.name;
-    if (hit?.sessionId) return hit.sessionId.slice(0, 8);
+    // UUIDv7 前 8 位是毫秒时间戳前缀（65s 内创建的会话必然同前缀），取到第一段才够区分。
+    if (hit?.sessionId) return hit.sessionId.slice(0, 13);
     // 兜底：从文件名里取 id 段（形如 2026-11-27T02-34-10-457Z_<id>.jsonl）。
     const file = path.split("/").pop() ?? path;
     const id = file.replace(/\.jsonl$/, "").split("_").pop() ?? file;
-    return id.slice(0, 8);
+    return id.slice(0, 13);
   };
 
   const openInApp = useCallback(
@@ -393,7 +394,7 @@ export function SessionGroups({ compact }: Props) {
               {page.items.map((s) => (
                 <SessionRow
                   key={s.path}
-                  label={s.name || s.sessionId.slice(0, 8)}
+                  label={s.name || s.sessionId.slice(0, 13)}
                   subtitle={s.modifiedMs ? new Date(s.modifiedMs).toLocaleDateString() : undefined}
                   onOpen={() => void switchSession(s.path)}
                 />

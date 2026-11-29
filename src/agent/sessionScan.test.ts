@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSessionHead, sessionDirPath } from "./sessionScan";
+import { lastSessionName, parseSessionHead, sessionDirPath } from "./sessionScan";
 
 describe("sessionDirPath", () => {
   it("复刻 pi 的目录命名：/ \\ : 换成 -，-- 包裹（钉住真实目录名）", () => {
@@ -35,5 +35,42 @@ describe("parseSessionHead", () => {
     expect(parseSessionHead(message)).toBeNull();
     expect(parseSessionHead('{"type":"session"}')).toBeNull();
     expect(parseSessionHead("")).toBeNull();
+  });
+});
+
+describe("lastSessionName（命名是 append 的，取最后一次）", () => {
+  const info = (name: string) => JSON.stringify({ type: "session_info", name });
+  const msg = (text: string) => JSON.stringify({ type: "message", role: "user", content: text });
+
+  it("尾部有多条命名时取最后一条（改回原名也正确）", () => {
+    const tail = ["半行被截断 {...", info("第一次命名"), msg("中间消息"), info("第二次命名"), ""].join("\n");
+    expect(lastSessionName(tail)).toBe("第二次命名");
+  });
+
+  it("正文里出现 session_info 字样不算命名", () => {
+    const tail = [info("真名"), msg('提到 "type":"session_info" 但这是正文'), ""].join("\n");
+    // cut=false：这块从文件开头读，首行不是半行
+    expect(lastSessionName(tail, false)).toBe("真名");
+  });
+
+  it("没有命名时返回 undefined；空名字跳过", () => {
+    expect(lastSessionName([msg("x")].join("\n"), false)).toBeUndefined();
+    expect(lastSessionName([info("   "), msg("x")].join("\n"), false)).toBeUndefined();
+    expect(lastSessionName(undefined)).toBeUndefined();
+  });
+});
+
+describe("parseSessionHead 头部 + 尾部合并", () => {
+  const header = JSON.stringify({ type: "session", id: "s-1", cwd: "/w", timestamp: "2026-11-29T00:00:00Z" });
+
+  it("尾部命名覆盖头部旧名（用户看到的旧名字 bug）", () => {
+    const head = [header, JSON.stringify({ type: "session_info", name: "旧名" }), ""].join("\n");
+    const tail = ["半行", JSON.stringify({ type: "session_info", name: "新名" }), ""].join("\n");
+    expect(parseSessionHead(head, { text: tail, cut: true })?.name).toBe("新名");
+  });
+
+  it("尾部没有命名时保留头部名字", () => {
+    const head = [header, JSON.stringify({ type: "session_info", name: "旧名" }), ""].join("\n");
+    expect(parseSessionHead(head, { text: JSON.stringify({ type: "message" }) + "\n", cut: true })?.name).toBe("旧名");
   });
 });

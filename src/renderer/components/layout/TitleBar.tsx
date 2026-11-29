@@ -11,6 +11,7 @@ import {
 } from "@/services/agentClient";
 import { cn, formatTokens } from "@/lib/utils";
 import { historySessions } from "@shared/session-groups";
+import { requirementLabel } from "@/lib/sessionLabel";
 
 /**
  * 自绘标题栏：无边框窗口下负责拖拽与窗口控制。
@@ -18,6 +19,9 @@ import { historySessions } from "@shared/session-groups";
  */
 export function TitleBar() {
   const sessionName = useAgentStore((s) => s.sessionName);
+  const boundRequirements = useAgentStore((s) => s.boundRequirements);
+  // pi 还没给会话命名时用绑定需求做标题（绑需求是最能说明「这个会话在做什么」的信息）。
+  const title = sessionName ?? (boundRequirements[0] ? requirementLabel(boundRequirements[0]) : null);
   const stats = useAgentStore((s) => s.stats);
   // 入口统一（REQ-344 ②）：标题栏也走分组语义的新建，空分组首次新建才会在正确的目录重启。
   const createSession = useAgentStore((s) => s.createSessionInActiveGroup);
@@ -62,10 +66,12 @@ export function TitleBar() {
       {/* 模型名紧跟着标题、可点开切换；有会话名时排在模型名后面。 */}
       <ModelPicker />
       <div className="app-drag flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-ink-muted">
-        {sessionName && (
+        {title && (
           <>
             <span className="shrink-0 opacity-40">·</span>
-            <span className="truncate">{sessionName}</span>
+            <span className="truncate" title={title}>
+              {title}
+            </span>
           </>
         )}
       </div>

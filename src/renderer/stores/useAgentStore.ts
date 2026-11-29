@@ -14,6 +14,7 @@ import type {
   ChatMessage,
   ContentBlock,
   ExtensionUiRequest,
+  PanelRequirement,
   ModelInfo,
   SessionState,
   SessionStats,
@@ -72,6 +73,11 @@ interface AgentStore {
   live: LiveBlock[];
   toolExec: Record<string, ToolExecution>;
   extensionUi: ExtensionUiRequest | null;
+  /**
+   * 当前会话绑定的 Agent Panel 需求（主需求在前）。
+   * 绑定后即使 pi 还没给会话命名，标题也能显示需求：绑需求是用户最关心的身份信息。
+   */
+  boundRequirements: PanelRequirement[];
 
   // ---- UI ----
   bootError: string | null;
@@ -94,6 +100,8 @@ interface AgentStore {
   respondUi: (confirmed: boolean, value?: string) => Promise<void>;
   dismissUi: () => void;
   setBootError: (msg: string | null) => void;
+  /** 需求栏拉到绑定结果后同步给标题栏/侧栏（只用于展示兜底标题）。 */
+  setBoundRequirements: (list: PanelRequirement[]) => void;
   /** 往对话流推一条界面提示（info 级）。 */
   pushNotice: (text: string) => void;
   /** 把当前会话登记到激活分组的「打开」清单（新会话、重启后恢复都走它）。 */
@@ -155,6 +163,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   live: [],
   toolExec: {},
   extensionUi: null,
+  boundRequirements: [],
   bootError: null,
   config: null,
   ready: false,
@@ -588,6 +597,13 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     void agentClient
       .respondExtensionUi({ kind: "cancelled", id: req.id })
       .catch(() => undefined);
+  },
+
+  setBoundRequirements(list) {
+    // 内容相同就不触发重渲染（轮询 30s 一次）。
+    const cur = get().boundRequirements;
+    if (cur.length === list.length && cur.every((r, i) => r.id === list[i]?.id && r.title === list[i]?.title)) return;
+    set({ boundRequirements: list });
   },
 
   setBootError(msg) {

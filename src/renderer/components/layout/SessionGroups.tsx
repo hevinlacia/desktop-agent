@@ -31,6 +31,7 @@ import {
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
+import { sessionLabel } from "@/lib/sessionLabel";
 
 /**
  * 会话分组区（REQ-341）。
@@ -49,6 +50,8 @@ export function SessionGroups() {
   const currentFile = useAgentStore((s) => s.sessionFile);
   const switchSession = useAgentStore((s) => s.switchSession);
   const sessionStatuses = useAgentStore((s) => s.sessionStatuses);
+  const sessionName = useAgentStore((s) => s.sessionName);
+  const boundRequirements = useAgentStore((s) => s.boundRequirements);
   const newSession = useAgentStore((s) => s.newSession);
   /** 全局会话（历史会话不绑定 cwd，所以用跨目录列表）。当前 cwd 列表已并入全局，不再单独拉（REQ-344 ⑥）。 */
   const [allSessions, setAllSessions] = useState<SessionSummary[]>([]);
@@ -93,6 +96,12 @@ export function SessionGroups() {
     void reloadSessions();
   }, [reloadSessions, historyOpen, query]);
 
+  // 会话名会变：pi 在对话里自动命名、扩展绑需求时写名都会触发。
+  // 名字变了必须重取列表，否则行上停在 id 前缀（用户看到的「绑了需求标题没变」）。
+  useEffect(() => {
+    void reloadSessions();
+  }, [reloadSessions, currentFile, sessionName, boundRequirements]);
+
   /**
    * 把分组状态写回配置（不动 cwd 时不触发 Agent 重启）。
    *
@@ -133,16 +142,9 @@ export function SessionGroups() {
     return { byPath };
   }, [allSessions]);
 
-  const labelOf = (path: string): string => {
-    const hit = info.byPath.get(path);
-    if (hit?.name) return hit.name;
-    // UUIDv7 前 8 位是毫秒时间戳前缀（65s 内创建的会话必然同前缀），取到第一段才够区分。
-    if (hit?.sessionId) return hit.sessionId.slice(0, 13);
-    // 兜底：从文件名里取 id 段（形如 2026-11-27T02-34-10-457Z_<id>.jsonl）。
-    const file = path.split("/").pop() ?? path;
-    const id = file.replace(/\.jsonl$/, "").split("_").pop() ?? file;
-    return id.slice(0, 13);
-  };
+  const labelOf = (path: string): string =>
+    // 只有当前会话才拿绑定需求兜底：别的会话可能绑别的需求，显示同一个会误导。
+    sessionLabel(info.byPath.get(path), path, path === currentFile ? boundRequirements[0] : undefined);
 
   const openInApp = useCallback(
     async (path: string) => {

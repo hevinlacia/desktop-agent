@@ -119,6 +119,10 @@ export class AgentHost {
           this.send({ kind: "event", event: mapped });
         }
       }
+      // 会话名的来源：pi 在对话里自动命名、`/name`、扩展绑需求时写名，事件名是
+      // session_info_changed（落盘为 session_info 行，追加在文件末尾）。
+      // 名字变了列表缓存必须失效，否则侧栏行上停在旧名字/ id 前缀（拿的是旧快照）。
+      if ((event as { type?: string }).type === "session_info_changed") this.invalidateSessionsCache();
       this.emitStatusValues(rt.session.sessionId, rt.session.sessionFile ?? null);
     });
   }

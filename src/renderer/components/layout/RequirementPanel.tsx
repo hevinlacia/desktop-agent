@@ -53,6 +53,7 @@ function formatUpdated(ts: number | undefined): string {
  */
 export function RequirementPanel() {
   const sessionId = useAgentStore((s) => s.sessionId);
+  const setBoundRequirements = useAgentStore((s) => s.setBoundRequirements);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === "1");
   const [bundle, setBundle] = useState<PanelRequirementBundle | null>(null);
   const [loading, setLoading] = useState(false);
@@ -79,6 +80,8 @@ export function RequirementPanel() {
         if (next.ok || !bundleRef.current?.ok) {
           bundleRef.current = next;
           setBundle(next);
+          // 同步给标题栏/侧栏：绑定需求是会话的身份，pi 还没命名时用它做兜底标题。
+          setBoundRequirements(next.ok ? next.requirements : []);
           setLastError(next.ok ? null : (next.error ?? "读取失败"));
           setStale(!next.ok);
           lastFetchedRef.current = Date.now();
@@ -93,7 +96,7 @@ export function RequirementPanel() {
         if (!opts?.silent) setLoading(false);
       }
     },
-    [sessionId],
+    [sessionId, setBoundRequirements],
   );
 
   // 刷新时机（REQ-345）：sessionId 变 / 展开栏时立即刷；页面可见时每 30s 轮询；

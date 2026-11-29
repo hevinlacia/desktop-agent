@@ -14,6 +14,19 @@ export function sortRequirements(list: PanelRequirement[]): PanelRequirement[] {
   return list;
 }
 
+/**
+ * 取能用于兜底标题的需求：只有「这份需求确实属于当前会话」时才算。
+ * 会话切换的瞬间 store 里还可能是上一个会话的需求，直接拿来用就会闪成别人的标题。
+ */
+export function usableRequirement(
+  reqs: PanelRequirement[],
+  forSessionId: string | null,
+  currentSessionId: string | null,
+): PanelRequirement | undefined {
+  if (!currentSessionId || forSessionId !== currentSessionId) return undefined;
+  return reqs[0];
+}
+
 export function requirementLabel(req: PanelRequirement | undefined): string {
   if (!req) return "";
   return req.title ? `${req.id} ${req.title}` : req.id;

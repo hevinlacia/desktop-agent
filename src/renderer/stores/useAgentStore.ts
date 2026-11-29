@@ -78,6 +78,8 @@ interface AgentStore {
    * 绑定后即使 pi 还没给会话命名，标题也能显示需求：绑需求是用户最关心的身份信息。
    */
   boundRequirements: PanelRequirement[];
+  /** 上面这份需求属于哪个 sessionId：会话切换瞬间旧数据不能拿来当标题（会闪成别人的标题）。 */
+  boundRequirementsFor: string | null;
 
   // ---- UI ----
   bootError: string | null;
@@ -90,7 +92,11 @@ interface AgentStore {
   send: (text: string, images?: WireImage[]) => Promise<void>;
   abort: () => Promise<void>;
   newSession: () => Promise<void>;
-  switchSession: (path: string) => Promise<void>;
+  /**
+   * 切换会话。
+   * @param knownName 列表里已知的会话名：先乐观顶上，省掉「标题还停在旧会话名」的那一瞬。
+   */
+  switchSession: (path: string, knownName?: string) => Promise<void>;
   /** 往前翻一页更早的消息（REQ-346：大会话首屏只渲染最近一页）。 */
   loadEarlier: () => Promise<void>;
   /** 重新取一次会话状态并 hydrate（扩展发起的切换、外部改动后用）。 */
@@ -101,7 +107,7 @@ interface AgentStore {
   dismissUi: () => void;
   setBootError: (msg: string | null) => void;
   /** 需求栏拉到绑定结果后同步给标题栏/侧栏（只用于展示兜底标题）。 */
-  setBoundRequirements: (list: PanelRequirement[]) => void;
+  setBoundRequirements: (sessionId: string | null, list: PanelRequirement[]) => void;
   /** 往对话流推一条界面提示（info 级）。 */
   pushNotice: (text: string) => void;
   /** 把当前会话登记到激活分组的「打开」清单（新会话、重启后恢复都走它）。 */
@@ -164,6 +170,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   toolExec: {},
   extensionUi: null,
   boundRequirements: [],
+  boundRequirementsFor: null,
   bootError: null,
   config: null,
   ready: false,
@@ -205,6 +212,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       set((s) => ({
         ...EMPTY,
         sessionId: event.sessionId,
+        boundRequirements: [],
+        boundRequirementsFor: null,
         running: false,
         compacting: false,
         messages: s.messages.filter((m) => m.role === "notice" && m.timestamp >= keepFrom),
@@ -478,7 +487,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   async newSession() {
-    set({ ...EMPTY, running: false, compacting: false });
+    set({ ...EMPTY, running: false, compacting: false, boundRequirements: [], boundRequirementsFor: null });
     // 契约（REQ-344 ②）：宿主 newSession 直接返回新会话文件，登记不再依赖事后猜时序。
     const info = await agentClient.newSession();
     const state = await agentClient.state();
@@ -487,13 +496,20 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     if (file) await get().registerSessionFile(file);
   },
 
-  async switchSession(path) {
+  async switchSession(path, knownName) {
     // 切换进行中或目标就是当前会话时直接忽略：连点不该排队多次整页重挂（实测表现为越点越卡）。
     const cur = get();
     if (cur.sessionBusy === "switch") return;
     if (cur.sessionFile === path) return;
     // 不再先清屏等待：旧内容垫底，新状态拉回来后原子替换，避免「闪白一下再重现」。
-    set({ sessionBusy: "switch" });
+    // 但「绑定需求」必须立刻清：它属于上一个会话，留着会让标题闪成别人的需求名。
+    set({
+      sessionBusy: "switch",
+      boundRequirements: [],
+      boundRequirementsFor: null,
+      // 已知名字就先顶上：否则标题会停在旧会话名上，看起来像「闪了一下别的标题」。
+      ...(knownName ? { sessionName: knownName } : {}),
+    });
     try {
       await agentClient.switchSession(path);
       const state = await agentClient.state();
@@ -599,11 +615,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       .catch(() => undefined);
   },
 
-  setBoundRequirements(list) {
+  setBoundRequirements(sessionId, list) {
     // 内容相同就不触发重渲染（轮询 30s 一次）。
     const cur = get().boundRequirements;
-    if (cur.length === list.length && cur.every((r, i) => r.id === list[i]?.id && r.title === list[i]?.title)) return;
-    set({ boundRequirements: list });
+    const same =
+      get().boundRequirementsFor === sessionId &&
+      cur.length === list.length &&
+      cur.every((r, i) => r.id === list[i]?.id && r.title === list[i]?.title);
+    if (same) return;
+    set({ boundRequirements: list, boundRequirementsFor: sessionId });
   },
 
   setBootError(msg) {

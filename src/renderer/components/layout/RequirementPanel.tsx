@@ -81,7 +81,7 @@ export function RequirementPanel() {
           bundleRef.current = next;
           setBundle(next);
           // 同步给标题栏/侧栏：绑定需求是会话的身份，pi 还没命名时用它做兜底标题。
-          setBoundRequirements(next.ok ? next.requirements : []);
+          setBoundRequirements(sessionId, next.ok ? next.requirements : []);
           setLastError(next.ok ? null : (next.error ?? "读取失败"));
           setStale(!next.ok);
           lastFetchedRef.current = Date.now();
@@ -98,6 +98,12 @@ export function RequirementPanel() {
     },
     [sessionId, setBoundRequirements],
   );
+
+  // 切会话瞬间先清掉旧会话的需求：留着会在标题栏/侧栏闪成上一个会话的需求名。
+  useEffect(() => {
+    bundleRef.current = null;
+    setBundle(null);
+  }, [sessionId]);
 
   // 刷新时机（REQ-345）：sessionId 变 / 展开栏时立即刷；页面可见时每 30s 轮询；
   // 从隐藏恢复时立即刷一次；隐藏或折叠期间 interval 空转（pollDue 拦下，不发请求）。

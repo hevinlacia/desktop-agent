@@ -75,6 +75,10 @@ app.setName / 单实例锁
   头 64KB + 尾 256KB，尾部的命名覆盖头部（`sessionScan.parseSessionHead` 的 `tail` 参数）。
 - **事件名是 `session_info_changed`**（不是 `session_info`）：host 收到它要失效会话列表缓存，
   否则 5 分钟 SWR 窗口里侧栏不会变。渲染层再按 `sessionName` 变化重取列表，做到改名即时可见。
+- **切换瞬间不能拿上个会话的需求当标题**：`boundRequirements` 带着「属于哪个 sessionId」
+  （`boundRequirementsFor`），只有归属与当前会话一致时才可用于兜底标题；切换/新建/扩展切换
+  一律先清空。否则点新会话的那一瞬间，标题会显示上一个会话的需求名（实测闪一下别人的标题）。
+- **点击即乐观切标题**：列表里已知会话名时先顶上，避免标题停在旧会话名上等 agent 回状态。
 
 ## 需求代码差异
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { requirementLabel, SESSION_LABEL_ID_CHARS, sessionLabel } from "./sessionLabel";
+import { requirementLabel, SESSION_LABEL_ID_CHARS, sessionLabel, usableRequirement } from "./sessionLabel";
 
 const summary = (name: string | null) => ({
   path: "/s/a.jsonl",
@@ -36,5 +36,21 @@ describe("requirementLabel", () => {
     expect(requirementLabel(req)).toBe("REQ-347 订单分析拣货区域通道头表冗余");
     expect(requirementLabel({ ...req, title: "" })).toBe("REQ-347");
     expect(requirementLabel(undefined)).toBe("");
+  });
+});
+
+describe("usableRequirement（归属校验：切换瞬间不能拿上个会话的需求）", () => {
+  it("归属匹配才可用", () => {
+    expect(usableRequirement([req], "s-1", "s-1")?.id).toBe("REQ-347");
+  });
+
+  it("归属不匹配（切会话瞬间）返回 undefined", () => {
+    expect(usableRequirement([req], "s-old", "s-new")).toBeUndefined();
+  });
+
+  it("没有当前会话或还没拉到需求时返回 undefined", () => {
+    expect(usableRequirement([req], null, "s-1")).toBeUndefined();
+    expect(usableRequirement([], "s-1", "s-1")).toBeUndefined();
+    expect(usableRequirement([req], "s-1", null)).toBeUndefined();
   });
 });

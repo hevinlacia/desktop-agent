@@ -11,7 +11,7 @@ import {
 } from "@/services/agentClient";
 import { cn, formatTokens } from "@/lib/utils";
 import { historySessions } from "@shared/session-groups";
-import { requirementLabel } from "@/lib/sessionLabel";
+import { requirementLabel, usableRequirement } from "@/lib/sessionLabel";
 
 /**
  * 自绘标题栏：无边框窗口下负责拖拽与窗口控制。
@@ -20,8 +20,12 @@ import { requirementLabel } from "@/lib/sessionLabel";
 export function TitleBar() {
   const sessionName = useAgentStore((s) => s.sessionName);
   const boundRequirements = useAgentStore((s) => s.boundRequirements);
+  const boundRequirementsFor = useAgentStore((s) => s.boundRequirementsFor);
+  const sessionId = useAgentStore((s) => s.sessionId);
   // pi 还没给会话命名时用绑定需求做标题（绑需求是最能说明「这个会话在做什么」的信息）。
-  const title = sessionName ?? (boundRequirements[0] ? requirementLabel(boundRequirements[0]) : null);
+  // 归属校验：切换瞬间 store 里还可能是上个会话的需求，用它就会闪成别人的标题。
+  const fallbackReq = usableRequirement(boundRequirements, boundRequirementsFor, sessionId);
+  const title = sessionName ?? (fallbackReq ? requirementLabel(fallbackReq) : null);
   const stats = useAgentStore((s) => s.stats);
   // 入口统一（REQ-344 ②）：标题栏也走分组语义的新建，空分组首次新建才会在正确的目录重启。
   const createSession = useAgentStore((s) => s.createSessionInActiveGroup);
@@ -188,7 +192,7 @@ function SessionMenu() {
               type="button"
               onClick={() => {
                 setOpen(false);
-                void switchSession(s.path);
+                void switchSession(s.path, s.name ?? undefined);
               }}
               className={cn(
                 "flex w-full flex-col items-start gap-0.5 px-2.5 py-1.5 text-left transition hover:bg-surface-sunken",

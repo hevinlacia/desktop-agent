@@ -31,7 +31,7 @@ import {
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
-import { sessionLabel } from "@/lib/sessionLabel";
+import { sessionLabel, usableRequirement } from "@/lib/sessionLabel";
 
 /**
  * 会话分组区（REQ-341）。
@@ -52,6 +52,8 @@ export function SessionGroups() {
   const sessionStatuses = useAgentStore((s) => s.sessionStatuses);
   const sessionName = useAgentStore((s) => s.sessionName);
   const boundRequirements = useAgentStore((s) => s.boundRequirements);
+  const boundRequirementsFor = useAgentStore((s) => s.boundRequirementsFor);
+  const sessionId = useAgentStore((s) => s.sessionId);
   const newSession = useAgentStore((s) => s.newSession);
   /** 全局会话（历史会话不绑定 cwd，所以用跨目录列表）。当前 cwd 列表已并入全局，不再单独拉（REQ-344 ⑥）。 */
   const [allSessions, setAllSessions] = useState<SessionSummary[]>([]);
@@ -144,7 +146,11 @@ export function SessionGroups() {
 
   const labelOf = (path: string): string =>
     // 只有当前会话才拿绑定需求兜底：别的会话可能绑别的需求，显示同一个会误导。
-    sessionLabel(info.byPath.get(path), path, path === currentFile ? boundRequirements[0] : undefined);
+    sessionLabel(
+      info.byPath.get(path),
+      path,
+      path === currentFile ? usableRequirement(boundRequirements, boundRequirementsFor, sessionId) : undefined,
+    );
 
   const openInApp = useCallback(
     async (path: string) => {
@@ -152,9 +158,10 @@ export function SessionGroups() {
         const next = openSession(state, group.id, path);
         if (next !== state) await persist(next);
       }
-      await switchSession(path);
+      // 传已知名字：标题立刻切过去，不用等 agent 回状态。
+      await switchSession(path, info.byPath.get(path)?.name ?? undefined);
     },
-    [state, group, persist, switchSession],
+    [state, group, persist, switchSession, info],
   );
 
   const closeInApp = useCallback(
@@ -393,7 +400,7 @@ export function SessionGroups() {
                   key={s.path}
                   label={s.name || s.sessionId.slice(0, 13)}
                   subtitle={s.modifiedMs ? new Date(s.modifiedMs).toLocaleDateString() : undefined}
-                  onOpen={() => void switchSession(s.path)}
+                  onOpen={() => void switchSession(s.path, s.name ?? undefined)}
                 />
               ))}
               {page.remaining > 0 && (

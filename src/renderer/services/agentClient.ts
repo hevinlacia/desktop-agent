@@ -8,6 +8,7 @@ import type {
   AppConfig,
   ExtensionUiResponse,
   LinkInfo,
+  PanelDiffBundle,
   PromptOutcome,
   SessionSummary,
   SlashCommand,
@@ -15,7 +16,7 @@ import type {
 } from "@shared/protocol";
 import type { CommandIO, CommandName, EventChannel, EventPayloads, IpcResult } from "@shared/bridge";
 
-export type { LinkInfo };
+export type { LinkInfo, PanelDiffBundle };
 
 function bridge() {
   if (!("desktopAgent" in window) || !window.desktopAgent) {
@@ -89,6 +90,11 @@ export const agentClient = {
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
   /** 当前 Agent 连接形态（本机 / 远程）。 */
   linkInfo: () => call("link_info"),
+  /** 需求代码差异（读 Panel 已物化快照，只读）。 */
+  requirementDiff: (reqId: string, round?: number) => call("panel_requirement_diff", { reqId, round }),
+  /** 让 Panel 生成一版新差异（在其机器上跑 git diff），成功后返回新快照。 */
+  generateRequirementDiff: (reqId: string, round: number) =>
+    call("panel_requirement_diff_generate", { reqId, round }),
 };
 
 export const windowClient = {

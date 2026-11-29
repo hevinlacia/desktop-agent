@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Loader2, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileDiff, Loader2, RefreshCw } from "lucide-react";
 import type { PanelRequirement, PanelRequirementBundle } from "@shared/protocol";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { pollDue, requirementPageUrl, REQ_PANEL_POLL_MS } from "@/lib/reqPanel";
+import { DiffDialog } from "./DiffDialog";
 
 const COLLAPSE_KEY = "desktop-agent:req-panel-collapsed";
 
@@ -206,6 +207,7 @@ export function RequirementPanel() {
  */
 function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: string }) {
   const url = requirementPageUrl(hubUrl ?? "", req.id);
+  const [diffOpen, setDiffOpen] = useState(false);
 
   const body = (
     <>
@@ -240,25 +242,55 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
         {req.title || "(无标题)"}
       </div>
       <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted/60">
-        <span className="truncate">{req.project ?? ""}</span>
-        <span className="shrink-0">{formatUpdated(req.updatedAt)}</span>
+        <span className="min-w-0 truncate">{req.project ?? ""}</span>
+        <span className="flex shrink-0 items-center gap-1">
+          {/* 代码差异：读 Panel 已物化的快照，弹层里查看/按需生成 */}
+          <span
+            role="button"
+            title={`查看 ${req.id} 的代码差异（数据来自 Agent Panel）`}
+            onClick={(e) => {
+              // 整卡可能是链接：拦住跳转与冒泡
+              e.preventDefault();
+              e.stopPropagation();
+              setDiffOpen(true);
+            }}
+            className="flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink"
+          >
+            <FileDiff size={9} />
+            差异
+          </span>
+          <span>{formatUpdated(req.updatedAt)}</span>
+        </span>
       </div>
     </>
   );
 
+  // 弹层挂在卡片同级：链接卡片里不能塞交互元素之外的绝对定位层（点击会被链接吞掉）。
+  const dialog = diffOpen ? (
+    <DiffDialog reqId={req.id} title={req.title} onClose={() => setDiffOpen(false)} />
+  ) : null;
+
   if (!url) {
-    return <div className="mb-1 rounded-md border border-border-subtle bg-surface px-2 py-1.5">{body}</div>;
+    return (
+      <div className="mb-1 rounded-md border border-border-subtle bg-surface px-2 py-1.5">
+        {body}
+        {dialog}
+      </div>
+    );
   }
   return (
-    <a
-      href={url}
-      target="_blank"
-      rel="noreferrer"
-      title={`在面板打开 ${req.id}`}
-      className="mb-1 block rounded-md border border-border-subtle bg-surface px-2 py-1.5 transition hover:border-accent/40 hover:bg-surface-raised"
-    >
-      {body}
-    </a>
+    <div className="relative">
+      <a
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        title={`在面板打开 ${req.id}`}
+        className="mb-1 block rounded-md border border-border-subtle bg-surface px-2 py-1.5 transition hover:border-accent/40 hover:bg-surface-raised"
+      >
+        {body}
+      </a>
+      {dialog}
+    </div>
   );
 }
 

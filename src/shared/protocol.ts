@@ -290,6 +290,48 @@ export interface PanelRequirement {
 }
 
 /** 当前会话绑定的需求集合。 */
+/** 差异里单个文件的摘要（来自 Panel 已物化的代码差异快照）。 */
+export interface PanelDiffFile {
+  path: string;
+  /** git 状态字母：A/M/D/R… */
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+/** 一个仓库（应用）在本轮需求里的代码差异。 */
+export interface PanelDiffRepo {
+  repoName: string;
+  branch: string;
+  baseRef: string;
+  additions: number;
+  deletions: number;
+  files: PanelDiffFile[];
+  /** 完整 unified diff（可能被 Panel 侧截断）。 */
+  diff?: string;
+  diffTruncated?: boolean;
+  /** 该仓库生成差异时的错误（如仓库路径缺失）。 */
+  error?: string | null;
+}
+
+/** 一次「需求代码差异」查询结果。 */
+export interface PanelDiffBundle {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  /** 当前查看的登记轮次（1 = 原始分支，2+ = 修复轮次）。 */
+  round: number;
+  /** 可用的登记轮次（升序）；空 = 还没登记过分支。 */
+  rounds: number[];
+  /** 快照生成时间（毫秒）。 */
+  savedAt?: number;
+  repos: PanelDiffRepo[];
+  /** 零代码需求等情况的说明。 */
+  note?: string;
+  /** 失败原因。 */
+  error?: string;
+}
+
 export interface PanelRequirementBundle {
   ok: boolean;
   /** 实际使用的 hub 地址；ok=false 时是最后尝试的地址。 */

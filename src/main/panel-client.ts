@@ -6,7 +6,13 @@
  *
  * 只做「读」：右侧信息栏展示当前会话绑定的需求，不写任何东西。
  */
-import type { PanelRequirement, PanelRequirementBundle } from "../shared/protocol";
+import type {
+  PanelDiffBundle,
+  PanelDiffFile,
+  PanelDiffRepo,
+  PanelRequirement,
+  PanelRequirementBundle,
+} from "../shared/protocol";
 
 /** 单次请求超时：右侧栏是辅助信息，绝不能拖慢界面。 */
 const REQUEST_TIMEOUT_MS = 4000;
@@ -161,4 +167,192 @@ export async function fetchSessionRequirements(opts: {
     }
   }
   return { ok: false, hubUrl: lastUrl, requirements: [], error: `Agent Panel 不可达（${lastError}）` };
+}
+
+// ---- 需求代码差异（读 Panel 已物化的快照） --------------------------------
+
+/** 快照里我们真正用到的字段（Panel 侧结构见 CodeReviewSnapshot）。 */
+interface SnapshotRepoPayload {
+  repoName?: unknown;
+  branch?: unknown;
+  baseRef?: unknown;
+  additions?: unknown;
+  deletions?: unknown;
+  files?: unknown;
+  diff?: unknown;
+  diffTruncated?: unknown;
+  error?: unknown;
+}
+
+interface SnapshotPayload {
+  savedAt?: unknown;
+  repos?: unknown;
+  emptyScope?: unknown;
+  emptyScopeNote?: unknown;
+}
+
+function num(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function str(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * 把 Panel 的快照结构压成本地需要的形状（纯函数，便于单测）。
+ * 只取展示必需字段：文件清单 + 每仓库 patch；其余（覆盖率、commit 等）不搬。
+ */
+export function summarizeDiff(
+  snapshot: unknown,
+): { repos: PanelDiffRepo[]; savedAt?: number; note?: string } {
+  if (!isRecord(snapshot)) return { repos: [] };
+  const payload = snapshot as SnapshotPayload;
+  const repos: PanelDiffRepo[] = [];
+  for (const raw of Array.isArray(payload.repos) ? payload.repos : []) {
+    if (!isRecord(raw)) continue;
+    const repo = raw as SnapshotRepoPayload;
+    const files: PanelDiffFile[] = [];
+    for (const item of Array.isArray(repo.files) ? repo.files : []) {
+      if (!isRecord(item)) continue;
+      const path = str((item as Record<string, unknown>).path);
+      if (!path) continue;
+      files.push({
+        path,
+        status: str((item as Record<string, unknown>).status) || "M",
+        additions: num((item as Record<string, unknown>).additions),
+        deletions: num((item as Record<string, unknown>).deletions),
+      });
+    }
+    repos.push({
+      repoName: str(repo.repoName) || "(未命名仓库)",
+      branch: str(repo.branch),
+      baseRef: str(repo.baseRef),
+      additions: num(repo.additions),
+      deletions: num(repo.deletions),
+      files,
+      ...(typeof repo.diff === "string" && repo.diff ? { diff: repo.diff } : {}),
+      ...(repo.diffTruncated === true ? { diffTruncated: true } : {}),
+      ...(typeof repo.error === "string" && repo.error ? { error: repo.error } : {}),
+    });
+  }
+  const savedAt = typeof payload.savedAt === "number" ? payload.savedAt : undefined;
+  const note = payload.emptyScope === true
+    ? str(payload.emptyScopeNote) || "该需求登记了分支但没有文件差异（零代码需求）"
+    : undefined;
+  return { repos, savedAt, ...(note ? { note } : {}) };
+}
+
+/** `/api/requirement/branch-rounds` 的轮次列表。 */
+export function branchRounds(payload: unknown): number[] {
+  if (!isRecord(payload)) return [];
+  const rounds = Array.isArray((payload as Record<string, unknown>).rounds)
+    ? ((payload as Record<string, unknown>).rounds as unknown[])
+    : [];
+  const out: number[] = [];
+  for (const item of rounds) {
+    const round = isRecord(item) ? item.round : item;
+    if (typeof round === "number" && Number.isInteger(round) && round > 0) out.push(round);
+  }
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+/**
+ * 读一次「需求代码差异」。
+ *
+ * 只读：不触发 Panel 侧的 git diff 生成（那由用户在界面上显式点「生成」）。
+ * 数据源是 Panel 已物化的快照栈（diff-snapshots）；没有快照时返回空 repos，
+ * 由界面引导用户点生成。
+ */
+export async function fetchRequirementDiff(opts: {
+  reqId: string;
+  round?: number;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<PanelDiffBundle> {
+  const { reqId } = opts;
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  const lastUrl = candidates[candidates.length - 1] ?? "";
+  if (!reqId) return { ok: false, hubUrl: lastUrl, reqId, round: 1, rounds: [], repos: [], error: "缺少需求 id" };
+
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const roundsPayload = await fetchJson(
+        `${hubUrl}/api/requirement/branch-rounds?reqId=${encodeURIComponent(reqId)}`,
+        timeoutMs,
+      );
+      const rounds = branchRounds(roundsPayload);
+      const round = Math.max(1, Math.floor(opts.round ?? (rounds.at(-1) ?? 1)));
+      const payload = await fetchJson(
+        `${hubUrl}/api/requirement/diff-snapshots?reqId=${encodeURIComponent(reqId)}&round=${round}`,
+        timeoutMs,
+      );
+      const snapshots = isRecord(payload) && Array.isArray((payload as Record<string, unknown>).snapshots)
+        ? ((payload as Record<string, unknown>).snapshots as unknown[])
+        : [];
+      const summary = summarizeDiff(snapshots[0]);
+      return {
+        ok: true,
+        hubUrl,
+        reqId,
+        round,
+        rounds,
+        repos: summary.repos,
+        ...(summary.savedAt ? { savedAt: summary.savedAt } : {}),
+        ...(summary.note ? { note: summary.note } : {}),
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: lastUrl, reqId, round: 1, rounds: [], repos: [], error: `Agent Panel 不可达（${lastError}）` };
+}
+
+/**
+ * 让 Panel 生成一版新的代码差异快照（POST master-diff）。
+ *
+ * 这是唯一会改动 Panel 侧的动作（在 Panel/worker 机器上跑 git diff 并存一版快照），
+ * 所以只由用户显式点击触发，不自动调用。
+ */
+export async function generateRequirementDiff(opts: {
+  reqId: string;
+  round: number;
+  baseRef?: string;
+  configUrl: string;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; hubUrl: string; snapshots?: unknown }> {
+  const candidates = candidateHubUrls(opts.configUrl);
+  const body = new URLSearchParams({
+    reqId: opts.reqId,
+    round: String(opts.round),
+    ...(opts.baseRef ? { baseRef: opts.baseRef } : {}),
+  });
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 120_000);
+    try {
+      const response = await fetch(`${hubUrl}/api/requirement/master-diff`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: body.toString(),
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      if (!response.ok) throw new Error(`HTTP ${response.status}：${text.slice(0, 200)}`);
+      return { ok: true, hubUrl, snapshots: JSON.parse(text) as unknown };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(`生成代码差异失败（${lastError}）`);
 }

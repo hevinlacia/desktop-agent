@@ -5,6 +5,7 @@ import type {
   ExtensionUiResponse,
   ModelInfo,
   NewSessionResult,
+  PanelDiffBundle,
   PanelRequirementBundle,
   PromptOutcome,
   SessionState,
@@ -75,6 +76,8 @@ export const COMMANDS = [
   "config_set",
   "link_info",
   "panel_requirements",
+  "panel_requirement_diff",
+  "panel_requirement_diff_generate",
 ] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
@@ -118,6 +121,10 @@ export interface CommandIO {
   config_set: { args: { config: AppConfig }; result: AppConfig };
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panel_requirements: { args: { sessionId: string | null }; result: PanelRequirementBundle };
+  /** 读需求的代码差异（Panel 已物化的快照，只读）。 */
+  panel_requirement_diff: { args: { reqId: string; round?: number }; result: PanelDiffBundle };
+  /** 让 Panel 生成一版新差异（在其机器上跑 git diff 并存快照）。用户显式触发。 */
+  panel_requirement_diff_generate: { args: { reqId: string; round: number }; result: PanelDiffBundle };
 }
 
 /** 命令的统一返回：成功带 data，失败带可直接展示给用户的 error。 */

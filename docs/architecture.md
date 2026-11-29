@@ -63,6 +63,24 @@ app.setName / 单实例锁
 
 最大化记的是偏好而不只是状态：窗口的 `maximize` / `unmaximize` 事件把 `fullMaximized` 写进配置并广播给界面；下次启动按偏好恢复。
 
+## 需求代码差异
+
+右侧需求栏每张卡片有「差异」入口，打开的是一个**只读快照查看器**（`DiffDialog`），
+数据全部来自 Agent Panel，不在本地跑 git：
+
+| 用途 | Panel 端点 | 说明 |
+|---|---|---|
+| 轮次列表 | `GET /api/requirement/branch-rounds` | 1 = 原始分支，2+ = 修复轮次 |
+| 读差异 | `GET /api/requirement/diff-snapshots?reqId&round` | 取快照栈最新一版，纯读 |
+| 生成差异 | `POST /api/requirement/master-diff` | 在 Panel/worker 上跑 git diff 并存新版 |
+
+刻意的取舍：**进入查看器只读快照，绝不自动生成**——生成会让 Panel 侧跑一遍 git，是有副作用的
+动作，所以只有用户点「生成差异」才发 POST（与 Panel 自己的差异页一致）。没有快照时界面明确
+说明「还没有这版快照」并给出生成入口，而不是转圈或报错。
+
+展示层把 Panel 给的每仓库整段 unified diff 按文件切开（`renderer/lib/diff.ts`），
+逐行标增/删/上下文上色；Panel 截断过的 diff 会显式提示去 Panel 看全文。
+
 ## 远程接管（serve / remote）
 
 一台机器跑 Agent，另一台机器只做界面。**工具、文件、会话都留在 serve 那台**，远程端拿到的

@@ -174,12 +174,13 @@ export class AgentHost {
   private async rebind() {
     const rt = this.runtime;
     const file = rt.session.sessionFile ?? null;
-    if (this.currentFile && this.currentFile !== file) {
-      const prev = this.pool.get(this.currentFile);
-      // runtime 内部替换（新建/扩展切换/fork）：旧 session 对象已被 pi 销毁，池 key 跟着 runtime 挪到新文件。
-      if (prev?.runtime === rt) {
-        prev.unsub?.(); // 旧 session 对象已销毁，它的订阅一起退掉
-        this.pool.delete(this.currentFile);
+    // runtime 内部替换（新建/扩展切换/fork）：旧 session 对象已被 pi 销毁，池 key 跟着 runtime 挪到新文件。
+    // 这里必须清掉**所有**指向同一 runtime 的旧 key：只要有一个残留，那个 key 就成了「陈旧别名」——
+    // 之后按它切换会命中一个 session 早已换成别的会话的 runtime，表现为「点了没反应」。
+    for (const [key, entry] of this.pool) {
+      if (entry.runtime === rt && key !== file) {
+        entry.unsub?.(); // 旧 session 对象已销毁，它的订阅一起退掉
+        this.pool.delete(key);
       }
     }
     if (file) {
@@ -198,6 +199,9 @@ export class AgentHost {
   private async wire(rt: AgentSessionRuntime, opts?: { bind?: boolean }) {
     this.session = rt.session;
     this.runtime = rt;
+    // 池 key 的基准必须跟着「当前接线的会话」走：漏了这一步，之后 rebind 会拿旧 key 做迁移，
+    // 留下陈旧别名（实测症状：点某个会话没反应，其实切到了一个已经被替换掉的旧 session）。
+    this.currentFile = rt.session.sessionFile ?? null;
 
     // 订阅在入池时已建（subscribeRuntime，当前+后台会话都在听）；这里只负责接线与会话替换广播。
     const previousSessionId = this.lastSessionId;
@@ -243,7 +247,7 @@ export class AgentHost {
    * 旧会话不 teardown，由闲置挂起/驱逐回收。
    */
   private async poolSwitch(sessionPath: string, opts?: { cwdOverride?: string }): Promise<{ cancelled: boolean }> {
-    const hit = this.pool.get(sessionPath);
+    const hit = this.freshPoolEntry(sessionPath);
     if (hit && !opts?.cwdOverride) {
       const t0 = Date.now();
       hit.lastUsedAt = t0;
@@ -273,6 +277,20 @@ export class AgentHost {
     this.lastModel = refOf(this.session.model);
     this.log("info", `冷加载会话入池：${sessionPath}（${Date.now() - coldT0}ms，池 ${this.pool.size}/${this.poolSize}）`);
     return { cancelled: false };
+  }
+
+  /**
+   * 取一个仍然新鲜的池条目：key 必须还是该 runtime **当前**的会话文件。
+   * 不是就说明是陈旧别名（runtime 内部已换成别的会话），顺手清掉并按未命中处理。
+   */
+  private freshPoolEntry(sessionPath: string) {
+    const hit = this.pool.get(sessionPath);
+    if (!hit) return undefined;
+    if ((hit.runtime.session.sessionFile ?? null) === sessionPath) return hit;
+    hit.unsub?.();
+    this.pool.delete(sessionPath);
+    this.statusCache.delete(sessionPath);
+    return undefined;
   }
 
   private evictIfNeeded() {

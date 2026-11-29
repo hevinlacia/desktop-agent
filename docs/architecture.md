@@ -80,6 +80,17 @@ app.setName / 单实例锁
   一律先清空。否则点新会话的那一瞬间，标题会显示上一个会话的需求名（实测闪一下别人的标题）。
 - **点击即乐观切标题**：列表里已知会话名时先顶上，避免标题停在旧会话名上等 agent 回状态。
 
+## 会话常驻池的 key 必须新鲜
+
+池的 key 是会话文件路径，但**文件的归属会变**：runtime 内部新建/切换/fork 时，同一个 runtime 的
+session 对象会换成另一个文件。踩过的两个坑：
+
+- `wire()` 曾经没更新 `currentFile`，导致之后的 `rebind()` 拿旧基准做键迁移，留下**陈旧别名**——
+  `pool[旧路径]` 还指向那个 runtime，但它的 session 早已换成别的会话。表现就是「点某个会话没反应」：
+  `poolSwitch` 命中旧 key → `wire` 接上的是别的 session，`agent_state` 返回的仍是原来那个。
+- 现在三道防线：`wire()` 同步 `currentFile`；`rebind()` 清掉所有指向同一 runtime 的旧 key；
+  `poolSwitch` 用 `freshPoolEntry` 校验「key == runtime 当前的 sessionFile」，不新鲜就按未命中冷加载。
+
 ## 需求代码差异
 
 右侧需求栏每张卡片有「差异」入口，打开的是一个**只读快照查看器**（`DiffDialog`），

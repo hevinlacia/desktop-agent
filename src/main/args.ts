@@ -11,6 +11,11 @@ export function askText(argv: readonly string[]): string | null {
   return argv[index + 1]?.trim() || null;
 }
 
+/** 是否以 serve 模式启动（把头文件里的本机 Agent 暴露给远程客户端）。 */
+export function wantsServe(argv: readonly string[]): boolean {
+  return argv.includes("--serve");
+}
+
 /** 是否是 `toggle`：有焦点就收起，没显示就唤起。 */
 export function wantsToggle(argv: readonly string[]): boolean {
   return argv.includes("toggle");

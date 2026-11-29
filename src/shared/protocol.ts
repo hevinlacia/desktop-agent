@@ -192,6 +192,35 @@ export interface SlashCommand {
   argumentHint?: string;
 }
 
+/** 当前 Agent 连接形态。 */
+export interface LinkInfo {
+  mode: "local" | "remote";
+  /** 远程模式下的对端地址。 */
+  host?: string;
+  port?: number;
+  /** 本机是否开启 serve（被远程接管）。 */
+  serving: boolean;
+  /** serve 监听地址（serving 为 true 时）。 */
+  serveHost?: string;
+  servePort?: number;
+}
+
+/** 本机 serve 设置。host 默认只听回环，要对端可达需显式填 Tailscale IP 或 0.0.0.0。 */
+export interface ServeConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  /** 共享密钥；为空时 serve 拒绝启动（不生成默认值，避免误开）。 */
+  token: string;
+}
+
+/** 远程连接目标。 */
+export interface RemoteConfig {
+  host: string;
+  port: number;
+  token: string;
+}
+
 /** 定位一个模型：provider + 模型 id。 */
 export interface ModelRef {
   provider: string;
@@ -214,6 +243,13 @@ export interface AppConfig {
   fullMaximized: boolean;
   /** 上个会话使用的模型：新建会话时沿用。为空或该模型已不可用时回落到 pi 的默认模型。 */
   lastModel: ModelRef | null;
+  /**
+   * 本机 serve（被远程连接）：默认关闭。开启后本机 Agent 可被持有相同 token 的
+   * 远程实例接管（方案 A：工具仍在本机执行）。
+   */
+  serve: ServeConfig;
+  /** 远程连接目标：非空时不再拉起本机 Agent，而是连到对端 serve 实例。 */
+  remote: RemoteConfig | null;
   /** Agent Panel 地址（右侧需求栏用）。空串 = 自动探测（env → 内网 → tailnet）。 */
   panelUrl: string;
   /** 会话分组（= 工作目录）。设置页不再暴露单一「工作目录」，改由分组管理。 */

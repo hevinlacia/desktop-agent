@@ -8,7 +8,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AgentProcess } from "./agentProcess";
-import { getConfig, loadConfig, saveConfig } from "./config";
+import { remoteLink } from "./agentLink";
+import { startServe, type ServeHandle } from "./serve";
+import { generateToken } from "./serveProtocol";
+import { configPath, getConfig, loadConfig, saveConfig } from "./config";
 import { legacyKWinWarning } from "./legacy";
 import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
@@ -27,13 +30,18 @@ import {
   toggleWindow,
 } from "./window";
 import { AGENT_BOOT_ERROR_CHANNEL, AGENT_EVENT_CHANNEL, AGENT_RESET_CHANNEL, EXTERNAL_ASK_CHANNEL } from "../shared/bridge";
-import { askText, wantsToggle } from "./args";
+import { askText, wantsServe, wantsToggle } from "./args";
 import type { EventChannel, EventPayloads } from "../shared/bridge";
 import type { AgentInitOptions, AgentStatus } from "../shared/agentIpc";
 import type { AppConfig } from "../shared/protocol";
 
-const agent = new AgentProcess();
+// 远程模式下不拉起本机子进程，而是连到对端的 serve 实例；两者只差一个传输工厂。
+let agent = new AgentProcess();
 let lastAgentStatus: AgentStatus | null = null;
+/** 本机 serve 句柄（未开启时为 null）。 */
+let serve: ServeHandle | null = null;
+/** 远程模式的目标描述（标题栏展示用）。 */
+let remoteInfo: { host: string; port: number } | null = null;
 
 // 配置固定放在 appData/desktop-agent（Linux: ~/.config/desktop-agent），单实例锁也在这个目录。
 app.setName("desktop-agent");
@@ -133,19 +141,74 @@ function wireAppEvents(): void {
       });
   });
 
-  agent.onEvent.add((event) => sendToRenderer(AGENT_EVENT_CHANNEL, event));
+  wireAgentStreams();
+}
+
+/**
+ * 把 agent 的三条流接到本地窗口（并在 serve 开启时同步广播给远程客户端）。
+ * 远程模式下 agent 会被换成 socket 实现，所以单独抽出来便于重挂。
+ */
+function wireAgentStreams(): void {
+  agent.onEvent.add((event) => {
+    sendToRenderer(AGENT_EVENT_CHANNEL, event);
+    serve?.broadcast({ kind: "event", event });
+  });
   agent.onLog.add((level, message) => {
     if (level === "error") console.error(`[agent] ${message}`);
     else if (level === "warn") console.warn(`[agent] ${message}`);
     else console.log(`[agent] ${message}`);
+    serve?.broadcast({ kind: "log", level, message });
   });
   agent.onStatus.add((status) => {
     lastAgentStatus = status;
+    serve?.broadcast({ kind: "status", status });
     if (status === "restarting") sendBootError("Agent 子进程意外退出，正在重启…");
     if (status === "crashed") {
       sendBootError("Agent 子进程反复崩溃，已停止自动重启。请退出应用后重试，并查看终端日志。");
     }
   });
+}
+
+/**
+ * 启动 / 停止 serve（本机被远程接管）。
+ * 开启条件：配置里 serve.enabled，或本次以 `--serve` 启动（远程模式下不提供 serve，避免中继成环）。
+ */
+async function maybeStartServe(config: AppConfig, forceByFlag: boolean): Promise<void> {
+  const wanted = (config.serve.enabled || forceByFlag) && !config.remote;
+  if (!wanted) {
+    if (forceByFlag && config.remote) sendBootError("远程模式下不再提供 serve（避免连成环）");
+    return;
+  }
+  let token = config.serve.token;
+  if (!token) {
+    // 第一次开启：生成并写回配置，用户从配置里取到它填到另一端。
+    token = generateToken();
+    try {
+      saveConfig({ ...getConfig(), serve: { ...getConfig().serve, token } });
+      console.log(`[serve] 已生成访问 token 并写入配置：${configPath()}`);
+    } catch (err) {
+      sendBootError(`serve token 写入配置失败：${errorMessage(err)}`);
+      return;
+    }
+  }
+  try {
+    serve = await startServe(
+      {
+        sendCommand: (payload) => agent.sendCommand(payload),
+        getConfig: () => getConfig(),
+        applyConfig: (next) => applyConfig(next),
+        log: (level, message) => {
+          if (level === "error") console.error(message);
+          else if (level === "warn") console.warn(message);
+          else console.log(message);
+        },
+      },
+      { host: getConfig().serve.host, port: getConfig().serve.port, token },
+    );
+    console.log(`[serve] 监听 ${serve.host}:${serve.port}（远程客户端可用 token 接管本机 Agent）`);
+  } catch (err) {
+    sendBootError(`serve 启动失败（${getConfig().serve.host}:${getConfig().serve.port}）：${errorMessage(err)}`);
+  }
 }
 
 async function boot(): Promise<void> {
@@ -163,14 +226,28 @@ async function boot(): Promise<void> {
     for (const warning of warnings) sendBootError(warning);
   });
 
+  // 远程模式：连对端 serve 实例，不拉本机子进程（工具在对端执行）。
+  if (config.remote) {
+    remoteInfo = { host: config.remote.host, port: config.remote.port };
+    agent = new AgentProcess(remoteLink(config.remote));
+    wireAgentStreams();
+    console.log(`[remote] 连接 ${config.remote.host}:${config.remote.port}`);
+  }
+
   registerIpc(createHandlers());
   applyShortcut(config.toggleShortcut);
 
   try {
     await agent.start(agentOptions(config));
   } catch (err) {
-    sendBootError(`Agent 启动失败：${errorMessage(err)}`);
+    sendBootError(
+      remoteInfo
+        ? `连接远程实例失败（${remoteInfo.host}:${remoteInfo.port}）：${errorMessage(err)}`
+        : `Agent 启动失败：${errorMessage(err)}`,
+    );
   }
+
+  await maybeStartServe(config, wantsServe(process.argv));
 
   // 端到端自检：跑完直接退出，退出码即结果。
   const selfTestDir = process.env.DESKTOP_AGENT_SELFTEST;
@@ -217,13 +294,35 @@ function createHandlers(): CommandHandlers {
     window_close: () => closeWindow(),
     window_toggle_maximize: () => toggleMaximize(),
     window_is_maximized: () => isMaximized(),
-    config_get: () => getConfig(),
-    config_set: ({ config }) => applyConfig(config),
+    // 远程模式下配置归对端（分组路径、cwd 都是对端的路径，本地那份没意义）。
+    config_get: () => (agent.isRemote() ? remoteConfigGet() : getConfig()),
+    config_set: ({ config }) => (agent.isRemote() ? remoteConfigSet(config) : applyConfig(config)),
+    link_info: () => ({
+      mode: remoteInfo ? ("remote" as const) : ("local" as const),
+      ...(remoteInfo ? { host: remoteInfo.host, port: remoteInfo.port } : {}),
+      serving: Boolean(serve),
+      ...(serve ? { serveHost: serve.host, servePort: serve.port } : {}),
+    }),
     // 右侧需求栏：只读 Agent Panel，失败降级为可展示的 error（不抛）。
     panel_requirements: ({ sessionId }) =>
       fetchSessionRequirements({ sessionId, configUrl: getConfig().panelUrl }),
     dialog_pick_directory: ({ defaultPath }) => pickDirectory(defaultPath),
   };
+}
+
+/** 远程模式下读对端配置。 */
+async function remoteConfigGet(): Promise<AppConfig> {
+  const reply = await agent.control({ kind: "config-get" });
+  if (reply.ok !== true || !reply.config) throw new Error(String(reply.error ?? "读取远程配置失败"));
+  return reply.config as AppConfig;
+}
+
+/** 远程模式下写对端配置，并在本地按新尺寸调整窗口（窗口尺寸是本机显示属性）。 */
+async function remoteConfigSet(config: AppConfig): Promise<AppConfig> {
+  const reply = await agent.control({ kind: "config-set", config });
+  if (reply.ok !== true || !reply.config) throw new Error(String(reply.error ?? "保存远程配置失败"));
+  applyWindowSize();
+  return reply.config as AppConfig;
 }
 
 function applyShortcut(accelerator: string): boolean {

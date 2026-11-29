@@ -63,6 +63,36 @@ app.setName / 单实例锁
 
 最大化记的是偏好而不只是状态：窗口的 `maximize` / `unmaximize` 事件把 `fullMaximized` 写进配置并广播给界面；下次启动按偏好恢复。
 
+## 远程接管（serve / remote）
+
+一台机器跑 Agent，另一台机器只做界面。**工具、文件、会话都留在 serve 那台**，远程端拿到的
+是同一份运行中状态（不是复制的会话文件）。
+
+传输层是唯一被抽象的部分：`AgentProcess` 只依赖 `AgentLink`（`src/main/agentLink.ts`），
+两个实现共用完全相同的命令/事件协议（`src/shared/agentIpc.ts`）：
+
+| | 本地 | 远程 |
+|---|---|---|
+| 传输 | Electron `utilityProcess` 结构化消息 | TCP + NDJSON（`serveProtocol.ts`） |
+| 建链 | 子进程 `spawn` | TCP 连上 + 首帧 token 鉴权通过 |
+| 日志 | 子进程 stdout/stderr | 对端以 `log` 消息转发 |
+
+serve 侧（`src/main/serve.ts`）**只做转发**：命令原样交给本机 `AgentProcess`（id 由它分配，
+避免两端 id 空间撞车），事件/日志/状态广播给所有已鉴权连接，`config-get`/`config-set`
+读写本机配置。所以会话常驻池、状态广播、图片附件、待答对话框这些能力远程端一样有。
+
+几条刻意的设计：
+
+- **配置归 serve 端**：分组路径和 cwd 都是对端路径，远程端拿本地那份没有意义，所以远程模式下
+  `config_get`/`config_set` 走控制帧代理到对端；远程端只保留窗口尺寸/最大化这类纯显示状态。
+- **不可关闭的安全边界**：没有 token 就拒绝启动 serve；每条连接必须在 8 秒内完成 token 校验
+  （常量时间比较），单帧超过 64MB 直接断开。默认只绑 `127.0.0.1`，要对端可达必须显式改成
+  Tailscale IP 或 `0.0.0.0`。加密交给承载网络（Tailscale/WireGuard），不自己上 TLS。
+- **不成环**：远程模式下不提供 serve。
+
+开启方式：一端在设置里勾「本机 serve」并填监听地址（token 留空则首次启动自动生成并写回配置），
+另一端在设置里填对端地址与同一个 token，重启应用生效。
+
 ## 模型切换
 
 可选模型来自 Agent 子进程的 `models`（pi 的 `modelRuntime.getAvailable()`，只含当前有可用凭据的），界面在标题栏。切换走已有的 `agent_set_model`，调用 pi 的 `session.setModel` 时**不传 `persist`**：不写 pi 的全局默认模型。pi 终端里从 `/model` 面板选定是会写默认的，这里刻意不一样——改全局默认会连带影响终端里的 pi。

@@ -143,6 +143,8 @@ qdbus6 org.kde.KWin /KWin reconfigure
 | `extensions` | 是否加载 pi 的扩展（等同 CLI 的 `--no-extensions` 取反） |
 | `toggleShortcut` | 全局快捷键，Electron 写法；**置空 = 不注册**（打包版也不注册，改用系统自定义快捷键调 `desktop-agent toggle`） |
 | `fullWidth` / `fullHeight` | 完整窗口尺寸，默认 1080×720；最大化时的还原尺寸 |
+| `serve` | 本机 serve 设置：`enabled` / `host` / `port` / `token`（默认关闭，只绑回环） |
+| `remote` | 远程接管目标：`host` / `port` / `token`（非空时连对端 serve 实例，工具在对端执行） |
 | `fullMaximized` | 对话窗口是否最大化。点过标题栏的最大化按钮就会记住：下次启动照此恢复 |
 | `lastModel` | 上个会话使用的模型（provider + id）。切换模型时自动写入，新建会话时沿用；不需要手改 |
 

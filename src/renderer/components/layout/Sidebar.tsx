@@ -322,6 +322,116 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
           </>
         )}
 
+        {draft && (
+          <Group label="连接（远程接管）">
+            <div className="mb-1.5 text-[10px] leading-snug text-ink-muted/70">
+              非空时连到另一台机器的 desktop-agent（对端需开启 serve）。工具与文件都在对端执行，
+              分组、工作目录与配置也以对端为准。
+            </div>
+            <div className="flex gap-1">
+              <input
+                value={draft.remote?.host ?? ""}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    remote: {
+                      host: e.target.value,
+                      port: draft.remote?.port ?? 7676,
+                      token: draft.remote?.token ?? "",
+                    },
+                  })
+                }
+                placeholder="对端地址（留空 = 本机）"
+                className="min-w-0 flex-1 rounded border border-border-subtle bg-surface px-1.5 py-1 font-mono text-[11px] outline-none focus:border-accent/50"
+              />
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={draft.remote?.port ?? 7676}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    remote: {
+                      host: draft.remote?.host ?? "",
+                      port: Number(e.target.value),
+                      token: draft.remote?.token ?? "",
+                    },
+                  })
+                }
+                className="w-16 rounded border border-border-subtle bg-surface px-1.5 py-1 text-[11px] tabular-nums outline-none focus:border-accent/50"
+              />
+            </div>
+            <input
+              value={draft.remote?.token ?? ""}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  remote: {
+                    host: draft.remote?.host ?? "",
+                    port: draft.remote?.port ?? 7676,
+                    token: e.target.value,
+                  },
+                })
+              }
+              placeholder="对端 token（与对端 serve.token 一致）"
+              className="mt-1 w-full rounded border border-border-subtle bg-surface px-1.5 py-1 font-mono text-[10.5px] outline-none focus:border-accent/50"
+            />
+            <div className="mt-1 text-[10px] leading-snug text-ink-muted/60">
+              保存后需重启应用生效（连接在启动时建立）。
+            </div>
+          </Group>
+        )}
+
+        {draft && (
+          <Group label="本机 serve（可被接管）">
+            <label className="flex items-center gap-1.5 text-[11px]">
+              <input
+                type="checkbox"
+                checked={draft.serve.enabled}
+                onChange={(e) => setDraft({ ...draft, serve: { ...draft.serve, enabled: e.target.checked } })}
+                className="size-3 accent-[var(--color-accent)]"
+              />
+              开启后本机 Agent 可被持有 token 的远程实例接管
+            </label>
+            <div className="mt-1 flex gap-1">
+              <input
+                value={draft.serve.host}
+                onChange={(e) => setDraft({ ...draft, serve: { ...draft.serve, host: e.target.value } })}
+                placeholder="监听地址（默认仅回环）"
+                className="min-w-0 flex-1 rounded border border-border-subtle bg-surface px-1.5 py-1 font-mono text-[10.5px] outline-none focus:border-accent/50"
+              />
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={draft.serve.port}
+                onChange={(e) => setDraft({ ...draft, serve: { ...draft.serve, port: Number(e.target.value) } })}
+                className="w-16 rounded border border-border-subtle bg-surface px-1.5 py-1 text-[11px] tabular-nums outline-none focus:border-accent/50"
+              />
+            </div>
+            <div className="mt-1 flex items-center gap-1">
+              <input
+                value={draft.serve.token}
+                onChange={(e) => setDraft({ ...draft, serve: { ...draft.serve, token: e.target.value } })}
+                placeholder="token（留空则首次启动自动生成）"
+                className="min-w-0 flex-1 rounded border border-border-subtle bg-surface px-1.5 py-1 font-mono text-[10.5px] outline-none focus:border-accent/50"
+              />
+              <button
+                type="button"
+                onClick={() => setDraft({ ...draft, serve: { ...draft.serve, token: "" } })}
+                className="shrink-0 rounded border border-border-subtle px-1.5 py-1 text-[10px] text-ink-muted transition hover:bg-surface-sunken"
+              >
+                重新生成
+              </button>
+            </div>
+            <div className="mt-1 text-[10px] leading-snug text-ink-muted/60">
+              只绑回环时远程连不上；要对端可达改成 Tailscale IP（如 100.x.x.x）或 0.0.0.0。
+              每一条连接都必须先通过 token 校验，没有 token 时 serve 拒绝启动。
+            </div>
+          </Group>
+        )}
+
         {lastUsage && (
           <Group label="上一轮用量">
             <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] text-ink-muted">

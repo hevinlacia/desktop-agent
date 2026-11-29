@@ -4,9 +4,9 @@
  * pi SDK 跑在独立进程里：Agent 的工具（bash / write）不和主进程混在一起，
  * 子进程出问题也不会带走窗口。
  */
-import { utilityProcess } from "electron";
-import type { UtilityProcess } from "electron";
 import path from "node:path";
+import type { AgentLink, AgentLinkFactory } from "./agentLink";
+import { localLink } from "./agentLink";
 import type {
   AgentEvent,
   EarlierMessagesResult,
@@ -51,7 +51,8 @@ function deferred<T>(): Deferred<T> {
 }
 
 export class AgentProcess {
-  private child: UtilityProcess | null = null;
+  /** 传输层（本机子进程 / 远程 socket），二者只实现同一接口。 */
+  private link: AgentLink | null = null;
   private ready: Deferred<void> = deferred();
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
@@ -64,6 +65,11 @@ export class AgentProcess {
   readonly onEvent = new Set<(event: AgentEvent) => void>();
   readonly onLog = new Set<(level: LogLevel, message: string) => void>();
   readonly onStatus = new Set<(status: AgentStatus) => void>();
+
+  /**
+   * @param makeLink 传输工厂：默认本机 utilityProcess；远程模式注入 socket 实现。
+   */
+  constructor(private readonly makeLink: AgentLinkFactory = localLink(path.join(__dirname, "agent.js"))) {}
 
   /** 拉起子进程并等它就绪；失败时 reject，原因可直接展示给用户。 */
   async start(options: AgentInitOptions): Promise<void> {
@@ -111,33 +117,41 @@ export class AgentProcess {
       );
     }, READY_TIMEOUT_MS);
 
-    const child = utilityProcess.fork(path.join(__dirname, "agent.js"), [], {
-      env: { ...process.env },
-      stdio: "pipe",
-      serviceName: "pi-agent",
-    });
-    this.child = child;
-
-    child.stdout?.on("data", (chunk: Buffer) => this.emitLog("info", chunk.toString()));
-    child.stderr?.on("data", (chunk: Buffer) => this.emitLog("warn", chunk.toString()));
-    child.on("message", (message: AgentToMain) => this.receive(message));
-    child.on("spawn", () => {
-      // 启动握手：子进程 init 完成后才回响应，期间主进程照常处理窗口。
-      this.post({ id: this.nextId++, cmd: "init", options }).then(
-        () => settle(null),
-        (err: Error) => settle(err),
-      );
-    });
-    child.on("exit", (code) => {
-      // stop() 已把这个子进程从 current 上摘掉：属于正常替换，不走崩溃逻辑。
-      if (this.child !== child) return;
+    const link = this.makeLink(options);
+    this.link = link;
+    let sideFailed = false;
+    link.onStdio((level, text) => this.emitLog(level, text));
+    link.onMessage((message) => this.receive(message));
+    link.onClose((err) => {
+      // stop() 已把这个通道从 current 上摘掉：属于正常替换，不走崩溃逻辑。
+      if (this.link !== link) return;
       clearTimeout(timer);
-      this.child = null;
-      const err = new Error(this.lastError || `Agent 子进程已退出（code=${code}）`);
-      this.failPending(err);
-      settle(err);
+      this.link = null;
+      if (sideFailed) return;
+      const error = new Error(this.lastError || err.message);
+      this.failPending(error);
+      settle(error);
       this.onCrash();
     });
+
+    // 建立通道（本地 = 子进程 spawn；远程 = TCP 连上并鉴权）。
+    link.open().then(
+      () => {
+        if (this.link !== link) return;
+        // 启动握手：init 完成后才回响应，期间主进程照常处理窗口。
+        this.post({ id: this.nextId++, cmd: "init", options }).then(
+          () => settle(null),
+          (err: Error) => settle(err),
+        );
+      },
+      (err: Error) => {
+        sideFailed = true;
+        clearTimeout(timer);
+        if (this.link === link) this.link = null;
+        settle(err);
+        this.failPending(err);
+      },
+    );
 
     return ready.promise;
   }
@@ -158,19 +172,20 @@ export class AgentProcess {
 
   private async stop(): Promise<void> {
     this.stopping = true;
-    const child = this.child;
-    if (!child) return;
-    this.child = null;
+    const link = this.link;
+    if (!link) return;
+    // 先摘掉引用：之后的 close 回调不再算崩溃。
+    this.link = null;
     try {
       await Promise.race([
         this.post({ id: this.nextId++, cmd: "shutdown" }),
         new Promise<null>((resolve) => setTimeout(() => resolve(null), SHUTDOWN_TIMEOUT_MS)),
       ]);
     } catch {
-      // 子进程可能已经不在了
+      // 通道可能已经不在了（远程断线 / 子进程已退）
     }
-    child.kill();
-    this.failPending(new Error("Agent 子进程已停止"));
+    link.close();
+    this.failPending(new Error("Agent 通道已停止"));
   }
 
   private receive(message: AgentToMain) {
@@ -187,12 +202,37 @@ export class AgentProcess {
   }
 
   private post(req: AgentRequest): Promise<unknown> {
-    const child = this.child;
-    if (!child) return Promise.reject(new Error("Agent 子进程未运行"));
+    const link = this.link;
+    if (!link) return Promise.reject(new Error("Agent 通道未运行"));
     return new Promise<unknown>((resolve, reject) => {
       this.pending.set(req.id, { resolve, reject });
-      child.postMessage(req);
+      try {
+        link.post(req);
+      } catch (err) {
+        this.pending.delete(req.id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
+  }
+
+  /** 是否为远程连接（配置读写走对端）。 */
+  isRemote(): boolean {
+    return typeof this.link?.control === "function";
+  }
+
+  /** 发一条控制帧给对端（仅远程）；本地模式抛错。 */
+  async control(message: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const link = this.link;
+    if (!link?.control) throw new Error("当前是本机连接，没有可用的远端控制通道");
+    return link.control(message);
+  }
+
+  /**
+   * 原样下发一条命令（serve 转发远程客户端请求用）：id 由本进程分配，
+   * 调用方不必也不该自己造 id（否则会和本地请求的 id 空间撞车）。
+   */
+  async sendCommand<T>(payload: Record<string, unknown> & { cmd: string }): Promise<T> {
+    return this.send<T>((id) => ({ ...payload, id }) as AgentRequest);
   }
 
   /** 所有请求都等子进程就绪后再发，调用方不必关心启动时序。 */

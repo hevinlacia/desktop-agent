@@ -1,4 +1,4 @@
-import type { AppConfig, SessionGroup } from "./protocol";
+import type { AppConfig, RemoteConfig, ServeConfig, SessionGroup } from "./protocol";
 
 /** 窗口尺寸下限，创建窗口时作为 minWidth / minHeight，也是 resize 的夹取下限。 */
 export const MIN_WINDOW = { width: 420, height: 56 } as const;
@@ -7,6 +7,10 @@ const MIN_FULL_HEIGHT = 200;
 export const DEFAULT_SHORTCUT = "Super+Space";
 
 /** 会话常驻池默认大小与闲置挂起默认分钟数（REQ-346，设置页可改）。 */
+/** serve 默认只听回环：要对端可达必须显式改成 Tailscale IP 或 0.0.0.0。 */
+export const DEFAULT_SERVE_HOST = "127.0.0.1";
+export const DEFAULT_SERVE_PORT = 7676;
+
 export const DEFAULT_SESSION_POOL_SIZE = 10;
 export const DEFAULT_SESSION_IDLE_SUSPEND_MINUTES = 10;
 export const MAX_SESSION_POOL_SIZE = 50;
@@ -27,6 +31,8 @@ export function defaultConfig(homeDir: string): AppConfig {
     openSessions: {},
     sessionPoolSize: DEFAULT_SESSION_POOL_SIZE,
     sessionIdleSuspendMinutes: DEFAULT_SESSION_IDLE_SUSPEND_MINUTES,
+    serve: { enabled: false, host: DEFAULT_SERVE_HOST, port: DEFAULT_SERVE_PORT, token: "" },
+    remote: null,
   };
 }
 
@@ -53,7 +59,33 @@ export function resolveConfig(raw: unknown, homeDir: string): AppConfig {
     // 池大小夹到 [1, 50]；闲置分钟允许 0（= 不挂起），上限 24h 够用了
     sessionPoolSize: num(raw.sessionPoolSize, d.sessionPoolSize, 1, MAX_SESSION_POOL_SIZE),
     sessionIdleSuspendMinutes: num(raw.sessionIdleSuspendMinutes, d.sessionIdleSuspendMinutes, 0, 1440),
+    serve: serveConfig(raw.serve, d.serve),
+    remote: remoteConfig(raw.remote),
   };
+}
+
+/** serve 设置：脏数据逐项回退；token 允许为空（= 未配置，serve 会拒绝启动）。 */
+function serveConfig(v: unknown, d: ServeConfig): ServeConfig {
+  if (!isRecord(v)) return d;
+  return {
+    enabled: bool(v.enabled, d.enabled),
+    host: text(v.host) ?? d.host,
+    port: port(v.port, d.port),
+    token: typeof v.token === "string" ? v.token.trim() : d.token,
+  };
+}
+
+/** 远程目标：host 与 token 缺一不可，否则当作「没配置」（继续用本机 Agent）。 */
+function remoteConfig(v: unknown): RemoteConfig | null {
+  if (!isRecord(v)) return null;
+  const host = text(v.host);
+  const token = typeof v.token === "string" ? v.token.trim() : "";
+  if (!host || !token) return null;
+  return { host, port: port(v.port, DEFAULT_SERVE_PORT), token };
+}
+
+function port(v: unknown, fallback: number): number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 65535 ? v : fallback;
 }
 
 /** 把开头的 `~` 展开成家目录，其余原样返回。用户在设置里手输 `~/x` 时用得上。 */

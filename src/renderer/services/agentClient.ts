@@ -7,12 +7,15 @@ import type {
   AgentEvent,
   AppConfig,
   ExtensionUiResponse,
+  LinkInfo,
   PromptOutcome,
   SessionSummary,
   SlashCommand,
   WireImage,
 } from "@shared/protocol";
 import type { CommandIO, CommandName, EventChannel, EventPayloads, IpcResult } from "@shared/bridge";
+
+export type { LinkInfo };
 
 function bridge() {
   if (!("desktopAgent" in window) || !window.desktopAgent) {
@@ -84,6 +87,8 @@ export const agentClient = {
   earlierMessages: (fromEnd: number, count: number) => call("agent_earlier_messages", { fromEnd, count }),
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
+  /** 当前 Agent 连接形态（本机 / 远程）。 */
+  linkInfo: () => call("link_info"),
 };
 
 export const windowClient = {

@@ -6,6 +6,7 @@ import {
   agentClient,
   onMaximizedChanged,
   windowClient,
+  type LinkInfo,
   type SessionSummary,
 } from "@/services/agentClient";
 import { cn, formatTokens } from "@/lib/utils";
@@ -23,6 +24,12 @@ export function TitleBar() {
 
   const pct = stats?.contextUsage?.percent ?? null;
   const [maximized, setMaximized] = useState(false);
+  const [link, setLink] = useState<LinkInfo | null>(null);
+
+  // 连接形态（本机 / 远程）：远程时标题上直接标出对端，避免误以为在操作本机文件。
+  useEffect(() => {
+    void agentClient.linkInfo().then(setLink).catch(() => undefined);
+  }, []);
 
   // 最大化状态以宿主为准（按钮和窗口管理器都能改）。
   useEffect(() => {
@@ -36,6 +43,22 @@ export function TitleBar() {
       className="app-drag flex h-8 shrink-0 items-center gap-1.5 border-b border-border-subtle bg-surface-raised px-2.5"
     >
       <span className="app-drag shrink-0 text-[11.5px] font-medium text-ink/80">Desktop Agent</span>
+      {link?.mode === "remote" && (
+        <span
+          className="app-drag shrink-0 rounded bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500 dark:text-amber-400"
+          title={`已接管远程实例 ${link.host}:${link.port}：工具与文件都在对端执行`}
+        >
+          远程 {link.host}:{link.port}
+        </span>
+      )}
+      {link?.serving && (
+        <span
+          className="app-drag shrink-0 rounded bg-emerald-400/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+          title={`本机已开启 serve（${link.serveHost}:${link.servePort}），可被远程接管`}
+        >
+          可接管
+        </span>
+      )}
       {/* 模型名紧跟着标题、可点开切换；有会话名时排在模型名后面。 */}
       <ModelPicker />
       <div className="app-drag flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-ink-muted">

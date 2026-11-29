@@ -9,6 +9,7 @@ import type {
   PromptOutcome,
   SessionState,
   SessionStats,
+  LinkInfo,
   SessionSummary,
   SlashCommand,
   WireImage,
@@ -72,6 +73,7 @@ export const COMMANDS = [
   "dialog_pick_directory",
   "config_get",
   "config_set",
+  "link_info",
   "panel_requirements",
 ] as const;
 export type CommandName = (typeof COMMANDS)[number];
@@ -111,6 +113,8 @@ export interface CommandIO {
   /** 弹出系统的目录选择框；用户取消时返回 null。 */
   dialog_pick_directory: { args: { defaultPath: string | null }; result: string | null };
   config_get: { args: null; result: AppConfig };
+  /** 当前 Agent 连接形态：本机子进程 / 远程实例（标题栏展示用）。 */
+  link_info: { args: null; result: LinkInfo };
   config_set: { args: { config: AppConfig }; result: AppConfig };
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panel_requirements: { args: { sessionId: string | null }; result: PanelRequirementBundle };

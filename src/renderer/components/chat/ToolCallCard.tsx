@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   ChevronRight,
+  Copy,
   FileText,
   Loader2,
   Pencil,
@@ -10,7 +11,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { cn, summarizeArgs } from "@/lib/utils";
+import { cn, pickCopyText, summarizeArgs } from "@/lib/utils";
 import type { ToolExecution } from "@/stores/useAgentStore";
 
 interface ToolCallCardProps {
@@ -32,9 +33,18 @@ const ICONS: Record<string, typeof Terminal> = {
 
 export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCallCardProps) {
   const [open, setOpen] = useState(false);
+  // 复制完整命令（REQ-359）：头部命令预览被截断且不可选中，一键复制是最可靠路径。
+  const [copied, setCopied] = useState(false);
   const Icon = ICONS[toolName] ?? Wrench;
   const phase = execution?.phase ?? "pending";
   const summary = summarizeArgs(args);
+  const copyText = pickCopyText(args);
+
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
 
   return (
     <div
@@ -45,10 +55,17 @@ export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCall
           : "border-border-subtle bg-surface-sunken/50",
       )}
     >
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setOpen((v) => !v);
+          }
+        }}
+        className="flex w-full cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-left"
       >
         <ChevronRight
           size={12}
@@ -71,8 +88,30 @@ export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCall
           {execution?.durationMs !== undefined && (
             <span className="tabular-nums">{formatDuration(execution.durationMs)}</span>
           )}
+          {copyText && (
+            <button
+              type="button"
+              title="复制完整命令"
+              aria-label="复制完整命令"
+              data-role="tool-copy"
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                void navigator.clipboard.writeText(copyText).then(
+                  () => setCopied(true),
+                  () => setCopied(false),
+                );
+              }}
+              className={cn(
+                "rounded p-0.5 transition hover:bg-surface-raised hover:text-ink",
+                copied ? "text-success" : "text-ink-muted/60",
+              )}
+            >
+              {copied ? <Check size={11} /> : <Copy size={11} />}
+            </button>
+          )}
         </span>
-      </button>
+      </div>
 
       {open && (
         <div className="border-t border-border-subtle/70">
@@ -93,7 +132,7 @@ export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCall
               </pre>
             </Section>
           )}
-          <div className="px-2.5 py-1 text-[10px] text-ink-muted/60">id: {toolCallId}</div>
+          <div className="selectable px-2.5 py-1 text-[10px] text-ink-muted/60">id: {toolCallId}</div>
         </div>
       )}
     </div>

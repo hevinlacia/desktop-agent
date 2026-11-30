@@ -387,11 +387,13 @@ function applyConfig(next: AppConfig): AppConfig {
       .catch((err: unknown) => sendBootError(`Agent 重启失败：${errorMessage(err)}`));
   } else if (
     saved.sessionPoolSize !== prev.sessionPoolSize ||
-    saved.sessionIdleSuspendMinutes !== prev.sessionIdleSuspendMinutes
+    saved.sessionIdleSuspendMinutes !== prev.sessionIdleSuspendMinutes ||
+    JSON.stringify(exemptSessionFiles(saved)) !== JSON.stringify(exemptSessionFiles(prev))
   ) {
     // 池参数热生效（REQ-346）：不需要重启，直接推给 Agent 子进程。
+    // 豁免集变化也热推（REQ-352）：分组开关会话会改变各组默认会话。
     void agent
-      .setPoolConfig(saved.sessionPoolSize, saved.sessionIdleSuspendMinutes * 60_000)
+      .setPoolConfig(saved.sessionPoolSize, saved.sessionIdleSuspendMinutes * 60_000, exemptSessionFiles(saved))
       .catch((err: unknown) => sendBootError(`会话池参数下发失败：${errorMessage(err)}`));
   }
   return saved;
@@ -414,6 +416,11 @@ function rememberModel(provider: string, modelId: string): void {
   }
 }
 
+/** 各分组默认会话（openSessions[0]）= 分组切换的目标，豁免闲置挂起（REQ-352 软驻留）。 */
+function exemptSessionFiles(cfg: AppConfig): string[] {
+  return [...new Set(Object.values(cfg.openSessions ?? {}).map((list) => list[0]).filter((f): f is string => Boolean(f)))];
+}
+
 function agentOptions(cfg: AppConfig): AgentInitOptions {
   // 自检模式下会话不落盘：测试提问不能在 pi 的会话目录里留下文件。
   const persistSession = process.env.DESKTOP_AGENT_SELFTEST ? false : cfg.persistSession;
@@ -424,6 +431,7 @@ function agentOptions(cfg: AppConfig): AgentInitOptions {
     lastModel: cfg.lastModel,
     sessionPoolSize: cfg.sessionPoolSize,
     sessionIdleSuspendMs: cfg.sessionIdleSuspendMinutes * 60_000,
+    sessionIdleExemptFiles: exemptSessionFiles(cfg),
   };
 }
 

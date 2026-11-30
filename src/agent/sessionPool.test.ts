@@ -70,3 +70,23 @@ describe("pageSlice", () => {
     expect(pageSlice([1, 2], -2, 5)).toEqual({ items: [1, 2], hasMore: false });
   });
 });
+
+describe("pickIdle 豁免（REQ-352 分组默认会话软驻留）", () => {
+  const mk = (entries: Array<[string, number, boolean?]>) =>
+    new Map(entries.map(([k, lastUsedAt, busy]) => [k, { lastUsedAt, busy: busy ?? false }]));
+
+  it("豁免集内的会话即使超时也不被挂起", () => {
+    const entries = mk([["a", 0], ["b", 100], ["grp-default", 200]]);
+    expect(pickIdle(entries, "c", 10_000, 5_000, new Set(["grp-default"]))).toEqual(["a", "b"]);
+  });
+
+  it("豁免集外的照常挂起；busy/current 仍跳过", () => {
+    const entries = mk([["a", 0], ["busy", 0, true], ["grp-default", 0]]);
+    expect(pickIdle(entries, "cur", 10_000, 5_000, new Set(["grp-default"]))).toEqual(["a"]);
+  });
+
+  it("豁免集不改变返回的先后顺序（按 lastUsedAt 升序）", () => {
+    const entries = mk([["late", 9_000], ["early", 0]]);
+    expect(pickIdle(entries, null, 20_000, 5_000, new Set())).toEqual(["early", "late"]);
+  });
+});

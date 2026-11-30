@@ -41,11 +41,13 @@ export function pickIdle(
   currentKey: string | null,
   now: number,
   idleMs: number,
+  /** 豁免闲置挂起的会话（REQ-352）：各分组的默认会话软驻留，保证切回分组 0ms。 */
+  exempt: ReadonlySet<string> = new Set(),
 ): string[] {
   if (idleMs <= 0) return [];
   const idle: Array<{ key: string; lastUsedAt: number }> = [];
   for (const [key, entry] of entries) {
-    if (key === currentKey || entry.busy) continue;
+    if (key === currentKey || entry.busy || exempt.has(key)) continue;
     if (now - entry.lastUsedAt >= idleMs) idle.push({ key, lastUsedAt: entry.lastUsedAt });
   }
   return idle.sort((a, b) => a.lastUsedAt - b.lastUsedAt).map((e) => e.key);

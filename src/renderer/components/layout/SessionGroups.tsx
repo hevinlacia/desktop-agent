@@ -52,7 +52,6 @@ export function SessionGroups() {
   // 切换中的目标会话优先高亮（REQ-352）：冷加载几百 ms 期间侧栏立即反映用户点击。
   const switchSession = useAgentStore((s) => s.switchSession);
   const sessionStatuses = useAgentStore((s) => s.sessionStatuses);
-  const sessionName = useAgentStore((s) => s.sessionName);
   const boundRequirements = useAgentStore((s) => s.boundRequirements);
   const boundRequirementsFor = useAgentStore((s) => s.boundRequirementsFor);
   const sessionId = useAgentStore((s) => s.sessionId);
@@ -102,11 +101,9 @@ export function SessionGroups() {
     void reloadSessions();
   }, [reloadSessions, historyOpen, query]);
 
-  // 会话名会变：pi 在对话里自动命名、扩展绑需求时写名都会触发。
-  // 名字变了必须重取列表，否则行上停在 id 前缀（用户看到的「绑了需求标题没变」）。
-  useEffect(() => {
-    void reloadSessions();
-  }, [reloadSessions, currentFile, sessionName, boundRequirements]);
+  // 行名不再依赖扫描（REQ-352 补充轮）：本地名字缓存（rememberSessionNames）让切会话时
+  // 行名瞬时正确；pi 改名后下次打开历史面板时刷新即可。卸掉这里的触发，等于把切换后的
+  // 1248 条全量扫描（实测 2.9s）从 agent 串行队列里摘掉——它曾让运行中的会话切换二次变卡。
 
   /**
    * 把分组状态写回配置（不动 cwd 时不触发 Agent 重启）。

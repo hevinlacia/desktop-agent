@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAgentStore, liveToBlocks } from "@/stores/useAgentStore";
 import { Blocks } from "./MessageBubble";
 import { MessageBubble } from "./MessageBubble";
@@ -22,6 +22,7 @@ export function MessageList() {
   const compacting = useAgentStore((s) => s.compacting);
   const sessionBusy = useAgentStore((s) => s.sessionBusy);
   const toolExec = useAgentStore((s) => s.toolExec);
+  const pendingSessionFile = useAgentStore((s) => s.pendingSessionFile);
   const sessionId = useAgentStore((s) => s.sessionId);
   const containerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -38,6 +39,19 @@ export function MessageList() {
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
   }, []);
+
+  // 「会话恢复中」加载态（REQ-352 补充轮）：切换已清屏，后端还在池切换/冷加载时
+  // 200ms 后显示占位（延迟是为了池命中 0ms 的快速切换不闪烁）。
+  const [showRestoring, setShowRestoring] = useState(false);
+  const restoring = sessionBusy === "switch" && pendingSessionFile !== null;
+  useEffect(() => {
+    if (!restoring) {
+      setShowRestoring(false);
+      return;
+    }
+    const t = window.setTimeout(() => setShowRestoring(true), 200);
+    return () => window.clearTimeout(t);
+  }, [restoring]);
 
   // 切会话：无条件回到底部（保留旧切换体验），并重置跟随。
   // 声明顺序在流式 effect 之后：同一次 hydrate 提交里它后执行，覆盖上面的判定。
@@ -63,6 +77,15 @@ export function MessageList() {
   const hasLive = liveBlocks.length > 0;
   // 首屏只有最近一页（REQ-346）：更早的按页往前拼，渲染与流式互不干扰。
   const all = [...olderMessages, ...messages];
+
+  if (showRestoring) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 text-[12px] text-ink-muted">
+        <Loader2 size={16} className="animate-spin" />
+        会话恢复中…
+      </div>
+    );
+  }
 
   return (
     <div ref={containerRef} className="flex-1 overflow-y-auto scroll-thin px-3 py-2">

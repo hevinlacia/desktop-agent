@@ -517,14 +517,20 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     const cur = get();
     if (cur.sessionBusy === "switch") return;
     if (cur.sessionFile === path) return;
-    // 不再先清屏等待：旧内容垫底，新状态拉回来后原子替换，避免「闪白一下再重现」。
-    // 但「绑定需求」必须立刻清：它属于上一个会话，留着会让标题闪成别人的需求名。
+    // UI 立即切换（REQ-352 补充轮）：旧内容立刻清掉、显示「会话恢复中」，
+    // 后端加载（池切换/冷加载/状态映射）完全解耦在后台跑——池命中 0ms 也要过这条异步路，
+    // 流式中的大会话 state 映射 + IPC + 全量扫描（秒级）都不许再阻塞前端操作。
     set({
       sessionBusy: "switch",
-      // 即时高亮目标行（REQ-352）：冷加载几百 ms 期间侧栏不再停在旧行上。
+      // 即时高亮目标行：冷加载几百 ms 期间侧栏不再停在旧行上。
       pendingSessionFile: path,
       boundRequirements: [],
       boundRequirementsFor: null,
+      messages: [],
+      live: [],
+      olderMessages: [],
+      hasOlder: false,
+      loadingOlder: false,
       // 已知名字就先顶上：否则标题会停在旧会话名上，看起来像「闪了一下别的标题」。
       ...(knownName ? { sessionName: knownName } : {}),
     });

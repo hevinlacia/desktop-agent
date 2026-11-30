@@ -332,3 +332,28 @@ describe("useAgentStore 输入草稿按会话隔离（REQ-351）", () => {
     expect(useAgentStore.getState().drafts["session-1"]).toBe("A 会话草稿");
   });
 });
+
+describe("useAgentStore 切换立即清屏进恢复态（REQ-352 补充轮）", () => {
+  it("入口同步清空旧内容并高亮目标；后台加载完成后 hydrate 归位", async () => {
+    let resolveSwitch!: () => void;
+    vi.mocked(agentClient.switchSession).mockImplementationOnce(
+      () => new Promise<void>((r) => { resolveSwitch = r; }),
+    );
+    useAgentStore.setState({
+      sessionId: "s1",
+      sessionFile: "/s/a.jsonl",
+      messages: [{ role: "user", text: "旧会话内容", images: 0, timestamp: Date.now() }],
+      pendingSessionFile: null,
+    });
+    const p = useAgentStore.getState().switchSession("/s/b.jsonl");
+    // 入口同步断言：旧内容已让位、目标已高亮、加载态已置
+    const mid = useAgentStore.getState();
+    expect(mid.pendingSessionFile).toBe("/s/b.jsonl");
+    expect(mid.messages).toEqual([]);
+    expect(mid.sessionBusy).toBe("switch");
+    resolveSwitch();
+    await p;
+    expect(useAgentStore.getState().pendingSessionFile).toBeNull();
+    expect(useAgentStore.getState().sessionBusy).toBeNull();
+  });
+});

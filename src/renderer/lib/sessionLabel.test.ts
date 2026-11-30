@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cachedSessionName, rememberSessionNames, requirementLabel, SESSION_LABEL_ID_CHARS, sessionLabel, usableRequirement } from "./sessionLabel";
 
 const summary = (name: string | null) => ({
@@ -56,8 +56,21 @@ describe("usableRequirement（归属校验：切换瞬间不能拿上个会话�
 });
 
 describe("cachedSessionName / rememberSessionNames 本地名字缓存（REQ-352）", () => {
+  // vitest 是 node 环境：挂一个内存版 localStorage 桩
+  const lsStore: Record<string, string> = {};
+  beforeAll(() => {
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => lsStore[k] ?? null,
+      setItem: (k: string, v: string) => { lsStore[k] = v; },
+      removeItem: (k: string) => { delete lsStore[k]; },
+      clear: () => { for (const k of Object.keys(lsStore)) delete lsStore[k]; },
+    });
+  });
+  beforeEach(() => {
+    for (const k of Object.keys(lsStore)) delete lsStore[k];
+  });
+
   it("remember 后 cached 命中；空名字不覆盖已有名字；新名字覆盖旧名字", () => {
-    localStorage.clear();
     rememberSessionNames([{ path: "/s/a.jsonl", name: "复盘" }, { path: "/s/b.jsonl", name: "" }]);
     expect(cachedSessionName("/s/a.jsonl")).toBe("复盘");
     expect(cachedSessionName("/s/b.jsonl")).toBeUndefined();
@@ -67,8 +80,13 @@ describe("cachedSessionName / rememberSessionNames 本地名字缓存（REQ-352�
     // 新名字覆盖
     rememberSessionNames([{ path: "/s/a.jsonl", name: "复盘（修订）" }]);
     expect(cachedSessionName("/s/a.jsonl")).toBe("复盘（修订）");
-    // 跨「重启」（localStorage 持久化，重置内存镜像后仍可读）
-    localStorage.setItem("desktop-agent:session-names", JSON.stringify({ "/s/a.jsonl": "复盘" }));
-    expect(cachedSessionName("/s/a.jsonl")).toBe("复盘");
+  });
+
+  it("跨重启：localStorage 持久化的名字在新模块实例（内存镜像为空）里仍可读", async () => {
+    // beforeEach 会清桩存储，这里直接种子数据（等价于上次会话写下的名字）
+    lsStore["desktop-agent:session-names"] = JSON.stringify({ "/s/a.jsonl": "复盘（修订）" });
+    vi.resetModules();
+    const lib = await import("./sessionLabel");
+    expect(lib.cachedSessionName("/s/a.jsonl")).toBe("复盘（修订）");
   });
 });

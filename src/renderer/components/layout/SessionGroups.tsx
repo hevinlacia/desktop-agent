@@ -265,7 +265,6 @@ export function SessionGroups() {
   const openItems = openPaths.map((path) => ({
     path,
     name: labelOf(path),
-    rawName: info.byPath.get(path)?.name,
     sessionId: info.byPath.get(path)?.sessionId,
   }));
   const filteredOpen = filterSessions(openItems, query);
@@ -396,12 +395,11 @@ export function SessionGroups() {
               {searching ? "没有匹配的会话" : "还没有打开的会话"}
             </div>
           )}
-          {filteredOpen.map(({ path, name, rawName }) => (
+          {filteredOpen.map(({ path, name }) => (
             <SessionRow
               key={path}
               label={name}
               active={path === (pendingSessionFile ?? currentFile)}
-              subtitle={rawName ? name : undefined}
               status={sessionStatuses[path]}
               onOpen={() => void openInApp(path)}
               onClose={() => void closeInApp(path)}

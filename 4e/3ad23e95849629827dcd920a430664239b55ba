@@ -1,0 +1,49 @@
+src/renderer/stores/useAgentStore.test.ts
+  86d1d31dcc41b023 265,312,379
+src/renderer/components/layout/TitleBar.tsx
+  86d1d31dcc41b023 70-71
+src/renderer/components/layout/ModelPicker.tsx
+  86d1d31dcc41b023 8-18,20-21,23-25,35-38,67-69,89-90,96,103-107,110,113-114,117-127,129-132,137-140,223
+src/main/selftest.ts
+  86d1d31dcc41b023 305-306,311,316,342-345,347,357,377
+src/shared/protocol.ts
+  86d1d31dcc41b023 131-132
+src/shared/agentIpc.ts
+  86d1d31dcc41b023 48
+src/agent/host.ts
+  86d1d31dcc41b023 71,207-208,301,478-480,506,519-530,715
+src/renderer/components/input/InputBox.tsx
+  86d1d31dcc41b023 8,229-231
+src/shared/config.test.ts
+  86d1d31dcc41b023 36-38
+src/main/agentProcess.ts
+  86d1d31dcc41b023 303-304
+src/shared/bridge.ts
+  86d1d31dcc41b023 95
+src/renderer/stores/useAgentStore.ts
+  86d1d31dcc41b023 56-57,141-142,180,765-766,768,789
+src/renderer/services/agentClient.ts
+  86d1d31dcc41b023 75
+src/main/index.ts
+  86d1d31dcc41b023 283-284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "4e3ad23e95849629827dcd920a430664239b55ba",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 149,
+      "total_deletions": 145,
+      "accepted_lines": 199,
+      "overriden_lines": 0
+    }
+  }
+}

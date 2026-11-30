@@ -28,6 +28,8 @@ export interface AgentInitOptions {
   sessionPoolSize: number;
   /** 闲置挂起毫秒数：超过就释放池内会话的运行时（0 = 不挂起）。 */
   sessionIdleSuspendMs: number;
+  /** 各分组默认会话（openSessions[0]）豁免闲置挂起（REQ-352 软驻留）。 */
+  sessionIdleExemptFiles?: string[];
 }
 
 export type LogLevel = "info" | "warn" | "error";
@@ -48,7 +50,7 @@ export type AgentRequest =
   | { id: number; cmd: "stats" }
   | { id: number; cmd: "setModel"; provider: string; modelId: string }
   | { id: number; cmd: "setThinkingLevel"; level: string }
-  | { id: number; cmd: "setPoolConfig"; poolSize: number; idleSuspendMs: number }
+  | { id: number; cmd: "setPoolConfig"; poolSize: number; idleSuspendMs: number; idleExemptFiles: string[] }
   | { id: number; cmd: "earlierMessages"; fromEnd: number; count: number }
   | { id: number; cmd: "extensionUiResponse"; response: ExtensionUiResponse }
   | { id: number; cmd: "shutdown" };

@@ -264,8 +264,8 @@ export class AgentProcess {
   }
 
   /** 调整会话常驻池参数（设置页保存后推送，不重启 Agent）。 */
-  setPoolConfig(poolSize: number, idleSuspendMs: number) {
-    return this.send<void>((id) => ({ id, cmd: "setPoolConfig", poolSize, idleSuspendMs }));
+  setPoolConfig(poolSize: number, idleSuspendMs: number, idleExemptFiles: string[] = []) {
+    return this.send<void>((id) => ({ id, cmd: "setPoolConfig", poolSize, idleSuspendMs, idleExemptFiles }));
   }
 
   /** 往前翻页拿更早的消息（REQ-346 首屏只渲染最近一页）。 */

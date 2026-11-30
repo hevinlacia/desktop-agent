@@ -74,6 +74,8 @@ interface AgentStore {
   sessionBusy: "restart" | "resume" | "switch" | null;
   live: LiveBlock[];
   toolExec: Record<string, ToolExecution>;
+  /** 切换中的目标会话（REQ-352）：侧栏立即高亮目标行，hydrate 后清空。 */
+  pendingSessionFile: string | null;
   /**
    * 各会话的未发送输入草稿（REQ-351）：key = sessionId。
    * 切会话时输入框内容跟随会话走——A 会话没发的字只在切回 A 时可见。
@@ -180,6 +182,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   live: [],
   toolExec: {},
   drafts: {},
+  pendingSessionFile: null,
   extensionUi: null,
   boundRequirements: [],
   boundRequirementsFor: null,
@@ -518,6 +521,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // 但「绑定需求」必须立刻清：它属于上一个会话，留着会让标题闪成别人的需求名。
     set({
       sessionBusy: "switch",
+      // 即时高亮目标行（REQ-352）：冷加载几百 ms 期间侧栏不再停在旧行上。
+      pendingSessionFile: path,
       boundRequirements: [],
       boundRequirementsFor: null,
       // 已知名字就先顶上：否则标题会停在旧会话名上，看起来像「闪了一下别的标题」。
@@ -526,9 +531,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     try {
       await agentClient.switchSession(path);
       const state = await agentClient.state();
-      set({ ...hydrate(state), sessionBusy: null });
+      set({ ...hydrate(state), pendingSessionFile: null, sessionBusy: null });
     } catch (e) {
-      set((s) => ({ messages: [...s.messages, notice(errText(e), "error")], sessionBusy: null }));
+      set((s) => ({ messages: [...s.messages, notice(errText(e), "error")], pendingSessionFile: null, sessionBusy: null }));
     }
   },
 

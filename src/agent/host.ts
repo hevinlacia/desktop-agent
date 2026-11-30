@@ -79,6 +79,8 @@ export class AgentHost {
   private currentFile: string | null = null;
   private poolSize = clampPoolSize(Number.NaN);
   private idleSuspendMs = 0;
+  /** 各分组默认会话豁免闲置挂起（REQ-352 软驻留），随 setPoolConfig 热更新。 */
+  private idleExempt = new Set<string>();
   private idleTimer: ReturnType<typeof setInterval> | undefined;
   private agentDir = "";
 
@@ -192,6 +194,7 @@ export class AgentHost {
     this.agentDir = agentDir;
     this.poolSize = clampPoolSize(options.sessionPoolSize);
     this.idleSuspendMs = Math.max(0, Math.floor(options.sessionIdleSuspendMs) || 0);
+    this.idleExempt = new Set(options.sessionIdleExemptFiles ?? []);
     // 不持久化时用内存会话：关闭应用即丢弃，不在 pi 的会话目录留文件。
     const sessionManager = options.persistSession
       ? pi.SessionManager.create(cwd)
@@ -347,7 +350,7 @@ export class AgentHost {
   }
 
   private suspendIdle() {
-    for (const key of pickIdle(poolStates(this.pool), this.currentFile, Date.now(), this.idleSuspendMs)) {
+    for (const key of pickIdle(poolStates(this.pool), this.currentFile, Date.now(), this.idleSuspendMs, this.idleExempt)) {
       const entry = this.pool.get(key);
       this.pool.delete(key);
       void this.disposeRuntime(key, entry, "idle");
@@ -415,6 +418,7 @@ export class AgentHost {
       case "setPoolConfig": {
         this.poolSize = clampPoolSize(req.poolSize);
         this.idleSuspendMs = Math.max(0, Math.floor(req.idleSuspendMs) || 0);
+        this.idleExempt = new Set(req.idleExemptFiles ?? []);
         // 立即按新阈值收敛一次（调小池/调短挂起时不用等下一个扫描周期）。
         this.evictIfNeeded();
         this.suspendIdle();

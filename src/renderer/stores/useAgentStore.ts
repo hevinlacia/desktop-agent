@@ -40,6 +40,8 @@ export interface QueuedMessage {
   id: string;
   text: string;
   images: WireImage[];
+  /** 入队时间：撤回窗口（3s）内不提交，之后在下一个工具/思考边界送入。 */
+  enqueuedAt: number;
 }
 
 export interface ToolExecution {
@@ -123,6 +125,8 @@ interface AgentStore {
   bootstrap: () => Promise<void>;
   applyEvent: (event: AgentEvent) => void;
   send: (text: string, images?: WireImage[]) => Promise<void>;
+  /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发（REQ-364）。 */
+  sendCore: (text: string, images: WireImage[] | undefined, steerWhileRunning?: boolean) => Promise<void>;
   abort: () => Promise<void>;
   newSession: () => Promise<void>;
   /**
@@ -380,6 +384,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       case "blockEnd": {
         flushLiveBeforeAuthoritative();
         const block = event.block;
+        if (block.type === "thinking") {
+          // 思考段结束（REQ-364）：同样是送入排队消息的边界。
+          void get().drainQueued(get().sessionFile ?? get().sessionId ?? "");
+        }
         const kind =
           block.type === "text" ? "text" : block.type === "thinking" ? "thinking" : "toolCall";
         const text =
@@ -430,6 +438,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           ),
         }));
         break;
+        // 工具调用结束（REQ-364）：命令执行完立马把过窗的排队消息以 steer 送入上下文。
+        void get().drainQueued(get().sessionFile ?? get().sessionId ?? "");
 
       case "toolExecStart":
         set((s) => ({
@@ -542,7 +552,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         ...s.queuedBySession,
         [sessionKey]: [
           ...(s.queuedBySession[sessionKey] ?? []),
-          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text: trimmed, images: images ?? [] },
+          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text: trimmed, images: images ?? [], enqueuedAt: Date.now() },
         ],
       },
     }));
@@ -565,20 +575,27 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     if (get().flushing) return;
     const currentKey = get().sessionFile ?? get().sessionId ?? "";
     if (currentKey !== sessionKey) return;
-    if (get().running) return;
-    if ((get().queuedBySession[sessionKey] ?? []).length === 0) return;
+    const running = get().running;
+    const queue = get().queuedBySession[sessionKey] ?? [];
+    // 撤回窗口：入队未满 3s 的不提交（运行中）；非运行（整轮已结束）全部立送。
+    const now = Date.now();
+    const ready = running
+      ? queue.filter((m) => now - m.enqueuedAt >= QUEUED_RECALL_WINDOW_MS)
+      : queue;
+    if (ready.length === 0) return;
     set({ flushing: true });
     try {
-      for (;;) {
+      for (const m of ready) {
+        // 中途切走：剩余队列保留，切回再续。
         if ((get().sessionFile ?? get().sessionId ?? "") !== sessionKey) break;
-        if (get().running) break;
-        const q = get().queuedBySession[sessionKey] ?? [];
-        if (q.length === 0) break;
-        const next = q[0];
-        if (!next) break;
-        // 取出即发送：撤回窗口到此关闭（该条开始进入上下文）。
-        set((s) => ({ queuedBySession: { ...s.queuedBySession, [sessionKey]: q.slice(1) } }));
-        await get().send(next.text, next.images);
+        // 取出即提交：撤回窗口关闭（该条开始进入上下文）。
+        set((s) => ({
+          queuedBySession: {
+            ...s.queuedBySession,
+            [sessionKey]: (s.queuedBySession[sessionKey] ?? []).filter((x) => x.id !== m.id),
+          },
+        }));
+        await get().sendCore(m.text, m.images, running);
       }
     } finally {
       set({ flushing: false });
@@ -588,13 +605,18 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async send(text, images) {
     const trimmed = text.trim();
     if (!trimmed && !images?.length) return;
-    // REQ-364：运行中发送不再走 pi steer（立即插上下文），改入本地队列——本轮结束
-    // 自动逐条送入，进入上下文前可在输入框上方撤回。flush 中的发送走正常路径。
     const queueKey = get().sessionFile ?? get().sessionId ?? "";
-    if (get().running && !get().flushing) {
+    if (get().running) {
       get().enqueueQueued(queueKey, trimmed, images);
       return;
     }
+    await get().sendCore(trimmed, images);
+  },
+
+  /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发。 */
+  async sendCore(text: string, images: WireImage[] | undefined, steerWhileRunning?: boolean) {
+    const trimmed = text.trim();
+    if (!trimmed && !images?.length) return;
     // 斜杠命令先查是不是扩展命令：扩展命令只是交互入口（弹窗、绑定、开关），pi 在
     // prompt() 里直接执行并回 "handled"，不跑模型。所以既不该把命令文本当成对话内容，
     // 也不该进入「等待模型响应」（REQ-338 复测）。
@@ -618,7 +640,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       const outcome = await agentClient.send(trimmed, {
         // 只有 flush 期间的运行中发送才会到这里（罕见边缘）：用 pi followUp（等本轮完成），
         // 主路径的排队/撤回由本地队列承担（REQ-364）。
-        streamingBehavior: get().running ? "followUp" : undefined,
+        streamingBehavior: steerWhileRunning ? "steer" : get().running ? "followUp" : undefined,
         images,
       });
       if (outcome === "handled") {

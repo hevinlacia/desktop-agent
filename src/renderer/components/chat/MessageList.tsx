@@ -28,6 +28,8 @@ export function MessageList() {
   const bottomRef = useRef<HTMLDivElement>(null);
   /** 是否跟随底部（REQ-350）：用户上翻看历史时置 false，流式输出不再拽走视口；滚回底部自动恢复。 */
   const followRef = useRef(true);
+  /** 最近一次切会话时刻：切换窗口内不把「内容刚落地」误判为用户上翻（REQ-367）。 */
+  const switchedAtRef = useRef(0);
 
   // 监听容器滚动：距底部 80px 内算「在底部」。passive 不阻塞滚动线程。
   useEffect(() => {
@@ -55,17 +57,42 @@ export function MessageList() {
 
   // 切会话：无条件回到底部（保留旧切换体验），并重置跟随。
   // 声明顺序在流式 effect 之后：同一次 hydrate 提交里它后执行，覆盖上面的判定。
+  // restoring 期间列表被占位卸载（长会话冷加载 >200ms 必触发），ref 为 null 滚不动；
+  // 因此依赖 restoring：占位结束后重跑，此时列表已挂载，真正滚到底（REQ-367）。
+  // 再用双 rAF 兜底：首帧 scrollHeight 可能未稳定（代码高亮等异步擦高陆续撑开），
+  // 立即滚动只能滚到当时的「底部」（实测 27px），等布局稳定后再补一次。
   useEffect(() => {
+    if (restoring) return;
     followRef.current = true;
+    switchedAtRef.current = Date.now();
     bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [sessionId]);
+    // 双 rAF：等本轮布局与绘制稳定后再补滚（首帧 scrollHeight 未稳时立即滚动只到当时底部）。
+    let cancelled = false;
+    const raf1 = requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (cancelled) return;
+        const el = containerRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+    };
+  }, [sessionId, restoring]);
 
   // 自动跟随到底部（REQ-350）：只在「用户没有上翻」时滚。
   // followRef 之外再用 DOM 实时位置复核一次：程序化 scrollTop 与 scroll 事件派发之间
   // 有窗口期，若仅靠 ref，流式 effect 会在窗口内把刚上翻的视口拽回底部。
+  // 切会话窗口（1.2s）内豁免复核：hydrate 后首帧 scrollTop 必在顶部，
+  // 不豁免会把「内容刚落地」误判成用户上翻、关闭跟随、停在最早消息（REQ-367 根因）。
   useEffect(() => {
-    if (!followRef.current) return;
     const el = containerRef.current;
+    if (Date.now() - switchedAtRef.current < 1200) {
+      el?.scrollTo({ top: el.scrollHeight });
+      return;
+    }
+    if (!followRef.current) return;
     if (el && el.scrollTop + el.clientHeight < el.scrollHeight - 80) {
       followRef.current = false;
       return;

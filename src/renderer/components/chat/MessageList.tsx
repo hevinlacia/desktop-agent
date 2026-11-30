@@ -22,12 +22,32 @@ export function MessageList() {
   const compacting = useAgentStore((s) => s.compacting);
   const sessionBusy = useAgentStore((s) => s.sessionBusy);
   const toolExec = useAgentStore((s) => s.toolExec);
+  const sessionId = useAgentStore((s) => s.sessionId);
+  const containerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  /** 是否跟随底部（REQ-350）：用户上翻看历史时置 false，流式输出不再拽走视口；滚回底部自动恢复。 */
+  const followRef = useRef(true);
 
-  // 自动跟随到底部；只在内容增长时滚，避免用户上翻被打断。
+  // 监听容器滚动：距底部 80px 内算「在底部」。passive 不阻塞滚动线程。
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [messages.length, live]);
+    const el = containerRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      followRef.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 80;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // 切会话：内容整体替换，恢复跟随底部（新会话默认看最新）。
+  useEffect(() => {
+    followRef.current = true;
+  }, [sessionId]);
+
+  // 自动跟随到底部：只在「用户没有上翻」时滚，否则保持当前视口。
+  useEffect(() => {
+    if (followRef.current) bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, live, hasOlder, loadingOlder]);
 
   const liveBlocks = liveToBlocks(live);
   const hasLive = liveBlocks.length > 0;
@@ -35,7 +55,7 @@ export function MessageList() {
   const all = [...olderMessages, ...messages];
 
   return (
-    <div className="flex-1 overflow-y-auto scroll-thin px-3 py-2">
+    <div ref={containerRef} className="flex-1 overflow-y-auto scroll-thin px-3 py-2">
       {messages.length === 0 && !hasLive && olderMessages.length === 0 && <EmptyState />}
 
       {hasOlder && (

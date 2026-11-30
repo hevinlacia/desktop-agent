@@ -87,6 +87,27 @@ export function SessionGroups() {
     );
   }, [config]);
 
+  // 广播键按 basename 对齐到行 path（REQ-361 补丁二）：store 已双键写入，这里再把
+  // 「广播绝对路径键」的条目映射到 basename 相同的行 path，查状态时形式差异免疫。
+  const effectiveStatuses = useMemo(() => {
+    if (!state) return sessionStatuses;
+    const byBase = new Map<string, string>();
+    for (const g of state.groups)
+      for (const p of state.openSessions[g.id] ?? []) {
+        const base = p.split("/").pop();
+        if (base) byBase.set(base, p);
+      }
+    const out: typeof sessionStatuses = {};
+    for (const [key, val] of Object.entries(sessionStatuses)) {
+      out[key] = val;
+      if (key.includes("/")) {
+        const target = byBase.get(key.split("/").pop() ?? "");
+        if (target) out[target] = val;
+      }
+    }
+    return out;
+  }, [sessionStatuses, state]);
+
   const group = state ? activeGroup(state) : undefined;
   const openPaths = state && group ? (state.openSessions[group.id] ?? []) : [];
   /** 分组目录 key：历史会话只扫现有分组的目录（不再全局扫描，REQ-346 修复轮二）。 */
@@ -376,8 +397,8 @@ export function SessionGroups() {
               status={(() => {
                 const merged =
                   currentFile && running
-                    ? { ...sessionStatuses, [currentFile]: { running: true, permission: false } }
-                    : sessionStatuses;
+                    ? { ...effectiveStatuses, [currentFile]: { running: true, permission: false } }
+                    : effectiveStatuses;
                 const s = groupRunState(state.openSessions[g.id] ?? [], merged);
                 if (s) return s;
                 // 兜底（REQ-361）：重启恢复可能产生「未登记进组清单的当前会话」（孤儿会话），
@@ -423,7 +444,7 @@ export function SessionGroups() {
               key={path}
               label={name}
               active={path === (pendingSessionFile ?? currentFile)}
-              status={path === currentFile && running ? { running: true, permission: false } : sessionStatuses[path]}
+              status={path === currentFile && running ? { running: true, permission: false } : effectiveStatuses[path]}
               onOpen={() => void openInApp(path)}
               onClose={() => void closeInApp(path)}
             />

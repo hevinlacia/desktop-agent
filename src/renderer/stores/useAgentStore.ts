@@ -338,10 +338,18 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
     if (event.type === "sessionStatus") {
       // 池内任意会话的状态广播：必须在 sessionId 过滤之前处理（后台会话的状态正是主体）。
+      // 双键写入（REQ-361 补丁二）：广播键（sessionFile）与侧栏行 path 可能存在目录/编码形式差异，
+      // basename（<时间戳>_<sessionId>.jsonl）是同一文件的稳定标识——额外按 basename 建一份，
+      // 渲染层对不上精确路径时用 basename 对齐，后台会话的点不因键形式差异丢失。
+      const statusKey = event.sessionFile ?? event.sessionId;
+      const statusBase = statusKey.split("/").pop();
       set((s) => ({
         sessionStatuses: {
           ...s.sessionStatuses,
-          [event.sessionFile ?? event.sessionId]: { running: event.running, permission: event.waitingPermission },
+          [statusKey]: { running: event.running, permission: event.waitingPermission },
+          ...(statusBase && statusBase !== statusKey
+            ? { [statusBase]: { running: event.running, permission: event.waitingPermission } }
+            : {}),
         },
       }));
       return;
@@ -752,8 +760,22 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     try {
       for (let attempt = 0; attempt < 4; attempt++) {
         try {
-          await get().newSession();
-          await get().registerCurrentSession();
+          // 优先回到激活分组的第一个打开会话（REQ-361 补丁三）：此前无条件 newSession，
+          // 每次重启都产生一个「未登记/登记错位」的孤儿会话——侧栏行与实际会话脱节，
+          // 行高亮、运行状态点全部错位（后台会话点不亮的真正根源之一）。回归语义也更对：
+          // 重启后回到刚才的工作会话，而不是一张白纸。没有打开会话才新建。
+          const cfg = await configClient.get();
+          const st = ensureGroups(
+            { groups: cfg.groups, activeGroupId: cfg.activeGroupId, openSessions: cfg.openSessions },
+            cfg.cwd,
+          );
+          const first = (st.activeGroupId && st.openSessions[st.activeGroupId])?.[0];
+          if (first) {
+            await get().switchSession(first);
+          } else {
+            await get().newSession();
+            await get().registerCurrentSession();
+          }
           return;
         } catch {
           await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));

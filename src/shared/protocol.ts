@@ -209,6 +209,8 @@ export interface SessionStats {
 export interface SessionSummary {
   path: string;
   sessionId: string;
+  /** 会话自己的 cwd（jsonl header 记录）；历史会话按激活分组 path 前缀过滤用（REQ-368）。 */
+  cwd: string;
   name: string | null;
   modifiedMs: number;
   sizeBytes: number;

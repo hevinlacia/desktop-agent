@@ -215,12 +215,13 @@ export function toModelInfo(model: PiModel | undefined): ModelInfo | null {
 }
 
 export function toSessionSummary(
-  info: { path: string; id: string; name?: string; modified: Date; messageCount: number },
+  info: { path: string; id: string; name?: string; modified: Date; messageCount: number; cwd?: string },
   sizeBytes: number,
 ): SessionSummary {
   return {
     path: info.path,
     sessionId: info.id,
+    cwd: info.cwd ?? "",
     name: info.name ?? null,
     modifiedMs: info.modified.getTime(),
     sizeBytes,

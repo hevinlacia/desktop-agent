@@ -84,6 +84,7 @@ export function pageSlice<T>(messages: readonly T[], skipFromEnd: number, count:
 export interface NameIndexRow {
   path: string;
   id: string;
+  cwd?: string;
   name: string;
   modifiedMs: number;
   messageCount: number;
@@ -93,6 +94,8 @@ export interface NameIndexRow {
 export interface SessionRow {
   path: string;
   sessionId: string;
+  /** 会话自己的 cwd（扫描 header / 名字索引都有）；历史会话分组过滤用（REQ-368）。 */
+  cwd: string;
   name: string | null;
   modifiedMs: number;
   sizeBytes: number;
@@ -118,6 +121,7 @@ export function mergeNameIndexRows(
     merged.push({
       path: idx.path,
       sessionId: idx.id,
+      cwd: idx.cwd ?? "",
       name: idx.name,
       modifiedMs: idx.modifiedMs,
       sizeBytes: 0,

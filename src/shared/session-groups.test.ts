@@ -177,6 +177,18 @@ describe("historySessions", () => {
     const history = historySessions(all, ["/s/b.jsonl"]);
     expect(history.map((s) => s.path)).toEqual(["/s/d.jsonl", "/s/c.jsonl", "/s/a.jsonl"]);
   });
+
+  it("cwdPrefix：只留该目录（含子目录）下的会话；cwd 缺失排除；目录尾斜杠归一（REQ-368）", () => {
+    const all = [
+      { path: "/s/wms1.jsonl", cwd: "/home/x/云仓/WMS", modifiedMs: 100 },
+      { path: "/s/wms2.jsonl", cwd: "/home/x/云仓/WMS/backend/repo", modifiedMs: 200 },
+      { path: "/s/wms3.jsonl", cwd: "/home/x/云仓/WMS-other", modifiedMs: 300 }, // 前缀碰巧但非子树
+      { path: "/s/dev.jsonl", cwd: "/home/x/Developer", modifiedMs: 400 },
+      { path: "/s/nocwd.jsonl", modifiedMs: 500 }, // cwd 缺失
+    ];
+    const history = historySessions(all, [], "/home/x/云仓/WMS/");
+    expect(history.map((s) => s.path)).toEqual(["/s/wms2.jsonl", "/s/wms1.jsonl"]);
+  });
 });
 
 describe("historyPage", () => {

@@ -93,7 +93,7 @@ describe("pickIdle 豁免（REQ-352 分组默认会话软驻留）", () => {
 
 describe("mergeNameIndexRows 权威名字索引合并（REQ-352）", () => {
   const scanRow = (path: string, name: string, messageCount = 0) => ({
-    path, sessionId: path, name, modifiedMs: 0, sizeBytes: 0, messageCount,
+    path, sessionId: path, cwd: "/w", name, modifiedMs: 0, sizeBytes: 0, messageCount,
   });
 
   it("index 有名字覆盖扫描的空名字", () => {

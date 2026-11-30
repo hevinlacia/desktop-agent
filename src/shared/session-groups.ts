@@ -127,14 +127,21 @@ export function pruneMissing(
   return { ...state, openSessions: { ...state.openSessions, [groupId]: next } };
 }
 
-/** 历史会话候选：全部会话里排除已打开的。 */
-export function historySessions<T extends { path: string; modifiedMs?: number }>(
+/** 历史会话候选：排除已打开的；给 cwdPrefix 时只留该目录（含子目录）下的会话（REQ-368 分组联动）。 */
+export function historySessions<T extends { path: string; modifiedMs?: number; cwd?: string }>(
   all: T[],
   openPaths: string[],
+  cwdPrefix?: string,
 ): T[] {
   const opened = new Set(openPaths);
+  const prefix = cwdPrefix?.replace(/\/+$/, "");
   return all
     .filter((s) => !opened.has(s.path))
+    .filter((s) => {
+      if (!prefix) return true;
+      // cwd 缺失视为不属于该目录（排除）；精确等于或在该目录子树下都算。
+      return s.cwd !== undefined && (s.cwd === prefix || s.cwd.startsWith(prefix + "/"));
+    })
     .sort((a, b) => (b.modifiedMs ?? 0) - (a.modifiedMs ?? 0));
 }
 

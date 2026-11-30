@@ -180,7 +180,7 @@ export function SessionGroups() {
     const cached = cachedSessionName(path);
     const named = !summary
       ? cached
-        ? { path, sessionId: "", name: cached, modifiedMs: 0, sizeBytes: 0, messageCount: 0 }
+        ? { path, sessionId: "", cwd: "", name: cached, modifiedMs: 0, sizeBytes: 0, messageCount: 0 }
         : undefined
       : cached
         ? { ...summary, name: summary.name || cached }
@@ -265,9 +265,11 @@ export function SessionGroups() {
 
   if (!state) return null;
 
-  // 历史会话是全局的（跨所有工作目录），排除任何分组里还开着的那些。
+  // 历史会话与当前分组联动（REQ-368）：只展示激活分组目录（含子目录）下的会话，
+  // 排除任何分组里还开着的那些；数据源仍是 host 全量扫描，过滤纯前端。
   const openedEverywhere = state.groups.flatMap((g) => state.openSessions[g.id] ?? []);
-  const historyAll = historySessions(allSessions, openedEverywhere);
+  const activeGroupPath = state.groups.find((g) => g.id === state.activeGroupId)?.path;
+  const historyAll = historySessions(allSessions, openedEverywhere, activeGroupPath);
 
   // 搜索（REQ-344 ①）：打开列表用展示名匹配；历史列表先过滤再分页，
   // 搜索态不分页（一次给全，头部显命中数、隐藏「加载更多」）。

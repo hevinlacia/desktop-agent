@@ -4,6 +4,7 @@ import { cachedSessionName, rememberSessionNames, requirementLabel, SESSION_LABE
 const summary = (name: string | null) => ({
   path: "/s/a.jsonl",
   sessionId: "01a22795-9ceb-7664-92cb-c7e90779e0a4",
+  cwd: "/s",
   name,
   modifiedMs: 0,
   sizeBytes: 0,

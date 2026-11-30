@@ -130,6 +130,7 @@ async function scanDir(dir: string): Promise<SessionSummary[]> {
       const summary: SessionSummary = {
         path,
         sessionId: parsed.sessionId,
+        cwd: parsed.cwd,
         name: parsed.name ?? null,
         modifiedMs: Math.round(stats.mtimeMs),
         sizeBytes: stats.size,

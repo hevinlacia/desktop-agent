@@ -6,6 +6,7 @@
  *
  * 只做「读」：右侧信息栏展示当前会话绑定的需求，不写任何东西。
  */
+import os from "node:os";
 import type {
   PanelDiffBundle,
   PanelDiffFile,
@@ -17,16 +18,41 @@ import type {
 /** 单次请求超时：右侧栏是辅助信息，绝不能拖慢界面。 */
 const REQUEST_TIMEOUT_MS = 4000;
 
-/** 候选地址（按顺序探活，成功后缓存）。env 优先，其次 tailnet 域名入口。
- * 内网也统一走 edge（不再直连 panel 容器：容器侧 8788 已废弃）。 */
-export function candidateHubUrls(configUrl: string, env: NodeJS.ProcessEnv = process.env): string[] {
+/** 真内网直连入口：仅当本机接口物理落在容器同网段（真内网）时启用。
+ * tailscale 假内网（IP 可达但实际走隧道）一律走 edge 域名，不直连容器。 */
+const LAN_DIRECT_URL = "http://192.168.6.133:8788";
+const LAN_SUBNET_PREFIX = "192.168.6.";
+
+/** 本机所有非内部 IPv4 地址（真内网判定用）。 */
+export function localIPv4Addresses(): string[] {
+  const out: string[] = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const ni of list ?? []) {
+      if (ni.family === "IPv4" && !ni.internal) out.push(ni.address);
+    }
+  }
+  return out;
+}
+
+/** 真内网判定：本机任一接口落在 hub 容器同网段才算数；
+ * tailscale（100.x）或家庭路由器网段都不算——那是假内网，必须走 edge 域名。 */
+export function isOnRealLan(localAddresses: string[]): boolean {
+  return localAddresses.some((a) => a.startsWith(LAN_SUBNET_PREFIX));
+}
+
+/** 候选地址（按顺序探活，成功后缓存）。显式配置（设置页/env）优先；
+ * 真内网机器：域名之后追加容器直连（物理在网段内，直连最稳）；
+ * 假内网（tailscale 可达）：只有域名入口。 */
+export function candidateHubUrls(
+  configUrl: string,
+  env: NodeJS.ProcessEnv = process.env,
+  localAddresses: string[] = localIPv4Addresses(),
+): string[] {
   const explicit = configUrl.trim() || env.AGENT_PANEL_URL?.trim() || "";
-  const list = [
-    explicit,
-    "https://edge.tail260d93.ts.net",
-  ].filter((url): url is string => Boolean(url));
-  // 去重并统一去掉尾斜杠。
-  return [...new Set(list.map((url) => url.replace(/\/+$/, "")))];
+  const list = [explicit, "https://edge.tail260d93.ts.net"];
+  if (isOnRealLan(localAddresses)) list.push(LAN_DIRECT_URL);
+  // 过滤空串、去重并统一去掉尾斜杠。
+  return [...new Set(list.filter(Boolean).map((url) => url.replace(/\/+$/, "")))];
 }
 
 type FetchJson = (url: string, timeoutMs: number) => Promise<unknown>;

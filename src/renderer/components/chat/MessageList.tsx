@@ -39,14 +39,24 @@ export function MessageList() {
     return () => el.removeEventListener("scroll", onScroll);
   }, []);
 
-  // 切会话：内容整体替换，恢复跟随底部（新会话默认看最新）。
+  // 切会话：无条件回到底部（保留旧切换体验），并重置跟随。
+  // 声明顺序在流式 effect 之后：同一次 hydrate 提交里它后执行，覆盖上面的判定。
   useEffect(() => {
     followRef.current = true;
+    bottomRef.current?.scrollIntoView({ block: "end" });
   }, [sessionId]);
 
-  // 自动跟随到底部：只在「用户没有上翻」时滚，否则保持当前视口。
+  // 自动跟随到底部（REQ-350）：只在「用户没有上翻」时滚。
+  // followRef 之外再用 DOM 实时位置复核一次：程序化 scrollTop 与 scroll 事件派发之间
+  // 有窗口期，若仅靠 ref，流式 effect 会在窗口内把刚上翻的视口拽回底部。
   useEffect(() => {
-    if (followRef.current) bottomRef.current?.scrollIntoView({ block: "end" });
+    if (!followRef.current) return;
+    const el = containerRef.current;
+    if (el && el.scrollTop + el.clientHeight < el.scrollHeight - 80) {
+      followRef.current = false;
+      return;
+    }
+    bottomRef.current?.scrollIntoView({ block: "end" });
   }, [messages.length, live, hasOlder, loadingOlder]);
 
   const liveBlocks = liveToBlocks(live);

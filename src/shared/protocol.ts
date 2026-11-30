@@ -15,7 +15,15 @@ export type AgentEvent =
   | { type: "blockEnd"; sessionId: string; contentIndex: number; block: ContentBlock }
   | { type: "toolCallStart"; sessionId: string; toolCallId: string; toolName: string }
   | { type: "toolCallEnd"; sessionId: string; toolCallId: string; args: unknown }
-  | { type: "toolExecStart"; sessionId: string; toolCallId: string; toolName: string; args: unknown }
+  | {
+      type: "toolExecStart";
+      sessionId: string;
+      toolCallId: string;
+      toolName: string;
+      args: unknown;
+      /** 执行开始的时间戳（REQ-350）：切会话回来后据此显示流逝时间。 */
+      startedAt: number;
+    }
   | {
       type: "toolExecEnd";
       sessionId: string;
@@ -130,6 +138,24 @@ export interface SessionState {
   messagesTotal: number;
   /** 当前会话有待答的扩展对话框（权限确认等）：切换回来时重新弹出，不丢。 */
   pendingUi: ExtensionUiRequest | null;
+  /**
+   * 当前会话的工具执行快照（REQ-350）：running 的 + 近期完成的（带 durationMs）。
+   * 没有它，切进一个正在运行的会话后所有工具卡片都退化为 pending，绿点说在跑、对话里看不出谁在跑。
+   */
+  toolExecs: ToolExecSnapshot[];
+}
+
+/** 工具执行的会话侧快照（REQ-350）：host 维护，随 state 下发，渲染层据此重建 toolExec 表。 */
+export interface ToolExecSnapshot {
+  toolCallId: string;
+  toolName: string;
+  args: unknown;
+  phase: "running" | "done" | "error";
+  startedAt: number;
+  /** 仅 done/error：pi 回传的真实执行时长。 */
+  durationMs?: number;
+  /** 仅 done/error：截断后的结果文本（展开卡片可见，快照里只留最近一段）。 */
+  output?: string;
 }
 
 /** `agent_earlier_messages` 的返回：从尾部往前数的第 `fromEnd + 1` 页更早的消息。 */

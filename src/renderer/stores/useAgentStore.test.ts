@@ -252,3 +252,45 @@ describe("useAgentStore 会话替换跟随（REQ-339）", () => {
     expect(texts).toContain("✅ 已恢复会话 abc");
   });
 });
+
+describe("useAgentStore 工具执行快照 hydrate（REQ-350）", () => {
+  it("state.toolExecs 重建 toolExec 表：running 带 startedAt、done 带 durationMs/output", async () => {
+    const now = Date.now();
+    vi.mocked(agentClient.state).mockResolvedValueOnce({
+      sessionId: "s-req350",
+      sessionFile: "/tmp/s-req350.jsonl",
+      sessionName: null,
+      cwd: "/tmp",
+      model: null,
+      thinkingLevel: "off",
+      isStreaming: true,
+      isCompacting: false,
+      messages: [],
+      messagesTotal: 0,
+      pendingUi: null,
+      toolExecs: [
+        {
+          toolCallId: "tc-live",
+          toolName: "bash",
+          args: { command: "sleep 30" },
+          phase: "running",
+          startedAt: now - 42_000,
+        },
+        {
+          toolCallId: "tc-done",
+          toolName: "grep",
+          args: { pattern: "x" },
+          phase: "done",
+          startedAt: now - 5000,
+          durationMs: 1200,
+          output: "hit 1 line",
+        },
+      ],
+    });
+    await useAgentStore.getState().refreshSession();
+    const exec = useAgentStore.getState().toolExec;
+    expect(exec["tc-live"]).toMatchObject({ phase: "running", startedAt: now - 42_000, output: "" });
+    expect(exec["tc-done"]).toMatchObject({ phase: "done", durationMs: 1200, output: "hit 1 line" });
+    expect(useAgentStore.getState().running).toBe(true);
+  });
+});

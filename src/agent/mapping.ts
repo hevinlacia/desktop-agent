@@ -53,7 +53,15 @@ export function mapSessionEvent(event: AgentSessionEvent, sessionId: string): Ag
       return message && message.role !== "user" ? [ev({ type: "messageCommitted", message })] : [];
     }
     case "tool_execution_start":
-      return [ev({ type: "toolExecStart", toolCallId: event.toolCallId, toolName: event.toolName, args: event.args })];
+      return [
+        ev({
+          type: "toolExecStart",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          args: event.args,
+          startedAt: Date.now(),
+        }),
+      ];
     case "tool_execution_end":
       return [
         ev({

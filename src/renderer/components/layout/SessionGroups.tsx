@@ -48,6 +48,7 @@ export function SessionGroups() {
   const config = useAgentStore((s) => s.config);
   const saveConfig = useAgentStore((s) => s.saveConfig);
   const currentFile = useAgentStore((s) => s.sessionFile);
+  const sessionName = useAgentStore((s) => s.sessionName);
   const pendingSessionFile = useAgentStore((s) => s.pendingSessionFile);
   // 切换中的目标会话优先高亮（REQ-352）：冷加载几百 ms 期间侧栏立即反映用户点击。
   const switchSession = useAgentStore((s) => s.switchSession);

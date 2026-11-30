@@ -149,11 +149,11 @@ interface AgentStore {
   setBootError: (msg: string | null) => void;
   /** 需求栏拉到绑定结果后同步给标题栏/侧栏（只用于展示兜底标题）。 */
   setBoundRequirements: (sessionId: string | null, list: PanelRequirement[]) => void;
-  /** 需求代码差异视图（REQ-366）：挂在主对话区的覆盖层；null=关闭。 */
-  diffView: { reqId: string; title: string } | null;
-  /** 同需求再点=关闭（toggle），其他需求=切换；对话流不卸载，滚动位置保留。 */
-  toggleDiffView: (reqId: string, title: string) => void;
-  closeDiffView: () => void;
+  /** 需求面板视图（REQ-366/371）：差异/审查/上线注意事项，挂在主对话区的覆盖层；null=关闭。 */
+  reqView: { reqId: string; title: string; kind: "diff" | "review" | "release" } | null;
+  /** 同需求同视图再点=关闭（toggle），其他切换；对话流不卸载，滚动位置保留。 */
+  toggleReqView: (reqId: string, title: string, kind: "diff" | "review" | "release") => void;
+  closeReqView: () => void;
   /** 往对话流推一条界面提示（info 级）。 */
   pushNotice: (text: string) => void;
   /** 把当前会话登记到激活分组的「打开」清单（新会话、重启后恢复都走它）。 */
@@ -174,7 +174,7 @@ interface AgentStore {
 
 const EMPTY: Pick<
   AgentStore,
-  "messages" | "olderMessages" | "hasOlder" | "loadingOlder" | "live" | "toolExec" | "lastUsage" | "stats" | "extensionUi" | "diffView" | "lastUserImages"
+  "messages" | "olderMessages" | "hasOlder" | "loadingOlder" | "live" | "toolExec" | "lastUsage" | "stats" | "extensionUi" | "reqView" | "lastUserImages"
 > = {
   messages: [],
   olderMessages: [],
@@ -186,7 +186,7 @@ const EMPTY: Pick<
   lastUsage: null,
   stats: null,
   extensionUi: null,
-  diffView: null,
+  reqView: null,
   lastUserImages: null,
 };
 
@@ -226,7 +226,7 @@ function resetLiveBuffer() {
 }
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
-  diffView: null,
+  reqView: null,
   lastUserImages: null,
   sessionId: null,
   sessionFile: null,
@@ -865,14 +865,14 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     set((s) => ({ drafts: { ...s.drafts, [sid]: text } }));
   },
 
-  toggleDiffView(reqId, title) {
+  toggleReqView(reqId, title, kind) {
     set((s) => ({
-      diffView: s.diffView?.reqId === reqId ? null : { reqId, title },
+      reqView: s.reqView?.reqId === reqId && s.reqView?.kind === kind ? null : { reqId, title, kind },
     }));
   },
 
-  closeDiffView() {
-    set({ diffView: null });
+  closeReqView() {
+    set({ reqView: null });
   },
 
   setBoundRequirements(sessionId, list) {

@@ -95,6 +95,8 @@ export const agentClient = {
   /** 让 Panel 生成一版新差异（在其机器上跑 git diff），成功后返回新快照。 */
   generateRequirementDiff: (reqId: string, round: number) =>
     call("panel_requirement_diff_generate", { reqId, round }),
+  requirementReview: (reqId: string) => call("panel_requirement_review", { reqId }),
+  requirementRelease: (reqId: string) => call("panel_requirement_release", { reqId }),
 };
 
 export const windowClient = {

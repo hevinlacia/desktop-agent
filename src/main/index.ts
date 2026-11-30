@@ -17,7 +17,7 @@ import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
-import { fetchRequirementDiff, fetchSessionRequirements, generateRequirementDiff } from "./panel-client";
+import { fetchRequirementDiff, fetchSessionRequirements, generateRequirementDiff, fetchRequirementReviewBundle, fetchRequirementReleaseBundle } from "./panel-client";
 import {
   applyWindowSize,
   closeWindow,
@@ -313,6 +313,10 @@ function createHandlers(): CommandHandlers {
       // 生成后统一按同一条读路径回数据，界面不必关心两种响应结构。
       return fetchRequirementDiff({ reqId, round, configUrl: getConfig().panelUrl });
     },
+    panel_requirement_review: ({ reqId }) =>
+      fetchRequirementReviewBundle({ reqId, configUrl: getConfig().panelUrl }),
+    panel_requirement_release: ({ reqId }) =>
+      fetchRequirementReleaseBundle({ reqId, configUrl: getConfig().panelUrl }),
     dialog_pick_directory: ({ defaultPath }) => pickDirectory(defaultPath),
   };
 }

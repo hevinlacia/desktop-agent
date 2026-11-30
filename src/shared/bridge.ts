@@ -6,7 +6,9 @@ import type {
   ModelInfo,
   NewSessionResult,
   PanelDiffBundle,
+  PanelReleaseBundle,
   PanelRequirementBundle,
+  PanelReviewBundle,
   PromptOutcome,
   SessionState,
   SessionStats,
@@ -78,6 +80,8 @@ export const COMMANDS = [
   "panel_requirements",
   "panel_requirement_diff",
   "panel_requirement_diff_generate",
+  "panel_requirement_review",
+  "panel_requirement_release",
 ] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
@@ -125,6 +129,8 @@ export interface CommandIO {
   panel_requirement_diff: { args: { reqId: string; round?: number }; result: PanelDiffBundle };
   /** 让 Panel 生成一版新差异（在其机器上跑 git diff 并存快照）。用户显式触发。 */
   panel_requirement_diff_generate: { args: { reqId: string; round: number }; result: PanelDiffBundle };
+  panel_requirement_review: { args: { reqId: string }; result: PanelReviewBundle };
+  panel_requirement_release: { args: { reqId: string }; result: PanelReleaseBundle };
 }
 
 /** 命令的统一返回：成功带 data，失败带可直接展示给用户的 error。 */

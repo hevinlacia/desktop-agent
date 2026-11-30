@@ -3,6 +3,7 @@ import { MessageList } from "@/components/chat/MessageList";
 import { InputBox } from "@/components/input/InputBox";
 import { BootErrorBar } from "@/components/layout/BootErrorBar";
 import { DiffDialog } from "@/components/layout/DiffDialog";
+import { RequirementReviewDialog, RequirementReleaseDialog } from "@/components/layout/RequirementInfoDialogs";
 import { ExtensionUiDialog } from "@/components/layout/ExtensionUiDialog";
 import { RequirementPanel } from "@/components/layout/RequirementPanel";
 import { TitleBar } from "@/components/layout/TitleBar";
@@ -19,8 +20,8 @@ export default function App() {
   const bootstrap = useAgentStore((s) => s.bootstrap);
   const applyEvent = useAgentStore((s) => s.applyEvent);
   const setBootError = useAgentStore((s) => s.setBootError);
-  const diffView = useAgentStore((s) => s.diffView);
-  const closeDiffView = useAgentStore((s) => s.closeDiffView);
+  const reqView = useAgentStore((s) => s.reqView);
+  const closeReqView = useAgentStore((s) => s.closeReqView);
   const restoreAfterRestart = useAgentStore((s) => s.restoreAfterRestart);
   const send = useAgentStore((s) => s.send);
 
@@ -68,8 +69,14 @@ export default function App() {
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <MessageList />
           <InputBox />
-          {/* REQ-366：代码差异视图覆盖主对话区（不卸载对话流，滚动位置保留） */}
-          {diffView && <DiffDialog key={diffView.reqId} reqId={diffView.reqId} title={diffView.title} onClose={closeDiffView} />}
+          {/* REQ-366/371：需求视图（差异/审查/上线）覆盖主对话区（不卸载对话流，滚动位置保留） */}
+          {reqView && (reqView.kind === "diff" ? (
+            <DiffDialog key={reqView.reqId} reqId={reqView.reqId} title={reqView.title} onClose={closeReqView} />
+          ) : reqView.kind === "review" ? (
+            <RequirementReviewDialog key={reqView.reqId} reqId={reqView.reqId} title={reqView.title} onClose={closeReqView} />
+          ) : (
+            <RequirementReleaseDialog key={reqView.reqId} reqId={reqView.reqId} title={reqView.title} onClose={closeReqView} />
+          ))}
         </div>
         {/* 右侧需求信息栏 */}
         <RequirementPanel />

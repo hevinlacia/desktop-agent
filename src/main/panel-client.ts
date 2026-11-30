@@ -9,6 +9,8 @@
 import os from "node:os";
 import type {
   PanelDiffBundle,
+  PanelReviewBundle,
+  PanelReleaseBundle,
   PanelDiffFile,
   PanelDiffRepo,
   PanelRequirement,
@@ -381,4 +383,137 @@ export async function generateRequirementDiff(opts: {
     }
   }
   throw new Error(`生成代码差异失败（${lastError}）`);
+}
+
+// ---- REQ-371：需求审查结果与上线注意事项（数据源全部来自 Panel） ----
+
+export interface PanelFileText {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  path: string;
+  exists: boolean;
+  content: string;
+  error?: string;
+}
+
+/** 读需求目录内任意相对路径文本（Panel /api/requirement/file GET；不存在时 exists=false 不算错）。 */
+export async function fetchRequirementFileText(opts: {
+  reqId: string;
+  path: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<PanelFileText> {
+  const { reqId, path } = opts;
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const empty = { ok: false, hubUrl: "", reqId, path, exists: false, content: "" };
+  if (!reqId || !path) return { ...empty, error: "缺少需求 id 或路径" };
+  const candidates = candidateHubUrls(opts.configUrl);
+  const lastUrl = candidates[candidates.length - 1] ?? "";
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const payload = (await fetchJson(
+        `${hubUrl}/api/requirement/file?reqId=${encodeURIComponent(reqId)}&path=${encodeURIComponent(path)}`,
+        timeoutMs,
+      )) as Record<string, unknown>;
+      const exists = payload.exists === true;
+      const content = typeof payload.content === "string" ? payload.content : "";
+      return { ok: true, hubUrl, reqId, path, exists, content };
+    } catch (err) {
+      // 404/exists=false 会被 fetchJson 当错误抛（HTTP 4xx/5xx）——区分「不存在」与其他错误。
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/HTTP 40[04]/.test(msg)) {
+        return { ok: true, hubUrl, reqId, path, exists: false, content: "" };
+      }
+      lastError = msg;
+    }
+  }
+  return { ...empty, hubUrl: lastUrl, error: `Agent Panel 不可达（${lastError}）` };
+}
+
+
+function asRecord(payload: unknown): Record<string, unknown> {
+  return isRecord(payload) ? (payload as Record<string, unknown>) : {};
+}
+
+/** 审查结果三合一：code-review 快照 + annotations 备注 + 审查正文 md（都没有时各字段为 null）。 */
+export async function fetchRequirementReviewBundle(opts: {
+  reqId: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<PanelReviewBundle> {
+  const { reqId } = opts;
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  const lastUrl = candidates[candidates.length - 1] ?? "";
+  if (!reqId) return { ok: false, hubUrl: lastUrl, reqId, review: null, annotations: null, reviewMd: null, error: "缺少需求 id" };
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const [review, annotations, reviewMd] = await Promise.all([
+        fetchJson(`${hubUrl}/api/requirement/code-review?id=${encodeURIComponent(reqId)}`, timeoutMs).catch(() => null),
+        fetchJson(`${hubUrl}/api/requirement/annotations?reqId=${encodeURIComponent(reqId)}`, timeoutMs).catch(() => null),
+        fetchRequirementFileText({ reqId, path: "code-review-ai.md", configUrl: opts.configUrl, fetchJson, timeoutMs }).catch(() => null),
+      ]);
+      return {
+        ok: true,
+        hubUrl,
+        reqId,
+        review: asRecord(review).review ?? null,
+        annotations: asRecord(annotations).annotations ?? null,
+        reviewMd: reviewMd && reviewMd.exists ? reviewMd.content : null,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: lastUrl, reqId, review: null, annotations: null, reviewMd: null, error: `Agent Panel 不可达（${lastError}）` };
+}
+
+
+/** 上线注意事项：release-check.md 正文 + attachments 附件名清单（都没有时为空数组/null）。 */
+export async function fetchRequirementReleaseBundle(opts: {
+  reqId: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<PanelReleaseBundle> {
+  const { reqId } = opts;
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  const lastUrl = candidates[candidates.length - 1] ?? "";
+  if (!reqId) return { ok: false, hubUrl: lastUrl, reqId, releaseMd: null, attachments: [], error: "缺少需求 id" };
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const [releaseMd, attachmentsPayload] = await Promise.all([
+        fetchRequirementFileText({ reqId, path: "release-check.md", configUrl: opts.configUrl, fetchJson, timeoutMs }),
+        fetchJson(`${hubUrl}/api/requirement/attachments?reqId=${encodeURIComponent(reqId)}`, timeoutMs).catch(() => null),
+      ]);
+      const raw = asRecord(attachmentsPayload).attachments;
+      const attachments = Array.isArray(raw)
+        ? raw.map((a) => {
+            if (typeof a === "string") return a;
+            if (isRecord(a) && typeof a.name === "string") return a.name;
+            return String(a);
+          })
+        : [];
+      return {
+        ok: true,
+        hubUrl,
+        reqId,
+        releaseMd: releaseMd.exists ? releaseMd.content : null,
+        attachments,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: lastUrl, reqId, releaseMd: null, attachments: [], error: `Agent Panel 不可达（${lastError}）` };
 }

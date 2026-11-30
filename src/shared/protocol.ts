@@ -371,6 +371,27 @@ export interface PanelDiffBundle {
   error?: string;
 }
 
+/** 需求审查结果包（REQ-371）：快照概要 + 代码问题备注 + 审查正文，三者都可能为空。 */
+export interface PanelReviewBundle {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  review: unknown | null;
+  annotations: unknown | null;
+  reviewMd: string | null;
+  error?: string;
+}
+
+/** 上线注意事项包（REQ-371）：release-check.md 正文 + 附件名清单。 */
+export interface PanelReleaseBundle {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  releaseMd: string | null;
+  attachments: string[];
+  error?: string;
+}
+
 export interface PanelRequirementBundle {
   ok: boolean;
   /** 实际使用的 hub 地址；ok=false 时是最后尝试的地址。 */

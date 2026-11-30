@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, FileDiff, Loader2, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, ClipboardCheck, FileDiff, Loader2, RefreshCw, Rocket } from "lucide-react";
 import type { PanelRequirement, PanelRequirementBundle } from "@shared/protocol";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
@@ -226,10 +226,12 @@ export function RequirementPanel() {
  */
 function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: string }) {
   const url = requirementPageUrl(hubUrl ?? "", req.id);
-  // REQ-366：差异视图挂主对话区（store.diffView），这里只 toggle + 高亮当前打开项。
-  const diffView = useAgentStore((s) => s.diffView);
-  const toggleDiffView = useAgentStore((s) => s.toggleDiffView);
-  const diffOpen = diffView?.reqId === req.id;
+  // REQ-366/371：需求视图（差异/审查/上线）挂主对话区（store.reqView），这里只 toggle + 高亮。
+  const reqView = useAgentStore((s) => s.reqView);
+  const toggleReqView = useAgentStore((s) => s.toggleReqView);
+  const diffOpen = reqView?.reqId === req.id && reqView?.kind === "diff";
+  const reviewOpen = reqView?.reqId === req.id && reqView?.kind === "review";
+  const releaseOpen = reqView?.reqId === req.id && reqView?.kind === "release";
 
   const body = (
     <>
@@ -275,7 +277,7 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
               // 整卡可能是链接：拦住跳转与冒泡
               e.preventDefault();
               e.stopPropagation();
-              toggleDiffView(req.id, req.title);
+              toggleReqView(req.id, req.title, "diff");
             }}
             className={cn(
               "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink",
@@ -284,6 +286,42 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
           >
             <FileDiff size={9} />
             差异
+          </span>
+          {/* 代码审查结果（REQ-371） */}
+          <span
+            role="button"
+            aria-pressed={reviewOpen}
+            title={reviewOpen ? `关闭 ${req.id} 的审查结果视图` : `在对话区查看 ${req.id} 的代码审查结果（数据来自 Agent Panel）`}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              toggleReqView(req.id, req.title, "review");
+            }}
+            className={cn(
+              "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink",
+              reviewOpen && "bg-accent-soft text-accent",
+            )}
+          >
+            <ClipboardCheck size={9} />
+            审查
+          </span>
+          {/* 上线注意事项（REQ-371） */}
+          <span
+            role="button"
+            aria-pressed={releaseOpen}
+            title={releaseOpen ? `关闭 ${req.id} 的上线注意事项视图` : `在对话区查看 ${req.id} 的上线注意事项（release-check 与附件）`}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              toggleReqView(req.id, req.title, "release");
+            }}
+            className={cn(
+              "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink",
+              releaseOpen && "bg-accent-soft text-accent",
+            )}
+          >
+            <Rocket size={9} />
+            上线
           </span>
           <span>{formatUpdated(req.updatedAt)}</span>
         </span>

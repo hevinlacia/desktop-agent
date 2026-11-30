@@ -43,6 +43,8 @@ export default defineConfig({
         input: {
           index: path.resolve(root, "src/main/index.ts"),
           agent: path.resolve(root, "src/agent/index.ts"),
+          // 会话名字索引 worker（REQ-352）：worker_threads 里跑 pi SessionManager.list。
+          session_index: path.resolve(root, "src/agent/session-index.ts"),
         },
       },
     },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
+import { mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
 
 function entry(lastUsedAt: number, busy = false): PoolEntryState {
   return { lastUsedAt, busy };
@@ -88,5 +88,39 @@ describe("pickIdle 豁免（REQ-352 分组默认会话软驻留）", () => {
   it("豁免集不改变返回的先后顺序（按 lastUsedAt 升序）", () => {
     const entries = mk([["late", 9_000], ["early", 0]]);
     expect(pickIdle(entries, null, 20_000, 5_000, new Set())).toEqual(["early", "late"]);
+  });
+});
+
+describe("mergeNameIndexRows 权威名字索引合并（REQ-352）", () => {
+  const scanRow = (path: string, name: string, messageCount = 0) => ({
+    path, sessionId: path, name, modifiedMs: 0, sizeBytes: 0, messageCount,
+  });
+
+  it("index 有名字覆盖扫描的空名字", () => {
+    const out = mergeNameIndexRows(
+      [scanRow("/s/a.jsonl", "")],
+      [{ path: "/s/a.jsonl", id: "a", name: "流水线复盘", modifiedMs: 1, messageCount: 9 }],
+    );
+    expect(out[0]).toMatchObject({ name: "流水线复盘", messageCount: 9 });
+  });
+
+  it("扫描已有的名字不被 index 空名字覆盖", () => {
+    const out = mergeNameIndexRows(
+      [scanRow("/s/a.jsonl", "已有名字")],
+      [{ path: "/s/a.jsonl", id: "a", name: "", modifiedMs: 1, messageCount: 3 }],
+    );
+    expect(out[0]?.name).toBe("已有名字");
+  });
+
+  it("index 独有的行追加（扫描晚于索引建成时补齐）", () => {
+    const out = mergeNameIndexRows(
+      [scanRow("/s/a.jsonl", "A")],
+      [
+        { path: "/s/a.jsonl", id: "a", name: "A2", modifiedMs: 1, messageCount: 1 },
+        { path: "/s/new.jsonl", id: "n", name: "新会话", modifiedMs: 2, messageCount: 5 },
+      ],
+    );
+    expect(out.map((r) => r.path)).toEqual(["/s/a.jsonl", "/s/new.jsonl"]);
+    expect(out[1]).toMatchObject({ name: "新会话", messageCount: 5 });
   });
 });

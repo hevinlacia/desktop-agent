@@ -50,6 +50,7 @@ export function SessionGroups() {
   const currentFile = useAgentStore((s) => s.sessionFile);
   const sessionName = useAgentStore((s) => s.sessionName);
   const pendingSessionFile = useAgentStore((s) => s.pendingSessionFile);
+  const sessionsIndexTick = useAgentStore((s) => s.sessionsIndexTick);
   // 切换中的目标会话优先高亮（REQ-352）：冷加载几百 ms 期间侧栏立即反映用户点击。
   const switchSession = useAgentStore((s) => s.switchSession);
   const sessionStatuses = useAgentStore((s) => s.sessionStatuses);
@@ -113,15 +114,19 @@ export function SessionGroups() {
   // 缓存名的唯一来源是扫描，所以切换/改名/新建会话仍需触发扫描，但必须门控：
   // ①打开的会话都已有缓存名（或至少被扫过）且距上次 <30s → 跳过；②打开的新会话
   // 没进过任何一次扫描 → 必扫一次拿到名字/确认无名字。否则就回退到「所有行变编号」。
+  const lastTickRef = useRef(0);
   useEffect(() => {
+    // 权威名字索引就绪（REQ-352）：越过节流必拉一次（中部名字行的会话此才有真名）。
+    const tickChanged = lastTickRef.current !== sessionsIndexTick;
+    lastTickRef.current = sessionsIndexTick;
     const openAll = Object.values(state?.openSessions ?? {}).flat();
     const missingName = openAll.some(
       (p) => !cachedSessionName(p) && !scannedPathsRef.current.has(p),
     );
     const throttled = Date.now() - lastScanAtRef.current < 30_000;
-    if (!missingName && throttled) return;
+    if (!tickChanged && !missingName && throttled) return;
     void reloadSessions();
-  }, [reloadSessions, state, currentFile, sessionName, historyOpen, query]);
+  }, [reloadSessions, state, currentFile, sessionName, historyOpen, query, sessionsIndexTick]);
 
   /**
    * 把分组状态写回配置（不动 cwd 时不触发 Agent 重启）。

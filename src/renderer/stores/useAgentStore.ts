@@ -77,6 +77,8 @@ interface AgentStore {
   toolExec: Record<string, ToolExecution>;
   /** 切换中的目标会话（REQ-352）：侧栏立即高亮目标行，hydrate 后清空。 */
   pendingSessionFile: string | null;
+  /** 权威名字索引就绪计数（REQ-352）：侧栏收到后越过节流补拉一次。 */
+  sessionsIndexTick: number;
   /**
    * 各会话的未发送输入草稿（REQ-351）：key = sessionId。
    * 切会话时输入框内容跟随会话走——A 会话没发的字只在切回 A 时可见。
@@ -184,6 +186,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   toolExec: {},
   drafts: {},
   pendingSessionFile: null,
+  sessionsIndexTick: 0,
   extensionUi: null,
   boundRequirements: [],
   boundRequirementsFor: null,
@@ -319,6 +322,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         }));
         break;
       }
+
+      case "sessionsIndexReady":
+        // 权威名字索引就绪：侧栏行名可能有更新（中部名字行的会话），越过节流补拉。
+        set((st) => ({ sessionsIndexTick: st.sessionsIndexTick + 1 }));
+        break;
 
       case "toolCallStart":
         set((s) => ({

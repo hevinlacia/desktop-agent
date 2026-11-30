@@ -86,24 +86,41 @@ export function SessionGroups() {
   /** 分组目录 key：历史会话只扫现有分组的目录（不再全局扫描，REQ-346 修复轮二）。 */
   const groupCwdsKey = state ? state.groups.map((g) => g.path).sort().join("|") : "";
 
+  /** 上次全量扫描时间 + 已扫过的会话路径：按需门控用（REQ-352 补充轮）。 */
+  const lastScanAtRef = useRef(0);
+  const scannedPathsRef = useRef<Set<string>>(new Set());
+
   const reloadSessions = useCallback(async () => {
     if (!groupCwdsKey) return;
     const cwds = groupCwdsKey.split("|");
-    const list = await agentClient.sessionsAll(cwds).catch(() => [] as SessionSummary[]);
+    lastScanAtRef.current = Date.now();
+    // 失败保留旧列表（catch([]) 曾让所有行闪变成 id——REQ-352 补充轮事故）。
+    const list = await agentClient.sessionsAll(cwds).catch(() => undefined);
+    if (!list) return;
     rememberSessionNames(list);
+    for (const item of list) scannedPathsRef.current.add(item.path);
     setAllSessions(list);
   }, [groupCwdsKey]);
 
-  // 历史会话按需加载（REQ-346 修复轮二）：全局/全量扫描成本高，只在面板真正可见
-  // （展开或搜索自动展开）时才拉；切换、新建、普通浏览零调用，不拖累切换。
+  // 历史会话按需加载（REQ-346 修复轮二）：面板真正可见（展开或搜索自动展开）时才拉。
   useEffect(() => {
     if (!historyOpen && !query.trim()) return;
     void reloadSessions();
   }, [reloadSessions, historyOpen, query]);
 
-  // 行名不再依赖扫描（REQ-352 补充轮）：本地名字缓存（rememberSessionNames）让切会话时
-  // 行名瞬时正确；pi 改名后下次打开历史面板时刷新即可。卸掉这里的触发，等于把切换后的
-  // 1248 条全量扫描（实测 2.9s）从 agent 串行队列里摘掉——它曾让运行中的会话切换二次变卡。
+  // 行名数据链（REQ-352 补充轮教训）：行名 = 扫描名 → 本地缓存名 → 绑定需求 → id。
+  // 缓存名的唯一来源是扫描，所以切换/改名/新建会话仍需触发扫描，但必须门控：
+  // ①打开的会话都已有缓存名（或至少被扫过）且距上次 <30s → 跳过；②打开的新会话
+  // 没进过任何一次扫描 → 必扫一次拿到名字/确认无名字。否则就回退到「所有行变编号」。
+  useEffect(() => {
+    const openAll = Object.values(state?.openSessions ?? {}).flat();
+    const missingName = openAll.some(
+      (p) => !cachedSessionName(p) && !scannedPathsRef.current.has(p),
+    );
+    const throttled = Date.now() - lastScanAtRef.current < 30_000;
+    if (!missingName && throttled) return;
+    void reloadSessions();
+  }, [reloadSessions, state, currentFile, sessionName, historyOpen, query]);
 
   /**
    * 把分组状态写回配置（不动 cwd 时不触发 Agent 重启）。

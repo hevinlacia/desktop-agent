@@ -125,6 +125,10 @@ interface AgentStore {
   bootstrap: () => Promise<void>;
   applyEvent: (event: AgentEvent) => void;
   send: (text: string, images?: WireImage[]) => Promise<void>;
+  /** 重发对话里最后一条用户消息（上游断流等瞬态失败后的恢复动作，REQ-370）。 */
+  resendLastUserMessage: () => Promise<void>;
+  /** 最近一条用户消息的图片原文（ChatMessage.images 只存数量，重发需要原文，REQ-370）。 */
+  lastUserImages: WireImage[] | null;
   /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发（REQ-364）。 */
   sendCore: (text: string, images: WireImage[] | undefined, steerWhileRunning?: boolean) => Promise<void>;
   abort: () => Promise<void>;
@@ -170,7 +174,7 @@ interface AgentStore {
 
 const EMPTY: Pick<
   AgentStore,
-  "messages" | "olderMessages" | "hasOlder" | "loadingOlder" | "live" | "toolExec" | "lastUsage" | "stats" | "extensionUi" | "diffView"
+  "messages" | "olderMessages" | "hasOlder" | "loadingOlder" | "live" | "toolExec" | "lastUsage" | "stats" | "extensionUi" | "diffView" | "lastUserImages"
 > = {
   messages: [],
   olderMessages: [],
@@ -183,6 +187,7 @@ const EMPTY: Pick<
   stats: null,
   extensionUi: null,
   diffView: null,
+  lastUserImages: null,
 };
 
 function upsertLive(live: LiveBlock[], next: LiveBlock): LiveBlock[] {
@@ -222,6 +227,7 @@ function resetLiveBuffer() {
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
   diffView: null,
+  lastUserImages: null,
   sessionId: null,
   sessionFile: null,
   sessionName: null,
@@ -617,6 +623,13 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
+  async resendLastUserMessage() {
+    // 最后一条用户消息（ChatMessage.images 只存数量，图片原文取 lastUserImages，REQ-370）。
+    const last = [...get().messages].reverse().find((m) => m.role === "user");
+    if (!last) return;
+    await get().send(last.text, get().lastUserImages ?? undefined);
+  },
+
   async send(text, images) {
     const trimmed = text.trim();
     if (!trimmed && !images?.length) return;
@@ -644,8 +657,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       set({ commandRunning: true });
     } else {
       // 乐观插入用户消息：pi 不回传 user 事件，等 messageCommitted 会缺一条。
+      // 图片原文另存（重发断流消息需要原文，消息里只有数量，REQ-370）。
       set((s) => ({
         messages: [...s.messages, userMessage(trimmed, stamp, images?.length ?? 0)],
+        lastUserImages: images ?? null,
         running: true,
         live: [],
       }));

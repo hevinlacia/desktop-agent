@@ -63,3 +63,11 @@ export function pickCopyText(args: unknown): string {
     return "";
   }
 }
+
+/**
+ * 上游瞬态断流类错误（REQ-370）：这类失败重发即可恢复（REQ-363 归因上游偶发；
+ * pi-ai retry 清单同款收录）。错误 notice 文案命中才显示「重发」按钮。
+ */
+export function isTransientStreamError(text: string | null | undefined): boolean {
+  return !!text && /stream ended before|socket hang up|terminated|timed? out/i.test(text);
+}

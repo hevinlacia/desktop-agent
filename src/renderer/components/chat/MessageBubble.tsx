@@ -1,7 +1,7 @@
 import { AlertTriangle, Image as ImageIcon, Info, Sparkles, User } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, isTransientStreamError } from "@/lib/utils";
 import type { ChatMessage, ContentBlock } from "@shared/protocol";
-import type { ToolExecution } from "@/stores/useAgentStore";
+import { useAgentStore, type ToolExecution } from "@/stores/useAgentStore";
 import { Markdown } from "./Markdown";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolCallCard } from "./ToolCallCard";
@@ -55,6 +55,8 @@ export function MessageBubble({ message, toolExec }: MessageBubbleProps) {
       return null;
 
     case "notice":
+      // 上游瞬态断流（REQ-370）：给一键重发，省得用户手动重新输入长 prompt。
+      const resendable = message.level === "error" && isTransientStreamError(message.text);
       return (
         <div
           className={cn(
@@ -69,7 +71,16 @@ export function MessageBubble({ message, toolExec }: MessageBubbleProps) {
           ) : (
             <Info size={12} className="mt-0.5 shrink-0" />
           )}
-          <span className="selectable">{message.text}</span>
+          <span className="selectable min-w-0 flex-1">{message.text}</span>
+          {resendable && (
+            <button
+              type="button"
+              onClick={() => void useAgentStore.getState().resendLastUserMessage()}
+              className="shrink-0 rounded border border-danger/40 px-1.5 py-0.5 text-[10.5px] text-danger transition hover:bg-danger/10"
+            >
+              重发
+            </button>
+          )}
         </div>
       );
 

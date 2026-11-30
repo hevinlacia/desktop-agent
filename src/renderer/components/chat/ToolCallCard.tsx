@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -63,6 +63,9 @@ export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCall
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1 pl-1.5 text-[10.5px] text-ink-muted">
           {phase === "running" && <Loader2 size={11} className="animate-spin" />}
+          {phase === "running" && execution?.startedAt !== undefined && (
+            <ElapsedTicker startedAt={execution.startedAt} />
+          )}
           {phase === "done" && <Check size={11} className="text-success" />}
           {phase === "error" && <AlertTriangle size={11} className="text-danger" />}
           {execution?.durationMs !== undefined && (
@@ -121,4 +124,24 @@ function prettyJson(value: unknown): string {
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/**
+ * 运行中卡片的流逝时间（REQ-350）：每秒跳动，让「命令在跑」看得见。
+ * 只挂在 running 且有 startedAt 的卡片上，闲置时零开销。
+ */
+function ElapsedTicker({ startedAt }: { startedAt: number }) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((v) => v + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <span className="tabular-nums text-accent">{formatElapsed(Date.now() - startedAt)}</span>;
+}
+
+/** 秒级流逝时间：<60s 显示 42s，更长显示 1:23（与完成后的 durationMs 格式区分开）。 */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  if (total < 60) return `${total}s`;
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }

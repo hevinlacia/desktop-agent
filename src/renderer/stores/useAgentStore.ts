@@ -41,6 +41,8 @@ export interface ToolExecution {
   phase: "running" | "done" | "error";
   output: string;
   durationMs?: number;
+  /** 执行开始时间（REQ-350）：运行中卡片据此每秒跳动显示流逝时间。 */
+  startedAt?: number;
 }
 
 interface AgentStore {
@@ -748,7 +750,22 @@ function hydrate(state: SessionState): Partial<AgentStore> {
     running: state.isStreaming,
     compacting: state.isCompacting,
     live: [],
-    toolExec: {},
+    // 工具执行快照（REQ-350）：state 带回 running + 近期完成项，切会话后卡片才有转圈/时长，
+    // 否则全部退化成 pending——绿点说在跑、对话里看不出谁在跑。
+    toolExec: Object.fromEntries(
+      (state.toolExecs ?? []).map((e) => [
+        e.toolCallId,
+        {
+          toolCallId: e.toolCallId,
+          toolName: e.toolName,
+          args: e.args,
+          phase: e.phase,
+          output: e.output ?? "",
+          startedAt: e.startedAt,
+          ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}),
+        } satisfies ToolExecution,
+      ]),
+    ),
     // 对话框跟着会话走：切回有待答对话框（如后台会话的权限确认）时重现，否则清空。
     extensionUi: state.pendingUi ?? null,
   };

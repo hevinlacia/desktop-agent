@@ -11,6 +11,7 @@ import type * as Pi from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "@earendil-works/pi-coding-agent";
 import type {
   AgentEvent,
+  ToolExecSnapshot,
   AgentEventBody,
   ChatMessage,
   ExtensionUiRequestBody,
@@ -116,6 +117,7 @@ export class AgentHost {
     return rt.session.subscribe((event) => {
       if (rt === this.runtime) {
         for (const mapped of mapSessionEvent(event, rt.session.sessionId)) {
+          this.trackExecSnapshot(rt, mapped);
           this.send({ kind: "event", event: mapped });
         }
       }
@@ -125,6 +127,46 @@ export class AgentHost {
       if ((event as { type?: string }).type === "session_info_changed") this.invalidateSessionsCache();
       this.emitStatusValues(rt.session.sessionId, rt.session.sessionFile ?? null);
     });
+  }
+
+  /** 维护某运行时的执行快照：running 置入/完成更新；一轮跑完清掉僵尸 running（abort 可能没有 end 事件）。 */
+  private trackExecSnapshot(rt: AgentSessionRuntime, event: AgentEvent): void {
+    if (event.type !== "toolExecStart" && event.type !== "toolExecEnd" && event.type !== "runSettled") return;
+    let map = this.runtimeExecs.get(rt);
+    if (!map) this.runtimeExecs.set(rt, (map = new Map()));
+    if (event.type === "toolExecStart") {
+      map.set(event.toolCallId, {
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        args: event.args,
+        phase: "running",
+        startedAt: event.startedAt,
+      });
+    } else if (event.type === "toolExecEnd") {
+      const prev = map.get(event.toolCallId);
+      if (!prev) return;
+      map.set(event.toolCallId, {
+        ...prev,
+        phase: event.isError ? "error" : "done",
+        ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+        // 快照里只留最近一段（展开卡片够看结论即可；实时流的完整输出走事件，不走快照）。
+        output:
+          event.content.length > AgentHost.EXEC_OUTPUT_SNAPSHOT_MAX
+            ? `${event.content.slice(0, AgentHost.EXEC_OUTPUT_SNAPSHOT_MAX)}…`
+            : event.content,
+      });
+    } else {
+      for (const [id, snap] of map) if (snap.phase === "running") map.delete(id);
+    }
+    this.trimExecSnapshots(map);
+  }
+
+  /** 完成项超限时删最老的（running 的不能删，正在跑的丢了会假死）。 */
+  private trimExecSnapshots(map: Map<string, ToolExecSnapshot>): void {
+    for (const [id, snap] of map) {
+      if (map.size <= AgentHost.EXEC_SNAPSHOT_CAP) break;
+      if (snap.phase !== "running") map.delete(id);
+    }
   }
 
   /** 广播一个会话的运行状态（去重）；running 不传时从池内 runtime 实时取。 */
@@ -431,6 +473,7 @@ export class AgentHost {
       messagesTotal: mapped.length,
       // 当前会话有待答的扩展对话框：切走再切回来不丢（后台会话的权限申请就是靠它重现的）。
       pendingUi: [...this.pendingDialogs.values()].find((d) => d.sessionFile === (s.sessionFile ?? null))?.request ?? null,
+      toolExecs: [...(this.runtimeExecs.get(this.runtime) ?? new Map()).values()],
     };
   }
 
@@ -489,6 +532,15 @@ export class AgentHost {
   // ② stale-while-revalidate：缓存新鲜直接回；过期立即回旧值并后台单航刷新；
   // ③ 渲染层只在历史面板可见时才调（懒加载），切换/新建零调用。
   private static readonly SESSIONS_CACHE_TTL_MS = 300_000;
+  /**
+   * 每个运行时的工具执行快照（REQ-350）：running 的 + 近期完成的（含 durationMs/output 截断）。
+   * key 用 runtime 对象（WeakMap，池驱逐后自动回收）；state 快照带出去，渲染层切会话后重建 toolExec 表，
+   * 否则切进正在运行的会话看不到哪条命令在跑（绿点与对话脱节）。
+   */
+  private runtimeExecs = new WeakMap<AgentSessionRuntime, Map<string, ToolExecSnapshot>>();
+  /** 快照里完成项的上限：足够覆盖一屏卡片，防止长会话无限增长。 */
+  private static readonly EXEC_SNAPSHOT_CAP = 100;
+  private static readonly EXEC_OUTPUT_SNAPSHOT_MAX = 2000;
   private sessionsAllCache: { key: string; at: number; list: SessionSummary[] } | null = null;
   private sessionsAllRefreshing = false;
   /** 最近一次 sessionsAll 的分组目录：新建会话失效后用它后台重扫。 */

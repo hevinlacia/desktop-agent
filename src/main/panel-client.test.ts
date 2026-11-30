@@ -2,11 +2,10 @@ import { describe, expect, it } from "vitest";
 import { candidateHubUrls, fetchSessionRequirements, sessionRequirementIds, summarize } from "./panel-client";
 
 describe("candidateHubUrls", () => {
-  it("配置优先，其次 tailnet 域名入口与内网 hub 兑底，去尾斜杠去重", () => {
+  it("配置优先，其次 tailnet 域名入口，去尾斜杠去重", () => {
     expect(candidateHubUrls("http://example.test/", {})).toEqual([
       "http://example.test",
       "https://edge.tail260d93.ts.net",
-      "http://192.168.6.133:8788",
     ]);
   });
 
@@ -14,13 +13,12 @@ describe("candidateHubUrls", () => {
     expect(candidateHubUrls("", { AGENT_PANEL_URL: "http://env.test" })[0]).toBe("http://env.test");
   });
 
-  it("配置与 env 都空时仍有两个默认候选", () => {
-    expect(candidateHubUrls("  ", {})).toHaveLength(2);
+  it("配置与 env 都空时只剩域名入口（内网也走 edge，不直连容器）", () => {
+    expect(candidateHubUrls("  ", {})).toEqual(["https://edge.tail260d93.ts.net"]);
   });
 
-  it("配置与默认值相同时不重复", () => {
-    expect(candidateHubUrls("http://192.168.6.133:8788", {})).toEqual([
-      "http://192.168.6.133:8788",
+  it("配置与域名入口相同时不重复", () => {
+    expect(candidateHubUrls("https://edge.tail260d93.ts.net/", {})).toEqual([
       "https://edge.tail260d93.ts.net",
     ]);
   });
@@ -56,22 +54,22 @@ describe("summarize", () => {
 });
 
 describe("fetchSessionRequirements", () => {
-  it("首个候选失败会换下一个", async () => {
+  it("显式候选失败会回落域名入口", async () => {
     const calls: string[] = [];
     const bundle = await fetchSessionRequirements({
       sessionId: "s1",
-      configUrl: "",
+      configUrl: "http://example.test",
       fetchJson: async (url) => {
         calls.push(url);
-        if (url.includes("edge.tail260d93")) throw new Error("ECONNREFUSED");
+        if (url.includes("example.test")) throw new Error("ECONNREFUSED");
         if (url.includes("by-session")) return { primaryReqId: "REQ-1", reqIds: [] };
         return { requirement: { id: "REQ-1", title: "t", status: "开发中" } };
       },
     });
     expect(bundle.ok).toBe(true);
-    expect(bundle.hubUrl).toBe("http://192.168.6.133:8788");
+    expect(bundle.hubUrl).toBe("https://edge.tail260d93.ts.net");
     expect(bundle.requirements.map((r) => r.id)).toEqual(["REQ-1"]);
-    expect(calls.some((u) => u.includes("edge.tail260d93"))).toBe(true);
+    expect(calls.some((u) => u.includes("example.test"))).toBe(true);
   });
 
   it("没有会话时直接返回可展示错误，不请求", async () => {

@@ -205,11 +205,17 @@ export function SessionGroups() {
       if (!state || !group) return;
       const next = closeSession(state, group.id, path);
       await persist(next);
-      // 关掉的是当前会话：切到还开着的第一个，没有就新开一个。
+      // 关掉的是当前会话：切到还开着的第一个；本组空了不自动新建（分组允许为空，
+      // 与切空分组的语义一致 REQ-358），切到其他分组第一个开着的会话；全局都空才新建兜底。
       if (path === currentFile) {
         const remaining = next.openSessions[group.id] ?? [];
+        const fallback = next.groups.map((g) => next.openSessions[g.id]?.[0]).find(Boolean);
         if (remaining[0]) await switchSession(remaining[0]);
-        else await newSession();
+        else if (fallback) await switchSession(fallback);
+        else {
+          await newSession();
+          useAgentStore.getState().pushNotice("所有会话已关闭，已新建一个会话");
+        }
       }
     },
     [state, group, persist, currentFile, switchSession, newSession],

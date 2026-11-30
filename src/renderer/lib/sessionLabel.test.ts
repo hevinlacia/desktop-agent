@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { requirementLabel, SESSION_LABEL_ID_CHARS, sessionLabel, usableRequirement } from "./sessionLabel";
+import { cachedSessionName, rememberSessionNames, requirementLabel, SESSION_LABEL_ID_CHARS, sessionLabel, usableRequirement } from "./sessionLabel";
 
 const summary = (name: string | null) => ({
   path: "/s/a.jsonl",
@@ -52,5 +52,23 @@ describe("usableRequirement（归属校验：切换瞬间不能拿上个会话�
     expect(usableRequirement([req], null, "s-1")).toBeUndefined();
     expect(usableRequirement([], "s-1", "s-1")).toBeUndefined();
     expect(usableRequirement([req], "s-1", null)).toBeUndefined();
+  });
+});
+
+describe("cachedSessionName / rememberSessionNames 本地名字缓存（REQ-352）", () => {
+  it("remember 后 cached 命中；空名字不覆盖已有名字；新名字覆盖旧名字", () => {
+    localStorage.clear();
+    rememberSessionNames([{ path: "/s/a.jsonl", name: "复盘" }, { path: "/s/b.jsonl", name: "" }]);
+    expect(cachedSessionName("/s/a.jsonl")).toBe("复盘");
+    expect(cachedSessionName("/s/b.jsonl")).toBeUndefined();
+    // 空名字不覆盖
+    rememberSessionNames([{ path: "/s/a.jsonl", name: "" }]);
+    expect(cachedSessionName("/s/a.jsonl")).toBe("复盘");
+    // 新名字覆盖
+    rememberSessionNames([{ path: "/s/a.jsonl", name: "复盘（修订）" }]);
+    expect(cachedSessionName("/s/a.jsonl")).toBe("复盘（修订）");
+    // 跨「重启」（localStorage 持久化，重置内存镜像后仍可读）
+    localStorage.setItem("desktop-agent:session-names", JSON.stringify({ "/s/a.jsonl": "复盘" }));
+    expect(cachedSessionName("/s/a.jsonl")).toBe("复盘");
   });
 });

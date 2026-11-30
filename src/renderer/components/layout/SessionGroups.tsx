@@ -31,7 +31,7 @@ import {
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
-import { sessionLabel, usableRequirement } from "@/lib/sessionLabel";
+import { cachedSessionName, rememberSessionNames, sessionLabel, usableRequirement } from "@/lib/sessionLabel";
 
 /**
  * 会话分组区（REQ-341）。
@@ -90,7 +90,9 @@ export function SessionGroups() {
   const reloadSessions = useCallback(async () => {
     if (!groupCwdsKey) return;
     const cwds = groupCwdsKey.split("|");
-    setAllSessions(await agentClient.sessionsAll(cwds).catch(() => [] as SessionSummary[]));
+    const list = await agentClient.sessionsAll(cwds).catch(() => [] as SessionSummary[]);
+    rememberSessionNames(list);
+    setAllSessions(list);
   }, [groupCwdsKey]);
 
   // 历史会话按需加载（REQ-346 修复轮二）：全局/全量扫描成本高，只在面板真正可见
@@ -146,13 +148,25 @@ export function SessionGroups() {
     return { byPath };
   }, [allSessions]);
 
-  const labelOf = (path: string): string =>
+  const labelOf = (path: string): string => {
     // 只有当前会话才拿绑定需求兜底：别的会话可能绑别的需求，显示同一个会误导。
-    sessionLabel(
-      info.byPath.get(path),
+    // 扫描列表没有名字时先落本地缓存名（REQ-352）：pi 是对话中才命名的，扫描有 1-2s 延迟，
+    // 没有这层兜底行上会先显示 id 前缀再跳成真名（用户可见的闪变）。
+    const summary = info.byPath.get(path);
+    const cached = cachedSessionName(path);
+    const named = !summary
+      ? cached
+        ? { path, sessionId: "", name: cached, modifiedMs: 0, sizeBytes: 0, messageCount: 0 }
+        : undefined
+      : cached
+        ? { ...summary, name: summary.name || cached }
+        : summary;
+    return sessionLabel(
+      named,
       path,
       path === currentFile ? usableRequirement(boundRequirements, boundRequirementsFor, sessionId) : undefined,
     );
+  };
 
   const openInApp = useCallback(
     async (path: string) => {

@@ -50,3 +50,46 @@ export function sessionLabel(
   const id = file.replace(/\.jsonl$/, "").split("_").pop() ?? file;
   return id.slice(0, SESSION_LABEL_ID_CHARS);
 }
+
+// ---- 会话名字的本地缓存（REQ-352）：消灭「编号 → 真标题」闪变 ----
+// pi 在对话过程中才自动命名会话（写文件尾 + 广播失效），扫描列表异步补名有 1-2s 延迟，
+// 行上就会先显示 id 前缀再跳成真名。任何时刻见过一次名字就本地缓存（localStorage 同步读），
+// 之后切换/重启都瞬时显示真名；pi 改名时扫描结果会覆盖缓存。
+
+const NAMES_KEY = "desktop-agent:session-names";
+let namesMirror: Record<string, string> | null = null;
+
+function loadNames(): Record<string, string> {
+  if (namesMirror) return namesMirror;
+  try {
+    namesMirror = JSON.parse(localStorage.getItem(NAMES_KEY) ?? "{}") as Record<string, string>;
+  } catch {
+    namesMirror = {};
+  }
+  return namesMirror;
+}
+
+/** 本地缓存里该会话最后一次见到的名字。同步读，行渲染零等待。 */
+export function cachedSessionName(path: string): string | undefined {
+  return loadNames()[path];
+}
+
+/** 扫描列表回来后回填缓存；只增不降（新名字覆盖旧名字，空名字不覆盖已有名字）。 */
+export function rememberSessionNames(summaries: Array<{ path: string; name?: string | null }>): void {
+  const map = loadNames();
+  let changed = false;
+  for (const s of summaries) {
+    if (s.name && map[s.path] !== s.name) {
+      map[s.path] = s.name;
+      changed = true;
+    }
+  }
+  if (changed) {
+    namesMirror = map;
+    try {
+      localStorage.setItem(NAMES_KEY, JSON.stringify(map));
+    } catch {
+      namesMirror = {};
+    }
+  }
+}

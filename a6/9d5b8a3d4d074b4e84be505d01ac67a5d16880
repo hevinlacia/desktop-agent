@@ -1,0 +1,38 @@
+src/agent/host.ts
+  e39fe96107d4332a 177-182
+src/renderer/components/layout/SessionGroups.tsx
+  86d1d31dcc41b023 58-60,376-377,424
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "a69d5b8a3d4d074b4e84be505d01ac67a5d16880",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 18,
+      "total_deletions": 5,
+      "accepted_lines": 75,
+      "overriden_lines": 4
+    },
+    "e39fe96107d4332a": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22b6f-2a54-713f-8372-2d2c95997887",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 890,
+      "total_deletions": 0,
+      "accepted_lines": 890,
+      "overriden_lines": 0
+    }
+  }
+}

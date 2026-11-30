@@ -55,6 +55,9 @@ export function SessionGroups() {
   // 切换中的目标会话优先高亮（REQ-352）：冷加载几百 ms 期间侧栏立即反映用户点击。
   const switchSession = useAgentStore((s) => s.switchSession);
   const sessionStatuses = useAgentStore((s) => s.sessionStatuses);
+  // 前台会话的运行状态在 store 里有权威值（runStarted/runSettled 维护），不依赖 host 广播
+  // （REQ-361 补丁）：广播链路任何抖动（host 未重启/键失配/时序）都不该让当前会话的组点熄灭。
+  const running = useAgentStore((s) => s.running);
   const boundRequirements = useAgentStore((s) => s.boundRequirements);
   const boundRequirementsFor = useAgentStore((s) => s.boundRequirementsFor);
   const sessionId = useAgentStore((s) => s.sessionId);
@@ -368,7 +371,17 @@ export function SessionGroups() {
               group={g}
               active={g.id === state.activeGroupId}
               count={(state.openSessions[g.id] ?? []).length}
-              status={groupRunState(state.openSessions[g.id] ?? [], sessionStatuses)}
+              status={(() => {
+                const merged =
+                  currentFile && running
+                    ? { ...sessionStatuses, [currentFile]: { running: true, permission: false } }
+                    : sessionStatuses;
+                const s = groupRunState(state.openSessions[g.id] ?? [], merged);
+                if (s) return s;
+                // 兜底（REQ-361）：重启恢复可能产生「未登记进组清单的当前会话」（孤儿会话），
+                // 成员扫描找不到它——激活组直接反映当前会话的运行状态。
+                return g.id === state.activeGroupId && running ? "running" : null;
+              })()}
               canDelete={state.groups.length > 1}
               onPick={() =>
                 void switchGroup(state, g, persist, state.openSessions[g.id] ?? [], switchSession, (msg) =>
@@ -408,7 +421,7 @@ export function SessionGroups() {
               key={path}
               label={name}
               active={path === (pendingSessionFile ?? currentFile)}
-              status={sessionStatuses[path]}
+              status={path === currentFile && running ? { running: true, permission: false } : sessionStatuses[path]}
               onOpen={() => void openInApp(path)}
               onClose={() => void closeInApp(path)}
             />

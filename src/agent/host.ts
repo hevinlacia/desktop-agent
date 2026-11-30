@@ -174,7 +174,12 @@ export class AgentHost {
 
   /** 广播一个会话的运行状态（去重）；running 不传时从池内 runtime 实时取。 */
   private emitStatusValues(sessionId: string, sessionFile: string | null): void {
-    const rt = sessionFile ? this.pool.get(sessionFile)?.runtime : undefined;
+    // 池键以 sessionFile 为主；键失配（新建会话内部换文件、rebind 残留、路径形式差异）时
+    // 回退到按 sessionId 找 runtime——宁可多查一次，也不能让 running 恒为 false（REQ-361 补丁）。
+    const rt =
+      (sessionFile ? this.pool.get(sessionFile)?.runtime : undefined) ??
+      [...this.pool.values()].find((e) => e.runtime.session.sessionId === sessionId)?.runtime ??
+      (this.runtime.session.sessionId === sessionId ? this.runtime : undefined);
     const running = rt ? rt.session.isStreaming || rt.session.isCompacting : false;
     const waitingPermission = [...this.pendingDialogs.values()].some((d) => d.sessionId === sessionId);
     const key = sessionFile ?? sessionId;

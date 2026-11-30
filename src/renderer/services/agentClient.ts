@@ -72,7 +72,7 @@ export const agentClient = {
   newSession: () => call("agent_new_session"),
   switchSession: (sessionPath: string) => call("agent_switch_session", { sessionPath }),
   stats: () => call("agent_stats"),
-  setModel: (provider: string, modelId: string) => call("agent_set_model", { provider, modelId }),
+  setModel: (provider: string, modelId: string, persist?: boolean) => call("agent_set_model", { provider, modelId, persist }),
   setThinkingLevel: (level: string) => call("agent_set_thinking_level", { level }),
   respondExtensionUi: (response: ExtensionUiResponse) =>
     call("agent_extension_ui_response", { response }),

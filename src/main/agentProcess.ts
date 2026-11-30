@@ -300,8 +300,8 @@ export class AgentProcess {
     return this.send<SessionStats>((id) => ({ id, cmd: "stats" }));
   }
 
-  setModel(provider: string, modelId: string) {
-    return this.send<void>((id) => ({ id, cmd: "setModel", provider, modelId }));
+  setModel(provider: string, modelId: string, persist?: boolean) {
+    return this.send<void>((id) => ({ id, cmd: "setModel", provider, modelId, persist }));
   }
 
   setThinkingLevel(level: string) {

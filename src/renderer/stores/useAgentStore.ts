@@ -53,6 +53,8 @@ interface AgentStore {
   sessionName: string | null;
   cwd: string;
   model: ModelInfo | null;
+  /** pi settings 全局默认模型（REQ-356）：左上角选择器展示/切换它，新会话起始模型。 */
+  defaultModel: ModelInfo | null;
   thinkingLevel: string;
   messages: ChatMessage[];
   /** 更早的消息（「加载更早」往前翻页累积，REQ-346）；state 只带最近一页。 */
@@ -136,7 +138,8 @@ interface AgentStore {
   createSessionInActiveGroup: () => Promise<void>;
   reloadConfig: () => Promise<void>;
   saveConfig: (cfg: AppConfig) => Promise<void>;
-  setModel: (provider: string, modelId: string) => Promise<void>;
+  /** persist=true = 写入默认模型（左上角，REQ-356）；false/缺省 = 仅当前会话（输入框 chip）。 */
+  setModel: (provider: string, modelId: string, persist?: boolean) => Promise<void>;
   setThinkingLevel: (level: string) => Promise<void>;
 }
 
@@ -174,6 +177,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   sessionName: null,
   cwd: "",
   model: null,
+  defaultModel: null,
   thinkingLevel: "off",
   messages: [],
   stats: null,
@@ -758,10 +762,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
-  async setModel(provider, modelId) {
-    await agentClient.setModel(provider, modelId);
+  async setModel(provider, modelId, persist = false) {
+    await agentClient.setModel(provider, modelId, persist);
     const state = await agentClient.state();
-    set({ model: state.model });
+    set({ model: state.model, defaultModel: state.defaultModel });
   },
 
   async setThinkingLevel(level) {
@@ -782,6 +786,7 @@ function hydrate(state: SessionState): Partial<AgentStore> {
     sessionName: state.sessionName,
     cwd: state.cwd,
     model: state.model,
+    defaultModel: state.defaultModel,
     thinkingLevel: state.thinkingLevel,
     messages: state.messages,
     // 会话切换/刷新后翻页状态重置（REQ-346）：新页从 state 带来的最近一页重新算。

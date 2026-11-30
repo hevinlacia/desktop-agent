@@ -92,7 +92,7 @@ export interface CommandIO {
   agent_new_session: { args: null; result: NewSessionResult };
   agent_switch_session: { args: { sessionPath: string }; result: void };
   agent_stats: { args: null; result: SessionStats };
-  agent_set_model: { args: { provider: string; modelId: string }; result: void };
+  agent_set_model: { args: { provider: string; modelId: string; persist?: boolean }; result: void };
   agent_set_thinking_level: { args: { level: string }; result: void };
   /** 调整会话常驻池参数（设置页保存后主进程推送，不重启 Agent）。 */
   agent_set_pool_config: { args: { poolSize: number; idleSuspendMs: number }; result: void };

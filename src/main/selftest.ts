@@ -302,18 +302,18 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
       }
     }
 
-    // 9) 模型切换：点标题栏的模型名弹出可选模型列表，里面要标出当前模型；切到另一个，再切回来。
-    //    切换只影响当前会话（不传 persist），不会动 pi 的全局默认模型。
+    // 9) 模型切换（REQ-356）：点标题栏「默认模型」弹出可选列表（标出当前默认）；切到另一个，
+    //    pi settings 的默认模型要跟着变（新会话起始模型），当前会话也会被切过去（pi persist 语义）。
     const modelReport: Record<string, unknown> = {};
     report.modelPicker = modelReport;
     const openPicker = async () => {
       const opened = (await ctx.win.webContents.executeJavaScript(`(() => {
-        const chip = document.querySelector('button[aria-label="切换模型"]');
+        const chip = document.querySelector('button[aria-label^="切换默认模型"]');
         if (!chip) return false;
         chip.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
         return true;
       })()`)) as boolean;
-      if (!opened) throw new Error("标题栏上没有模型切换按钮");
+      if (!opened) throw new Error("标题栏上没有默认模型切换按钮");
       const listed = await waitFor(ctx.win, (p) => p.modelOptions > 0, 15_000);
       return listed;
     };
@@ -339,10 +339,12 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
         await clickModelOption(ctx.win, other);
         const switched = await until(() => usesModel(other), 15_000);
         if (!switched) throw new Error(`选了模型 ${other.provider}/${other.id}，但会话的模型没有变`);
-        modelReport.remembered = ctx.getConfig().lastModel;
-        if (ctx.getConfig().lastModel?.id !== other.id) throw new Error("切换模型后没有把它记成「上个会话使用的模型」");
+        // REQ-356：标题栏选择器 = 切换默认模型（persist），写入 pi settings 而非 desktop config。
+        modelReport.defaultModel = (await ctx.agent.state()).defaultModel;
+        const dm = modelReport.defaultModel as { provider: string; id: string } | null;
+        if (dm?.id !== other.id) throw new Error("切换模型后没有把它设为默认模型（pi settings）");
 
-        // 新建会话沿用上个会话使用的模型。
+        // 新建会话沿用默认模型（REQ-356：pi settings 默认）。
         const beforeNew = (await ctx.agent.state()).sessionId;
         if (!(await clickNewSession(ctx.win))) throw new Error("没有找到「新建会话」按钮");
         const inherited = await until(async () => {
@@ -352,7 +354,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
         modelReport.newSessionInherits = inherited;
         if (!inherited) throw new Error("新建会话没有沿用上个会话使用的模型");
 
-        // 重启 Agent（对应「重启应用」）：启动时的会话要用配置里记住的模型。
+        // 重启 Agent（对应「重启应用」）：新会话要用默认模型；旧会话 pi 重放自身模型。
         // 用扩展开关触发重启——它是子进程的启动参数，验完再改回去。
         const extensionsBefore = ctx.getConfig().extensions;
         const sessionBeforeRestart = (await ctx.agent.state()).sessionId;
@@ -372,7 +374,7 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
         const restoredModel = await until(() => usesModel(originalModel), 15_000);
         modelReport.restored = restoredModel;
         if (!restoredModel) throw new Error("没有切回原来的模型");
-        modelReport.rememberedAfterRestore = ctx.getConfig().lastModel;
+        modelReport.defaultModelAfterRestore = (await ctx.agent.state()).defaultModel;
       }
     }
   }

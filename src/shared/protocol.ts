@@ -128,6 +128,8 @@ export interface SessionState {
   sessionName: string | null;
   cwd: string;
   model: ModelInfo | null;
+  /** pi settings 里的全局默认模型（新会话的起始模型）；未设置时为 null。左上角选择器展示/切换的就是它。 */
+  defaultModel: ModelInfo | null;
   thinkingLevel: string;
   isStreaming: boolean;
   isCompacting: boolean;
@@ -278,8 +280,6 @@ export interface AppConfig {
   fullHeight: number;
   /** 对话窗口是否最大化。记住用户的选择：下次启动照此恢复。 */
   fullMaximized: boolean;
-  /** 上个会话使用的模型：新建会话时沿用。为空或该模型已不可用时回落到 pi 的默认模型。 */
-  lastModel: ModelRef | null;
   /**
    * 本机 serve（被远程连接）：默认关闭。开启后本机 Agent 可被持有相同 token 的
    * 远程实例接管（方案 A：工具仍在本机执行）。

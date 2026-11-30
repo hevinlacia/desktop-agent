@@ -33,11 +33,9 @@ describe("resolveConfig", () => {
     expect(resolveConfig({}, HOME).toggleShortcut).toBe(defaultConfig(HOME).toggleShortcut);
   });
 
-  it("lastModel 要 provider 和 id 都齐全，否则当作没有", () => {
-    expect(resolveConfig({ lastModel: { provider: "p", id: "m" } }, HOME).lastModel).toEqual({ provider: "p", id: "m" });
-    expect(resolveConfig({ lastModel: { provider: "p" } }, HOME).lastModel).toBeNull();
-    expect(resolveConfig({ lastModel: "p/m" }, HOME).lastModel).toBeNull();
-    expect(defaultConfig(HOME).lastModel).toBeNull();
+  it("旧版 lastModel 字段被忽略（REQ-356：模型语义移交 pi settings，配置不再存模型）", () => {
+    expect("lastModel" in resolveConfig({ lastModel: { provider: "p", id: "m" } }, HOME)).toBe(false);
+    expect("lastModel" in defaultConfig(HOME)).toBe(false);
   });
 
   it("工作目录开头的 ~ 展开为家目录，其余路径原样保留", () => {

@@ -280,9 +280,8 @@ function createHandlers(): CommandHandlers {
     agent_set_pool_config: ({ poolSize, idleSuspendMs }) => agent.setPoolConfig(poolSize, idleSuspendMs),
     agent_earlier_messages: ({ fromEnd, count }) => agent.earlierMessages(fromEnd, count),
     agent_stats: () => agent.stats(),
-    agent_set_model: async ({ provider, modelId }) => {
-      await agent.setModel(provider, modelId);
-      rememberModel(provider, modelId);
+    agent_set_model: async ({ provider, modelId, persist }) => {
+      await agent.setModel(provider, modelId, persist);
     },
     agent_set_thinking_level: ({ level }) => agent.setThinkingLevel(level),
     agent_extension_ui_response: ({ response }) => agent.respondExtensionUi(response),
@@ -407,15 +406,6 @@ function sendBootError(message: string): void {
   sendToRenderer(AGENT_BOOT_ERROR_CHANNEL, message);
 }
 
-/** 记住这个模型：新建会话时沿用。写配置失败只影响下次，不影响本次切换。 */
-function rememberModel(provider: string, modelId: string): void {
-  try {
-    saveConfig({ ...getConfig(), lastModel: { provider, id: modelId } });
-  } catch (err) {
-    console.error("记住上次使用的模型失败：", err);
-  }
-}
-
 /** 各分组默认会话（openSessions[0]）= 分组切换的目标，豁免闲置挂起（REQ-352 软驻留）。 */
 function exemptSessionFiles(cfg: AppConfig): string[] {
   return [...new Set(Object.values(cfg.openSessions ?? {}).map((list) => list[0]).filter((f): f is string => Boolean(f)))];
@@ -428,7 +418,6 @@ function agentOptions(cfg: AppConfig): AgentInitOptions {
     cwd: cfg.cwd,
     persistSession,
     extensions: cfg.extensions,
-    lastModel: cfg.lastModel,
     sessionPoolSize: cfg.sessionPoolSize,
     sessionIdleSuspendMs: cfg.sessionIdleSuspendMinutes * 60_000,
     sessionIdleExemptFiles: exemptSessionFiles(cfg),

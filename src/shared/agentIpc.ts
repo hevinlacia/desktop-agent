@@ -3,7 +3,6 @@ import type {
   EarlierMessagesResult,
   ExtensionUiResponse,
   ModelInfo,
-  ModelRef,
   NewSessionResult,
   PromptOutcome,
   SessionState,
@@ -22,8 +21,6 @@ export interface AgentInitOptions {
   cwd: string;
   persistSession: boolean;
   extensions: boolean;
-  /** 上个会话使用的模型：启动时的新会话与之后新建的会话沿用。 */
-  lastModel: ModelRef | null;
   /** 会话常驻池大小（REQ-346）：最近用过的会话各持一个运行时，池内切换瞬时。 */
   sessionPoolSize: number;
   /** 闲置挂起毫秒数：超过就释放池内会话的运行时（0 = 不挂起）。 */
@@ -48,7 +45,7 @@ export type AgentRequest =
   | { id: number; cmd: "commands" }
   | { id: number; cmd: "models" }
   | { id: number; cmd: "stats" }
-  | { id: number; cmd: "setModel"; provider: string; modelId: string }
+  | { id: number; cmd: "setModel"; provider: string; modelId: string; persist?: boolean }
   | { id: number; cmd: "setThinkingLevel"; level: string }
   | { id: number; cmd: "setPoolConfig"; poolSize: number; idleSuspendMs: number; idleExemptFiles: string[] }
   | { id: number; cmd: "earlierMessages"; fromEnd: number; count: number }

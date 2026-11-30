@@ -5,12 +5,24 @@ import { useAgentStore } from "@/stores/useAgentStore";
 import type { ModelInfo } from "@shared/protocol";
 import { cn, formatTokens } from "@/lib/utils";
 
+interface ModelPickerProps {
+  /**
+   * default = 左上角「默认模型」：切换写入 pi settings 全局默认（新会话的起始模型，REQ-356），
+   *   pi 的 setModel(persist) 同时也会把当前会话切过去（想在当前会话用别的，再用输入框 chip 改）。
+   * session = 输入框「会话模型」：只切当前会话（记入会话文件，切会话互不影响）。
+   */
+  mode: "default" | "session";
+  /** bar = 标题栏样式（弹层向下开）；chip = 输入框胶囊样式（弹层向上开）。 */
+  variant?: "bar" | "chip";
+}
+
 /**
- * 标题栏上的模型切换：点当前的模型名，弹出「有可用凭据的模型」列表，按 provider 分组、可搜索。
- * ↑↓ 选择，回车切换，Esc 关闭。切换不改 pi 的全局默认模型，但会被记住：新建会话沿用上个会话使用的模型。
+ * 模型选择：点当前模型名，弹出「有可用凭据的模型」列表，按 provider 分组、可搜索。
+ * ↑↓ 选择，回车切换，Esc 关闭。列表只在打开时拉取（要查各 provider 凭据）。
  */
-export function ModelPicker() {
-  const model = useAgentStore((s) => s.model);
+export function ModelPicker({ mode, variant = "bar" }: ModelPickerProps) {
+  const sessionModel = useAgentStore((s) => s.model);
+  const defaultModel = useAgentStore((s) => s.defaultModel);
   const setModel = useAgentStore((s) => s.setModel);
   const [open, setOpen] = useState(false);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
@@ -19,6 +31,10 @@ export function ModelPicker() {
   const [active, setActive] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // 两个模式各看各的模型：左上角看默认，输入框看当前会话。
+  const model = mode === "default" ? defaultModel : sessionModel;
+  const persist = mode === "default";
 
   // 打开时才取列表：要查各 provider 的凭据，不必在启动时就问。
   useEffect(() => {
@@ -48,7 +64,9 @@ export function ModelPicker() {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+    };
   }, [open]);
 
   // 先归组再展开：键盘上下移动的顺序要与列表的视觉顺序一致。
@@ -68,42 +86,58 @@ export function ModelPicker() {
     setActive(index >= 0 ? index : 0);
   }, [open, flat, query, currentKey]);
 
-  if (!model) return null;
-  const isCurrent = (m: ModelInfo) => m.provider === model.provider && m.id === model.id;
+  const isCurrent = (m: ModelInfo) =>
+    model != null && m.provider === model.provider && m.id === model.id;
 
   const pick = async (m: ModelInfo) => {
     setOpen(false);
     if (isCurrent(m)) return;
     try {
-      await setModel(m.provider, m.id);
+      await setModel(m.provider, m.id, persist);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setOpen(true);
     }
   };
 
+  const triggerTitle =
+    mode === "default"
+      ? "切换默认模型（新会话的起始模型；pi 会同时把当前会话也切过去，想用别的再用输入框的模型切换）"
+      : "切换当前会话的模型（只对这个会话生效，其他会话不受影响）";
+
   return (
     // data-modal-open：全局的「Esc 收起窗口」看到它就让路，Esc 归这里的搜索框。
-    <div ref={ref} className="relative shrink-0" data-modal-open={open || undefined}>
+    <div ref={ref} className={cn("relative", variant === "bar" ? "shrink-0" : "shrink-0")} data-modal-open={open || undefined}>
       <button
         type="button"
-        aria-label="切换模型"
-        title="切换模型"
+        aria-label={triggerTitle}
+        title={triggerTitle}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className={cn(
-          "flex max-w-[240px] items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition",
-          open ? "bg-surface-sunken text-ink" : "text-ink-muted hover:bg-surface-sunken hover:text-ink",
-        )}
+        className={
+          variant === "bar"
+            ? cn(
+                "flex max-w-[240px] items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition",
+                open ? "bg-surface-sunken text-ink" : "text-ink-muted hover:bg-surface-sunken hover:text-ink",
+              )
+            : cn(
+                "flex max-w-[180px] items-center gap-1 rounded-full border border-border-subtle bg-surface-sunken px-2 py-[3px] text-[10.5px] transition",
+                open ? "text-ink" : "text-ink-muted hover:text-ink",
+              )
+        }
       >
-        <Cpu size={11} className="shrink-0" />
-        <span className="truncate">{model.name}</span>
-        <ChevronDown size={10} className="shrink-0 opacity-60" />
+        {variant === "bar" && <Cpu size={11} className="shrink-0" />}
+        <span className="shrink-0 opacity-60">{mode === "default" ? "默认" : ""}</span>
+        <span className="truncate">{model ? model.name : mode === "default" ? "未设置" : "…"}</span>
+        <ChevronDown size={variant === "bar" ? 10 : 9} className="shrink-0 opacity-60" />
       </button>
 
       {open && (
         <div
-          className="absolute left-0 top-7 z-30 w-80 overflow-hidden rounded-lg border border-border-subtle bg-surface-raised shadow-lg"
+          className={cn(
+            "absolute z-30 w-80 overflow-hidden rounded-lg border border-border-subtle bg-surface-raised shadow-lg",
+            variant === "chip" ? "bottom-7 left-0" : "left-0 top-7",
+          )}
         >
           <div className="flex items-center gap-1.5 border-b border-border-subtle px-2.5">
             <Search size={11} className="shrink-0 text-ink-muted/60" />
@@ -186,7 +220,7 @@ export function ModelPicker() {
             ))}
           </div>
           <div className="border-t border-border-subtle px-2.5 py-1 text-[10px] text-ink-muted/70">
-            ↑↓ 选择 · 回车切换 · 新会话沿用 · Esc 关闭
+            {mode === "default" ? "↑↓ 选择 · 回车设为默认（新会话起始） · Esc 关闭" : "↑↓ 选择 · 回车切换（仅当前会话） · Esc 关闭"}
           </div>
         </div>
       )}
@@ -194,14 +228,12 @@ export function ModelPicker() {
   );
 }
 
-/** 按名称 / id / provider 过滤（不分大小写），保持原有顺序。 */
 function filterModels(list: ModelInfo[], query: string): ModelInfo[] {
   const q = query.trim().toLowerCase();
   if (!q) return list;
   return list.filter((m) => [m.name, m.id, m.provider].some((s) => s.toLowerCase().includes(q)));
 }
 
-/** 按 provider 归组（保持各 provider 首次出现的顺序），组内保持原顺序。 */
 function groupByProvider(list: ModelInfo[]): Array<{ provider: string; models: ModelInfo[] }> {
   const byProvider = new Map<string, ModelInfo[]>();
   for (const m of list) {

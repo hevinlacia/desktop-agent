@@ -20,7 +20,6 @@ import type {
   ExtensionUiRequestBody,
   ExtensionUiResponse,
   ModelInfo,
-  ModelRef,
   PromptOutcome,
   SessionState,
   SessionStats,
@@ -69,8 +68,7 @@ export class AgentHost {
   }
 
   private readonly pendingDialogs = new Map<string, PendingDialog>();
-  /** 上个会话使用的模型：新建会话时沿用。启动时取自配置，之后跟随用户的操作。 */
-  private lastModel: ModelRef | null = null;
+
   private dialogSeq = 0;
   private runtime!: InstanceType<typeof Pi.AgentSessionRuntime>;
   private session!: AgentSession;
@@ -206,9 +204,8 @@ export class AgentHost {
     this.runtime = await pi.createAgentSessionRuntime(this.createRuntime, { cwd, agentDir, sessionManager });
     this.runtime.setRebindSession(() => this.rebind());
     await this.rebind();
-    // 启动时的会话沿用上个会话使用的模型；没记过（或已不可用）就是 pi 的默认模型。
-    await this.applyLastModel(this.options.lastModel);
-    this.lastModel = refOf(this.session.model);
+    // 模型语义（REQ-356）：会话启动用自己文件里记录的模型（pi 重放 modelChange），
+    // 新会话用 pi settings 的默认模型——都由 pi 原生处理，desktop 不再介入。
 
     // 闲置挂起扫描（REQ-346）：一分钟一次，把超时未用的池内会话 dispose 掉。
     this.idleTimer = setInterval(() => this.suspendIdle(), 60_000);
@@ -301,8 +298,7 @@ export class AgentHost {
       hit.lastUsedAt = t0;
       // session 对象没换（不重绑扩展），但 sessionId 变了要让渲染层重新 hydrate。
       await this.wire(hit.runtime);
-      // 切到的会话自带模型，不覆盖；它成为之后新建会话时沿用的「上个会话使用的模型」。
-      this.lastModel = refOf(this.session.model);
+      // 切到的会话自带模型（pi 重放其 modelChange 记录），不覆盖。
       this.log("info", `池内命中切换：${sessionPath}（${Date.now() - t0}ms，池 ${this.pool.size}/${this.poolSize}）`);
       return { cancelled: false };
     }
@@ -322,7 +318,6 @@ export class AgentHost {
     this.pool.set(sessionPath, { runtime: rt, lastUsedAt: Date.now(), unsub: this.subscribeRuntime(rt) });
     this.evictIfNeeded();
     await this.wire(rt, { bind: true });
-    this.lastModel = refOf(this.session.model);
     this.log("info", `冷加载会话入池：${sessionPath}（${Date.now() - coldT0}ms，池 ${this.pool.size}/${this.poolSize}）`);
     return { cancelled: false };
   }
@@ -480,8 +475,9 @@ export class AgentHost {
         if (!model) {
           throw new Error(`找不到模型 ${req.provider}/${req.modelId}，请确认 pi 里已配置该 provider`);
         }
-        await this.session.setModel(model);
-        this.lastModel = { provider: req.provider, id: req.modelId };
+        // persist（REQ-356）：true = 同时写入 pi settings 全局默认（新会话的起始模型）；
+        // false/缺省 = 仅当前会话（记入会话文件，切会话互不影响）。
+        await this.session.setModel(model, req.persist ? { persist: true } : {});
         return null;
       }
       case "setThinkingLevel":
@@ -507,6 +503,7 @@ export class AgentHost {
       sessionName: s.sessionName ?? null,
       cwd: this.runtime.cwd,
       model: toModelInfo(s.model),
+      defaultModel: toModelInfo(this.defaultModel() ?? undefined),
       thinkingLevel: s.thinkingLevel,
       isStreaming: s.isStreaming,
       isCompacting: s.isCompacting,
@@ -517,6 +514,18 @@ export class AgentHost {
       pendingUi: [...this.pendingDialogs.values()].find((d) => d.sessionFile === (s.sessionFile ?? null))?.request ?? null,
       toolExecs: [...(this.runtimeExecs.get(this.runtime) ?? new Map()).values()],
     };
+  }
+
+  /**
+   * pi settings 里的全局默认模型（REQ-356）：新会话的起始模型，左上角选择器展示/切换它。
+   * 未设置（或记录的模型已不在目录里）返回 null——pi 会回落内置默认。
+   */
+  private defaultModel() {
+    const provider = this.session.settingsManager.getDefaultProvider();
+    const id = this.session.settingsManager.getDefaultModel();
+    if (!provider || !id) return null;
+    // 校验后返回完整 Model（toModelInfo 需要），目录里不存在视为未设默认。
+    return this.session.modelRuntime.getModel(provider, id) ?? null;
   }
 
   private mappedMessages(): ChatMessage[] {
@@ -703,33 +712,14 @@ export class AgentHost {
     };
   }
 
-  /** 新建会话（界面、托盘、扩展都走这里）：新会话沿用上个会话使用的模型。 */
+  /** 新建会话（界面、托盘、扩展都走这里）：新会话用 pi settings 的默认模型（pi 原生行为，REQ-356）。 */
   private async newSession(opts?: Parameters<AgentSessionRuntime["newSession"]>[0]) {
-    const wanted = this.lastModel;
     const result = await this.runtime.newSession(opts);
     if (!result.cancelled) {
-      await this.applyLastModel(wanted);
       // 新会话文件已落盘：列表缓存失效并后台重扫，名字表/历史里尽快出现（REQ-346）。
       this.invalidateSessionsCache();
     }
-    this.lastModel = refOf(this.session.model);
     return result;
-  }
-
-  /** 新会话沿用指定模型；它已不可用（凭据没了、下线了）就保持默认，不打断。 */
-  private async applyLastModel(wanted: ModelRef | null): Promise<void> {
-    const s = this.session;
-    if (!wanted || (s.model?.provider === wanted.provider && s.model?.id === wanted.id)) return;
-    const model = s.modelRuntime.getModel(wanted.provider, wanted.id);
-    if (!model) {
-      this.log("warn", `上个会话的模型 ${wanted.provider}/${wanted.id} 已不可用，新会话用默认模型`);
-      return;
-    }
-    try {
-      await s.setModel(model);
-    } catch (err) {
-      this.log("warn", `上个会话的模型 ${wanted.provider}/${wanted.id} 用不了，新会话用默认模型：${errorMessage(err)}`);
-    }
   }
 
   // ---- 扩展 UI ----------------------------------------------------------
@@ -876,10 +866,6 @@ function fileSize(path: string): number {
   } catch {
     return 0;
   }
-}
-
-function refOf(model: { provider: string; id: string } | undefined): ModelRef | null {
-  return model ? { provider: model.provider, id: model.id } : null;
 }
 
 export function poolStates(pool: ReadonlyMap<string, { runtime: AgentSessionRuntime; lastUsedAt: number }>): Map<string, PoolEntryState> {

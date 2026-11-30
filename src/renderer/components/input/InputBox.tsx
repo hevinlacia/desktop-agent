@@ -5,6 +5,7 @@ import { cachedCommands } from "@/services/agentClient";
 import { addImages, imageFilesFromDataTransfer, type PendingImage } from "@/lib/images";
 import type { SlashCommand, WireImage } from "@shared/protocol";
 import { CommandSuggestions } from "./CommandSuggestions";
+import { ModelPicker } from "@/components/layout/ModelPicker";
 import { cn } from "@/lib/utils";
 
 /** 命令列表的缓存有效期：扩展和 skill 可能在运行中变化，但不必每次按键都问。 */
@@ -225,8 +226,9 @@ export function InputBox() {
           />
         </div>
         <div className="flex items-center justify-between gap-2 pl-3 pb-1.5 pr-1.5">
-          {/* 左侧胶囊插槽：运行中显示状态胶囊（替代旧的底部提示行）；后续可挂更多胶囊能力 */}
-          <div className="flex min-w-0 items-center">
+          {/* 左侧胶囊插槽：会话模型 chip（REQ-356，只切当前会话）+ 运行状态胶囊；后续可挂更多胶囊能力 */}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <ModelPicker mode="session" variant="chip" />
             {running && (
               <span className="flex items-center gap-1 rounded-full border border-border-subtle bg-surface-sunken px-2 py-[3px] text-[10.5px] text-ink-muted">
                 <Loader2 size={10} className="animate-spin" />

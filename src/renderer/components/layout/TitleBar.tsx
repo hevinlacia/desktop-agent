@@ -67,8 +67,8 @@ export function TitleBar() {
           可接管
         </span>
       )}
-      {/* 模型名紧跟着标题、可点开切换；有会话名时排在模型名后面。 */}
-      <ModelPicker />
+      {/* 默认模型（REQ-356）：控制新会话的起始模型；当前会话的模型在输入框 chip 单独切。 */}
+      <ModelPicker mode="default" />
       <div className="app-drag flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-ink-muted">
         {title && (
           <>

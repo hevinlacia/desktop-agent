@@ -24,7 +24,12 @@ interface CommandCache {
  * - 输入 `/` 开头的命令词时弹出联想：↑↓ 选择，Tab / 回车补全，Esc 关闭
  */
 export function InputBox() {
-  const [text, setText] = useState("");
+  // 草稿按会话隔离（REQ-351）：text 来自 store 的 drafts[当前会话]，切会话自动联动——
+  // A 会话没发送的字留在 A，切回 A 原样恢复。setDraft 写当前会话的槽位。
+  const sessionId = useAgentStore((s) => s.sessionId);
+  const text = useAgentStore((s) => s.drafts[s.sessionId ?? ""] ?? "");
+  const setDraft = useAgentStore((s) => s.setDraft);
+  const setText = (next: string) => setDraft(next);
   const [caret, setCaret] = useState(0);
   const [commands, setCommands] = useState<CommandCache | null>(null);
   const [active, setActive] = useState(0);
@@ -36,6 +41,11 @@ export function InputBox() {
   const running = useAgentStore((s) => s.running);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+
+  // 切会话后光标落在恢复草稿的末尾（避免停在旧会话的偏移位置）。
+  useEffect(() => {
+    setCaret(useAgentStore.getState().drafts[sessionId ?? ""]?.length ?? 0);
+  }, [sessionId]);
 
   /** 正在输入的命令词（不含斜杠）；没在输命令时为 null。 */
   const query = commandQuery(text, caret);

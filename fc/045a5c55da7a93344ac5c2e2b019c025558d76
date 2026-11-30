@@ -1,0 +1,27 @@
+src/renderer/components/layout/RequirementPanel.tsx
+  86d1d31dcc41b023 229-232,269,272-273,278,280-283,294
+src/renderer/stores/useAgentStore.ts
+  86d1d31dcc41b023 148-152,173,185,224,831-838
+src/renderer/App.tsx
+  86d1d31dcc41b023 5,22-23,68,71-72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "fc045a5c55da7a93344ac5c2e2b019c025558d76",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 37,
+      "total_deletions": 14,
+      "accepted_lines": 106,
+      "overriden_lines": 0
+    }
+  }
+}

@@ -205,6 +205,17 @@ export function RequirementPanel() {
           {bundle.hubUrl.replace(/^https?:\/\//, "")}
         </div>
       )}
+      {sessionId && (
+        <button
+          type="button"
+          title={`当前会话 id：${sessionId}\n点击复制`}
+          onClick={() => void navigator.clipboard?.writeText(sessionId).catch(() => undefined)}
+          className="flex w-full items-center gap-1 truncate border-t border-border-subtle px-2 py-1 text-left font-mono text-[10px] text-ink-muted/50 transition hover:bg-surface-raised hover:text-ink-muted"
+        >
+          <span className="shrink-0 text-ink-muted/40">session</span>
+          <span className="truncate">{sessionId.slice(0, 13)}</span>
+        </button>
+      )}
     </div>
   );
 }

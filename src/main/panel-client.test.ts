@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { candidateHubUrls, fetchSessionRequirements, sessionRequirementIds, summarize } from "./panel-client";
 
 describe("candidateHubUrls", () => {
-  it("配置优先，其次内网 hub 与 tailnet 入口，去尾斜杠去重", () => {
+  it("配置优先，其次 tailnet 域名入口与内网 hub 兑底，去尾斜杠去重", () => {
     expect(candidateHubUrls("http://example.test/", {})).toEqual([
       "http://example.test",
-      "http://192.168.6.133:8788",
       "https://edge.tail260d93.ts.net",
+      "http://192.168.6.133:8788",
     ]);
   });
 
@@ -63,15 +63,15 @@ describe("fetchSessionRequirements", () => {
       configUrl: "",
       fetchJson: async (url) => {
         calls.push(url);
-        if (url.includes("192.168.6.133")) throw new Error("ECONNREFUSED");
+        if (url.includes("edge.tail260d93")) throw new Error("ECONNREFUSED");
         if (url.includes("by-session")) return { primaryReqId: "REQ-1", reqIds: [] };
         return { requirement: { id: "REQ-1", title: "t", status: "开发中" } };
       },
     });
     expect(bundle.ok).toBe(true);
-    expect(bundle.hubUrl).toBe("https://edge.tail260d93.ts.net");
+    expect(bundle.hubUrl).toBe("http://192.168.6.133:8788");
     expect(bundle.requirements.map((r) => r.id)).toEqual(["REQ-1"]);
-    expect(calls.some((u) => u.includes("192.168.6.133"))).toBe(true);
+    expect(calls.some((u) => u.includes("edge.tail260d93"))).toBe(true);
   });
 
   it("没有会话时直接返回可展示错误，不请求", async () => {

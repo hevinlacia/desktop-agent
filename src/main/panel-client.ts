@@ -17,13 +17,14 @@ import type {
 /** 单次请求超时：右侧栏是辅助信息，绝不能拖慢界面。 */
 const REQUEST_TIMEOUT_MS = 4000;
 
-/** 候选地址（按顺序探活，成功后缓存）。env 优先，其次内网 hub，最后 tailnet 入口。 */
+/** 候选地址（按顺序探活，成功后缓存）。env 优先，其次 tailnet 域名入口（规范入口，
+ * 与 edge 容器 443 路由一致），最后内网 hub 直连（域名不可用时兑底）。 */
 export function candidateHubUrls(configUrl: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const explicit = configUrl.trim() || env.AGENT_PANEL_URL?.trim() || "";
   const list = [
     explicit,
-    "http://192.168.6.133:8788",
     "https://edge.tail260d93.ts.net",
+    "http://192.168.6.133:8788",
   ].filter((url): url is string => Boolean(url));
   // 去重并统一去掉尾斜杠。
   return [...new Set(list.map((url) => url.replace(/\/+$/, "")))];

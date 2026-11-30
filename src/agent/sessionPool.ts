@@ -80,3 +80,50 @@ export function pageSlice<T>(messages: readonly T[], skipFromEnd: number, count:
   const start = Math.max(0, end - size);
   return { items: messages.slice(start, end), hasMore: start > 0 };
 }
+
+export interface NameIndexRow {
+  path: string;
+  id: string;
+  name: string;
+  modifiedMs: number;
+  messageCount: number;
+}
+
+/** 扫描/合并共用的会话行形状（渲染层 SessionSummary 的宿主侧子集）。 */
+export interface SessionRow {
+  path: string;
+  sessionId: string;
+  name: string | null;
+  modifiedMs: number;
+  sizeBytes: number;
+  messageCount: number;
+}
+
+/**
+ * 权威名字索引行合并进扫描行（REQ-352）：index 有名字覆盖扫描行（含 messageCount），
+ * index 独有的行追加（扫描晚于索引建成的 新文件场景由下次扫描覆盖）。
+ */
+export function mergeNameIndexRows(
+  scanRows: SessionRow[],
+  indexRows: ReadonlyArray<NameIndexRow>,
+): SessionRow[] {
+  const merged = scanRows.map((row) => {
+    const idx = indexRows.find((r) => r.path === row.path);
+    if (!idx) return row;
+    return { ...row, name: idx.name || row.name, messageCount: idx.messageCount || row.messageCount };
+  });
+  const known = new Set(merged.map((r) => r.path));
+  for (const idx of indexRows) {
+    if (known.has(idx.path)) continue;
+    merged.push({
+      path: idx.path,
+      sessionId: idx.id,
+      name: idx.name,
+      modifiedMs: idx.modifiedMs,
+      sizeBytes: 0,
+      messageCount: idx.messageCount,
+    });
+    known.add(idx.path);
+  }
+  return merged;
+}

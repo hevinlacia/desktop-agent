@@ -13,6 +13,7 @@ export type AgentEvent =
   | { type: "thinkingDelta"; sessionId: string; contentIndex: number; delta: string }
   /** 权威块内容，用于校正流式拼接结果（覆盖而非追加）。 */
   | { type: "blockEnd"; sessionId: string; contentIndex: number; block: ContentBlock }
+  | { type: "sessionsIndexReady"; sessionId: string }
   | { type: "toolCallStart"; sessionId: string; toolCallId: string; toolName: string }
   | { type: "toolCallEnd"; sessionId: string; toolCallId: string; args: unknown }
   | {
@@ -146,6 +147,16 @@ export interface SessionState {
 }
 
 /** 工具执行的会话侧快照（REQ-350）：host 维护，随 state 下发，渲染层据此重建 toolExec 表。 */
+/** 会话名字索引行：worker 里 pi SessionManager.list 的权威结果（REQ-352）。 */
+export interface SessionIndexRow {
+  path: string;
+  id: string;
+  name: string;
+  cwd: string;
+  modifiedMs: number;
+  messageCount: number;
+}
+
 export interface ToolExecSnapshot {
   toolCallId: string;
   toolName: string;

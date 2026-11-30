@@ -7,10 +7,13 @@
  *   等渲染进程作答后再 resolve，扩展代码本身无感知。
  */
 import fs from "node:fs";
+import path from "node:path";
+import { Worker } from "node:worker_threads";
 import type * as Pi from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "@earendil-works/pi-coding-agent";
 import type {
   AgentEvent,
+  SessionIndexRow,
   ToolExecSnapshot,
   AgentEventBody,
   ChatMessage,
@@ -29,7 +32,7 @@ import type { AgentInitOptions, AgentRequest, LogLevel } from "@shared/agentIpc"
 import type { EarlierMessagesResult } from "@shared/protocol";
 import { mapSessionEvent, toChatMessage, toModelInfo, toSessionSummary } from "./mapping";
 import { createPlainTheme } from "./plain-theme";
-import { clampPoolSize, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
+import { clampPoolSize, mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
 import { scanGroupSessionDirs } from "./sessionScan";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
@@ -349,6 +352,41 @@ export class AgentHost {
     }
   }
 
+  /** 拉起名字索引 worker（去抖：15s 内不重跑；运行中只记 pending，完成后按最新 cwds 补跑）。 */
+  private kickNameIndex(cwds: string[]): void {
+    this.indexPendingCwds = cwds;
+    if (this.indexWorker) return;
+    if (!this.indexPendingCwds?.length) return;
+    if (Date.now() - this.indexLastKick < AgentHost.INDEX_MIN_INTERVAL_MS) {
+      this.indexPendingCwds = null;
+      return;
+    }
+    const pending = this.indexPendingCwds;
+    this.indexPendingCwds = null;
+    this.indexLastKick = Date.now();
+    const worker = new Worker(path.join(__dirname, "session_index.js"), {
+      workerData: { agentDir: this.agentDir, cwds: pending },
+    });
+    this.indexWorker = worker;
+    worker.on("message", (msg: { kind?: string; rows?: SessionIndexRow[] }) => {
+      if (msg?.kind !== "result" || !msg.rows) return;
+      for (const row of msg.rows) if (row.path) this.nameIndexByPath.set(row.path, row);
+      // 通知渲染层补拉一次：门控里 index tick 变化会越过节流。
+      this.send({
+        kind: "event",
+        event: { type: "sessionsIndexReady", sessionId: this.session?.sessionId ?? "" },
+      });
+      this.log("info", `会话名字索引已就绪：${msg.rows.length} 条`);
+    });
+    worker.on("error", () => {
+      if (this.indexWorker === worker) this.indexWorker = null;
+    });
+    worker.on("exit", () => {
+      if (this.indexWorker === worker) this.indexWorker = null;
+    });
+  }
+
+
   private suspendIdle() {
     for (const key of pickIdle(poolStates(this.pool), this.currentFile, Date.now(), this.idleSuspendMs, this.idleExempt)) {
       const entry = this.pool.get(key);
@@ -542,6 +580,13 @@ export class AgentHost {
    * 否则切进正在运行的会话看不到哪条命令在跑（绿点与对话脱节）。
    */
   private runtimeExecs = new WeakMap<AgentSessionRuntime, Map<string, ToolExecSnapshot>>();
+  // ---- 会话名字权威索引（REQ-352）：worker 线程跑 pi SessionManager.list ----------
+  /** 权威行（pi 全量解析所得，名字取最新 session_info）：覆盖轻量扫描读不到的中部名字行。 */
+  private nameIndexByPath = new Map<string, SessionIndexRow>();
+  private indexWorker: Worker | null = null;
+  private indexPendingCwds: string[] | null = null;
+  private indexLastKick = 0;
+  private static readonly INDEX_MIN_INTERVAL_MS = 15_000;
   /** 快照里完成项的上限：足够覆盖一屏卡片，防止长会话无限增长。 */
   private static readonly EXEC_SNAPSHOT_CAP = 100;
   private static readonly EXEC_OUTPUT_SNAPSHOT_MAX = 2000;
@@ -564,9 +609,12 @@ export class AgentHost {
     }
     // 首次（或分组集合变化）：阻塞扫一次——分组口径下只读头部，很快。
     const list = await scanGroupSessionDirs(this.agentDir, cwds);
-    this.sessionsAllCache = { key, at: Date.now(), list };
-    this.log("info", `分组会话列表已扫描：${list.length} 条（${Date.now() - t0}ms）`);
-    return list;
+    // 权威名字索引后台刷新（worker 线程）：就绪后经 sessionsIndexReady 事件让渲染层补拉。
+    this.kickNameIndex(cwds);
+    const merged = mergeNameIndexRows(list, [...this.nameIndexByPath.values()]);
+    this.sessionsAllCache = { key, at: Date.now(), list: merged };
+    this.log("info", `分组会话列表已扫描：${merged.length} 条（${Date.now() - t0}ms）`);
+    return merged;
   }
 
   private refreshSessionsAllInBackground(cwds: string[]) {
@@ -596,7 +644,11 @@ export class AgentHost {
   /** 新会话落盘后调用：列表缓存失效并后台重扫，让新会话尽快出现在名字表/历史里。 */
   private invalidateSessionsCache() {
     this.sessionsAllCache = null;
-    if (this.lastSessionsAllCwds) this.refreshSessionsAllInBackground(this.lastSessionsAllCwds);
+    if (this.lastSessionsAllCwds) {
+      this.refreshSessionsAllInBackground(this.lastSessionsAllCwds);
+      // 名字可能变了：权威名字索引也重跑（worker 线程，15s 去抖）。
+      this.kickNameIndex(this.lastSessionsAllCwds);
+    }
   }
 
   /** 当前有可用凭据的模型，切换模型的下拉列表用。 */

@@ -336,6 +336,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
               args: event.args,
               phase: "running",
               output: "",
+              startedAt: event.startedAt,
             },
           },
         }));

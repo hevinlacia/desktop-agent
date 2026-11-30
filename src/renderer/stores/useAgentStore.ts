@@ -35,6 +35,13 @@ export interface LiveBlock {
   args?: unknown;
 }
 
+/** 运行中排队、待送入上下文的消息（REQ-364）：本地持有，进入上下文前可撤回。 */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  images: WireImage[];
+}
+
 export interface ToolExecution {
   toolCallId: string;
   toolName: string;
@@ -104,6 +111,15 @@ interface AgentStore {
   ready: boolean;
 
   // ---- actions ----
+  /** 运行中排队、待送入上下文的消息（REQ-364）：本地持有，进入上下文前可撤回。 */
+  queuedBySession: Record<string, QueuedMessage[]>;
+  /** 排队消息逐条送入进行中（flush 期间不再接受新排队，新消息入队等下一轮）。 */
+  flushing: boolean;
+  enqueueQueued: (sessionKey: string, text: string, images?: WireImage[]) => void;
+  /** 撤回一条还没进入上下文的排队消息。 */
+  recallQueued: (sessionKey: string, id: string) => void;
+  /** 本轮已结束：把该会话排队消息逐条送入上下文（每条各成一轮）。 */
+  drainQueued: (sessionKey: string) => Promise<void>;
   bootstrap: () => Promise<void>;
   applyEvent: (event: AgentEvent) => void;
   send: (text: string, images?: WireImage[]) => Promise<void>;
@@ -171,6 +187,29 @@ function upsertLive(live: LiveBlock[], next: LiveBlock): LiveBlock[] {
   return copy;
 }
 
+// ---- 流式 delta 批量缓冲（REQ-365）----------------------------------------
+// delta 逐条 set 会在大会话把主线程打满（20-50 次/秒全列表重渲染），交互全部卡死
+// （实测：流式中切分组 60s 无响应）。缓冲 ~90ms 合并成一次 set，卡顿的聚合在后台完成。
+type PendingLiveDelta = { kind: "text" | "thinking"; contentIndex: number; delta: string };
+let pendingLiveDeltas: PendingLiveDelta[] = [];
+let liveFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function bufferLiveDelta(kind: "text" | "thinking", contentIndex: number, delta: string) {
+  pendingLiveDeltas.push({ kind, contentIndex, delta });
+}
+
+/** 排队消息撤回窗口（REQ-364）：本轮结束后延迟此时长再自动送入，期间可撤回。 */
+export const QUEUED_RECALL_WINDOW_MS = 3000;
+
+/** 清空缓冲（丢掉未应用的 delta）：运行边界/切会话时用，防止旧 delta 泄漏成重影。 */
+function resetLiveBuffer() {
+  pendingLiveDeltas = [];
+  if (liveFlushTimer) {
+    clearTimeout(liveFlushTimer);
+    liveFlushTimer = null;
+  }
+}
+
 export const useAgentStore = create<AgentStore>((set, get) => ({
   sessionId: null,
   sessionFile: null,
@@ -201,6 +240,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   hasOlder: false,
   loadingOlder: false,
   sessionStatuses: {},
+  queuedBySession: {},
+  flushing: false,
 
   async bootstrap() {
     try {
@@ -222,6 +263,46 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   applyEvent(event) {
     const current = get().sessionId;
+    // 流式缓冲的批量应用：~90ms 合并一次 set（REQ-365），bufferLiveDelta 触发。
+    const scheduleLiveFlush = () => {
+      if (liveFlushTimer) return;
+      liveFlushTimer = setTimeout(() => {
+        liveFlushTimer = null;
+        const deltas = pendingLiveDeltas;
+        if (deltas.length === 0) return;
+        pendingLiveDeltas = [];
+        set((s) => {
+          let live = s.live;
+          for (const d of deltas) {
+            live = upsertLive(live, {
+              contentIndex: d.contentIndex,
+              kind: d.kind,
+              text: growText(live, d.contentIndex, d.delta),
+            });
+          }
+          return { live };
+        });
+      }, 90);
+    };
+    // 权威内容（blockEnd/messageCommitted）落地前先把缓冲里的 delta 按流序应用，
+    // 避免权威覆盖后旧 delta 重放成重影。
+    const flushLiveBeforeAuthoritative = () => {
+      const deltas = pendingLiveDeltas;
+      if (deltas.length === 0) return;
+      pendingLiveDeltas = [];
+      if (liveFlushTimer) { clearTimeout(liveFlushTimer); liveFlushTimer = null; }
+      set((s) => {
+        let live = s.live;
+        for (const d of deltas) {
+          live = upsertLive(live, {
+            contentIndex: d.contentIndex,
+            kind: d.kind,
+            text: growText(live, d.contentIndex, d.delta),
+          });
+        }
+        return { live };
+      });
+    };
     // 扩展发起的会话替换：新会话 id 与当前不同，必须抢在过滤之前接住，
     // 否则这条事件自己也会被丢掉，界面从此再也收不到任何新会话事件。
     if (event.type === "sessionReplaced") {
@@ -259,10 +340,12 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
     switch (event.type) {
       case "runStarted":
+        resetLiveBuffer();
         set({ running: true, live: [] });
         break;
 
       case "runSettled":
+        resetLiveBuffer();
         set((s) => ({
           running: false,
           live: [],
@@ -272,6 +355,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
               ? [...s.messages, notice("已中止本次运行")]
               : s.messages,
         }));
+        // 本轮结束（REQ-364）：延迟 3s 送入排队消息——留出撤回窗口，
+        // 「即将自动发送（可撤回）」期间用户可撤回任意一条。
+        setTimeout(() => {
+          void get().drainQueued(get().sessionFile ?? get().sessionId ?? "");
+        }, QUEUED_RECALL_WINDOW_MS);
         void get().refreshStats();
         break;
 
@@ -280,26 +368,17 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         break;
 
       case "textDelta":
-        set((s) => ({
-          live: upsertLive(s.live, {
-            contentIndex: event.contentIndex,
-            kind: "text",
-            text: growText(s.live, event.contentIndex, event.delta),
-          }),
-        }));
+        bufferLiveDelta("text", event.contentIndex, event.delta);
+        scheduleLiveFlush();
         break;
 
       case "thinkingDelta":
-        set((s) => ({
-          live: upsertLive(s.live, {
-            contentIndex: event.contentIndex,
-            kind: "thinking",
-            text: growText(s.live, event.contentIndex, event.delta),
-          }),
-        }));
+        bufferLiveDelta("thinking", event.contentIndex, event.delta);
+        scheduleLiveFlush();
         break;
 
       case "blockEnd": {
+        flushLiveBeforeAuthoritative();
         const block = event.block;
         const kind =
           block.type === "text" ? "text" : block.type === "thinking" ? "thinking" : "toolCall";
@@ -393,6 +472,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         break;
 
       case "messageCommitted":
+        resetLiveBuffer();
         set((s) => ({
           // assistant 消息落地后清空对应 live 缓冲，避免重影。
           messages: [...s.messages, event.message],
@@ -454,9 +534,67 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
+  enqueueQueued(sessionKey, text, images) {
+    const trimmed = text.trim();
+    if (!trimmed && !images?.length) return;
+    set((s) => ({
+      queuedBySession: {
+        ...s.queuedBySession,
+        [sessionKey]: [
+          ...(s.queuedBySession[sessionKey] ?? []),
+          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text: trimmed, images: images ?? [] },
+        ],
+      },
+    }));
+  },
+
+  recallQueued(sessionKey, id) {
+    set((s) => ({
+      queuedBySession: {
+        ...s.queuedBySession,
+        [sessionKey]: (s.queuedBySession[sessionKey] ?? []).filter((m) => m.id !== id),
+      },
+    }));
+  },
+
+  /**
+   * 本轮结束（REQ-364）：把该会话排队消息逐条送入上下文（每条各成一轮）。
+   * 只在目标会话仍是当前会话且未在运行时 drain；中途切走则剩余队列保留，切回再续。
+   */
+  async drainQueued(sessionKey) {
+    if (get().flushing) return;
+    const currentKey = get().sessionFile ?? get().sessionId ?? "";
+    if (currentKey !== sessionKey) return;
+    if (get().running) return;
+    if ((get().queuedBySession[sessionKey] ?? []).length === 0) return;
+    set({ flushing: true });
+    try {
+      for (;;) {
+        if ((get().sessionFile ?? get().sessionId ?? "") !== sessionKey) break;
+        if (get().running) break;
+        const q = get().queuedBySession[sessionKey] ?? [];
+        if (q.length === 0) break;
+        const next = q[0];
+        if (!next) break;
+        // 取出即发送：撤回窗口到此关闭（该条开始进入上下文）。
+        set((s) => ({ queuedBySession: { ...s.queuedBySession, [sessionKey]: q.slice(1) } }));
+        await get().send(next.text, next.images);
+      }
+    } finally {
+      set({ flushing: false });
+    }
+  },
+
   async send(text, images) {
     const trimmed = text.trim();
     if (!trimmed && !images?.length) return;
+    // REQ-364：运行中发送不再走 pi steer（立即插上下文），改入本地队列——本轮结束
+    // 自动逐条送入，进入上下文前可在输入框上方撤回。flush 中的发送走正常路径。
+    const queueKey = get().sessionFile ?? get().sessionId ?? "";
+    if (get().running && !get().flushing) {
+      get().enqueueQueued(queueKey, trimmed, images);
+      return;
+    }
     // 斜杠命令先查是不是扩展命令：扩展命令只是交互入口（弹窗、绑定、开关），pi 在
     // prompt() 里直接执行并回 "handled"，不跑模型。所以既不该把命令文本当成对话内容，
     // 也不该进入「等待模型响应」（REQ-338 复测）。
@@ -478,7 +616,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     try {
       // 运行中继续发消息按 steer 排队，符合"边看边纠偏"的使用习惯。
       const outcome = await agentClient.send(trimmed, {
-        streamingBehavior: get().running ? "steer" : undefined,
+        // 只有 flush 期间的运行中发送才会到这里（罕见边缘）：用 pi followUp（等本轮完成），
+        // 主路径的排队/撤回由本地队列承担（REQ-364）。
+        streamingBehavior: get().running ? "followUp" : undefined,
         images,
       });
       if (outcome === "handled") {
@@ -551,6 +691,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       await agentClient.switchSession(path);
       const state = await agentClient.state();
       set({ ...hydrate(state), pendingSessionFile: null, sessionBusy: null });
+      // 切回有排队消息的会话且已不在运行：继续送入（REQ-364）。
+      void get().drainQueued(get().sessionFile ?? get().sessionId ?? "");
     } catch (e) {
       set((s) => ({ messages: [...s.messages, notice(errText(e), "error")], pendingSessionFile: null, sessionBusy: null }));
     }
@@ -775,6 +917,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 }));
 
 function hydrate(state: SessionState): Partial<AgentStore> {
+  // 切会话：丢弃旧会话的未应用 delta（防串流重影，REQ-365 同款缓冲）。
+  resetLiveBuffer();
   // 权威名字入本地缓存（REQ-352）：pi 的 sessionName 来自全量解析，比扫描的头尾 64KB
   // 更全（名字行在文件中部时扫描会漏）。访问过的会话名字永久缓存，行上不再退化成编号。
   if (state.sessionFile && state.sessionName) {

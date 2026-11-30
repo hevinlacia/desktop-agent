@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Loader2, Square, X } from "lucide-react";
+import { ArrowUp, Clock3, Loader2, Square, X } from "lucide-react";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cachedCommands } from "@/services/agentClient";
 import { addImages, imageFilesFromDataTransfer, type PendingImage } from "@/lib/images";
@@ -106,6 +106,13 @@ export function InputBox() {
     return () => window.removeEventListener("focus", focus);
   }, []);
 
+  // 运行中排队消息（REQ-364）：本轮结束后自动逐条送入，进入上下文前可撤回。
+  const queuedAll = useAgentStore((s) => s.queuedBySession);
+  const flushing = useAgentStore((s) => s.flushing);
+  const sessionKey = useAgentStore((s) => s.sessionFile ?? s.sessionId ?? "");
+  const recallQueued = useAgentStore((s) => s.recallQueued);
+  const queued = (sessionKey && queuedAll[sessionKey]) || [];
+
   const submit = async () => {
     const value = text.trim();
     if (!value && pendingImages.length === 0) return;
@@ -136,6 +143,40 @@ export function InputBox() {
     <div className="relative shrink-0 px-3 pt-1.5 pb-3">
       {open && (
         <CommandSuggestions items={matches} active={active} onPick={acceptCommand} containerRef={popupRef} />
+      )}
+      {queued.length > 0 && (
+        <div className="mb-1 rounded-md border border-border-subtle/70 bg-surface-sunken/50 px-2 py-1">
+          <div className="mb-0.5 flex items-center gap-1 text-[10px] text-ink-muted/70">
+            <Clock3 size={10} className="shrink-0" />
+            <span>
+              {flushing
+                ? "排队消息发送中…"
+                : running
+                  ? "排队中 · 本轮结束后自动发送"
+                  : "本轮已结束 · 即将自动发送（可撤回）"}
+            </span>
+          </div>
+          {queued.map((m) => (
+            <div key={m.id} className="group flex items-center gap-1.5 py-0.5 text-left text-[11px] text-ink-muted">
+              <span className="min-w-0 flex-1 truncate">
+                {m.text || `（图片 ×${m.images.length}）`}
+                {m.text && m.images.length > 0 && `（图片 ×${m.images.length}）`}
+              </span>
+              <button
+                type="button"
+                title="撤回（不发送给 agent）"
+                disabled={flushing}
+                onClick={() => sessionKey && recallQueued(sessionKey, m.id)}
+                className={cn(
+                  "shrink-0 rounded px-1 py-0.5 text-[10px] transition",
+                  flushing ? "opacity-40" : "text-ink-muted/60 hover:bg-surface-raised hover:text-ink",
+                )}
+              >
+                撤回
+              </button>
+            </div>
+          ))}
+        </div>
       )}
       {pendingImages.length > 0 && (
         <div className="mb-1 flex flex-wrap items-center gap-1.5 px-1">
@@ -220,7 +261,7 @@ export function InputBox() {
               }
             }}
             rows={1}
-            placeholder={running ? "运行中…回车可插入补充指令" : pendingImages.length > 0 ? "补充说明后回车发送…" : "问点什么，可粘贴图片，或 / 触发命令"}
+            placeholder={running ? "运行中…回车排队，本轮结束后发送" : pendingImages.length > 0 ? "补充说明后回车发送…" : "问点什么，可粘贴图片，或 / 触发命令"}
             className="selectable max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none placeholder:text-ink-muted/60"
             spellCheck={false}
           />

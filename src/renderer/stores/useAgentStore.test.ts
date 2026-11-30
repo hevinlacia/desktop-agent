@@ -294,3 +294,41 @@ describe("useAgentStore 工具执行快照 hydrate（REQ-350）", () => {
     expect(useAgentStore.getState().running).toBe(true);
   });
 });
+
+describe("useAgentStore 输入草稿按会话隔离（REQ-351）", () => {
+  it("setDraft 写当前会话槽位；切换会话不清草稿、互不串", async () => {
+    useAgentStore.setState({ sessionId: "session-1", drafts: {} });
+    useAgentStore.getState().setDraft("A 会话草稿");
+    expect(useAgentStore.getState().drafts["session-1"]).toBe("A 会话草稿");
+
+    vi.mocked(agentClient.switchSession).mockResolvedValueOnce(undefined);
+    vi.mocked(agentClient.state).mockResolvedValueOnce({
+      sessionId: "session-2",
+      sessionFile: "/s/b.jsonl",
+      sessionName: null,
+      cwd: "/s",
+      model: null,
+      thinkingLevel: "off",
+      isStreaming: false,
+      isCompacting: false,
+      messages: [],
+      messagesTotal: 0,
+      pendingUi: null,
+      toolExecs: [],
+    });
+    await useAgentStore.getState().switchSession("/s/b.jsonl");
+
+    // 新会话没有草稿 → 输入框应为空，但 A 的草稿仍在
+    expect(useAgentStore.getState().sessionId).toBe("session-2");
+    expect(useAgentStore.getState().drafts["session-2"]).toBeUndefined();
+    useAgentStore.getState().setDraft("B 会话草稿");
+    expect(useAgentStore.getState().drafts).toMatchObject({
+      "session-1": "A 会话草稿",
+      "session-2": "B 会话草稿",
+    });
+    // 提交后清的是当前会话的槽位
+    useAgentStore.getState().setDraft("");
+    expect(useAgentStore.getState().drafts["session-2"]).toBe("");
+    expect(useAgentStore.getState().drafts["session-1"]).toBe("A 会话草稿");
+  });
+});

@@ -74,6 +74,14 @@ interface AgentStore {
   sessionBusy: "restart" | "resume" | "switch" | null;
   live: LiveBlock[];
   toolExec: Record<string, ToolExecution>;
+  /**
+   * 各会话的未发送输入草稿（REQ-351）：key = sessionId。
+   * 切会话时输入框内容跟随会话走——A 会话没发的字只在切回 A 时可见。
+   * 内存态：重启不保留（草稿是临时意图，丢了可重打；要跨重启再考虑持久化）。
+   */
+  drafts: Record<string, string>;
+  /** 写当前会话的草稿（输入框 onChange 调）。 */
+  setDraft: (text: string) => void;
   extensionUi: ExtensionUiRequest | null;
   /**
    * 当前会话绑定的 Agent Panel 需求（主需求在前）。
@@ -137,6 +145,7 @@ const EMPTY: Pick<
   loadingOlder: false,
   live: [],
   toolExec: {},
+  // drafts 故意不在 EMPTY：切会话/重置时草稿必须保留（REQ-351）。
   lastUsage: null,
   stats: null,
   extensionUi: null,
@@ -170,6 +179,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   sessionBusy: null,
   live: [],
   toolExec: {},
+  drafts: {},
   extensionUi: null,
   boundRequirements: [],
   boundRequirementsFor: null,
@@ -616,6 +626,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     void agentClient
       .respondExtensionUi({ kind: "cancelled", id: req.id })
       .catch(() => undefined);
+  },
+
+  setDraft(text) {
+    const sid = get().sessionId ?? "";
+    set((s) => ({ drafts: { ...s.drafts, [sid]: text } }));
   },
 
   setBoundRequirements(sessionId, list) {

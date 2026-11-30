@@ -1,24 +1,46 @@
 import { describe, expect, it } from "vitest";
-import { candidateHubUrls, fetchSessionRequirements, sessionRequirementIds, summarize } from "./panel-client";
+import { candidateHubUrls, fetchSessionRequirements, isOnRealLan, sessionRequirementIds, summarize } from "./panel-client";
+
+describe("isOnRealLan 真假内网判定", () => {
+  it("物理在公司网段才算真内网；tailscale 100.x / 家庭网段都是假内网", () => {
+    expect(isOnRealLan(["192.168.6.77"])).toBe(true);
+    expect(isOnRealLan(["100.115.31.85"])).toBe(false);
+    expect(isOnRealLan(["192.168.1.23"])).toBe(false);
+    expect(isOnRealLan(["192.168.61.9"])).toBe(false);
+    expect(isOnRealLan(["100.64.0.1", "192.168.1.23"])).toBe(false);
+    expect(isOnRealLan([])).toBe(false);
+  });
+});
 
 describe("candidateHubUrls", () => {
-  it("配置优先，其次 tailnet 域名入口，去尾斜杠去重", () => {
-    expect(candidateHubUrls("http://example.test/", {})).toEqual([
+  it("假内网（无 192.168.6.x 接口）：显式配置 + edge 域名，不含容器直连", () => {
+    expect(candidateHubUrls("http://example.test/", {}, ["100.115.31.85", "192.168.1.23"])).toEqual([
       "http://example.test",
       "https://edge.tail260d93.ts.net",
     ]);
   });
 
+  it("真内网：域名之后追加容器直连", () => {
+    expect(candidateHubUrls("", {}, ["192.168.6.77"])).toEqual([
+      "https://edge.tail260d93.ts.net",
+      "http://192.168.6.133:8788",
+    ]);
+  });
+
   it("配置为空时用 env", () => {
-    expect(candidateHubUrls("", { AGENT_PANEL_URL: "http://env.test" })[0]).toBe("http://env.test");
+    expect(candidateHubUrls("", { AGENT_PANEL_URL: "http://env.test" }, [])[0]).toBe("http://env.test");
   });
 
-  it("配置与 env 都空时只剩域名入口（内网也走 edge，不直连容器）", () => {
-    expect(candidateHubUrls("  ", {})).toEqual(["https://edge.tail260d93.ts.net"]);
+  it("配置与 env 都空且假内网时只剩域名入口", () => {
+    expect(candidateHubUrls("  ", {}, [])).toEqual(["https://edge.tail260d93.ts.net"]);
   });
 
-  it("配置与域名入口相同时不重复", () => {
-    expect(candidateHubUrls("https://edge.tail260d93.ts.net/", {})).toEqual([
+  it("去重：配置与内置候选相同时不重复", () => {
+    expect(candidateHubUrls("https://edge.tail260d93.ts.net/", {}, [])).toEqual([
+      "https://edge.tail260d93.ts.net",
+    ]);
+    expect(candidateHubUrls("http://192.168.6.133:8788", {}, ["192.168.6.77"])).toEqual([
+      "http://192.168.6.133:8788",
       "https://edge.tail260d93.ts.net",
     ]);
   });

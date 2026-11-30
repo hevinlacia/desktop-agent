@@ -1,0 +1,27 @@
+src/renderer/lib/autoscroll.test.ts
+  86d1d31dcc41b023 1-30
+src/renderer/components/chat/ThinkingBlock.tsx
+  86d1d31dcc41b023 1,3,16-31,51-58
+src/renderer/lib/autoscroll.ts
+  86d1d31dcc41b023 1-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "26e39a36d583537e74c5a64473b77e093bf43346",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 80,
+      "total_deletions": 2,
+      "accepted_lines": 149,
+      "overriden_lines": 0
+    }
+  }
+}

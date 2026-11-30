@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionUiRequest, SlashCommand } from "@shared/protocol";
 
 // store 模块顶层就引用 agentClient（IPC 出口），单测里统一换成内存桩。
@@ -355,5 +355,35 @@ describe("useAgentStore 切换立即清屏进恢复态（REQ-352 补充轮）", 
     await p;
     expect(useAgentStore.getState().pendingSessionFile).toBeNull();
     expect(useAgentStore.getState().sessionBusy).toBeNull();
+  });
+});
+
+describe("useAgentStore 权威名字入缓存（REQ-352 补充）", () => {
+  const lsStore: Record<string, string> = {};
+  beforeAll(() => {
+    // node 环境：挂内存版 localStorage 桩（与 sessionLabel.test.ts 同款）
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => lsStore[k] ?? null,
+      setItem: (k: string, v: string) => { lsStore[k] = v; },
+    });
+  });
+  it("hydrate 把 pi 的 sessionName 写进本地名字缓存（扫描读不到文件中部名字行的兜底）", async () => {
+    vi.mocked(agentClient.state).mockResolvedValueOnce({
+      sessionId: "s-name",
+      sessionFile: "/s/named.jsonl",
+      sessionName: "流水线复盘收集",
+      cwd: "/s",
+      model: null,
+      thinkingLevel: "off",
+      isStreaming: false,
+      isCompacting: false,
+      messages: [],
+      messagesTotal: 0,
+      pendingUi: null,
+      toolExecs: [],
+    });
+    await useAgentStore.getState().refreshSession();
+    // localStorage 桩在 REQ-352 测试里挂过 globalThis（beforeAll 同文件生效）
+    expect(JSON.parse(lsStore["desktop-agent:session-names"] ?? "{}")["/s/named.jsonl"]).toBe("流水线复盘收集");
   });
 });

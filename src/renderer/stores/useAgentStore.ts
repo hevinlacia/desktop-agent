@@ -8,6 +8,7 @@
  * 3. **按 sessionId 过滤**：切会话时旧会话的迟到事件必须丢弃，否则串流。
  */
 import { create } from "zustand";
+import { rememberSessionNames } from "@/lib/sessionLabel";
 import type {
   AgentEvent,
   AppConfig,
@@ -762,6 +763,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 }));
 
 function hydrate(state: SessionState): Partial<AgentStore> {
+  // 权威名字入本地缓存（REQ-352）：pi 的 sessionName 来自全量解析，比扫描的头尾 64KB
+  // 更全（名字行在文件中部时扫描会漏）。访问过的会话名字永久缓存，行上不再退化成编号。
+  if (state.sessionFile && state.sessionName) {
+    rememberSessionNames([{ path: state.sessionFile, name: state.sessionName }]);
+  }
   return {
     sessionId: state.sessionId,
     sessionFile: state.sessionFile,

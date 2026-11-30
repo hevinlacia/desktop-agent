@@ -145,6 +145,11 @@ interface AgentStore {
   setBootError: (msg: string | null) => void;
   /** 需求栏拉到绑定结果后同步给标题栏/侧栏（只用于展示兜底标题）。 */
   setBoundRequirements: (sessionId: string | null, list: PanelRequirement[]) => void;
+  /** 需求代码差异视图（REQ-366）：挂在主对话区的覆盖层；null=关闭。 */
+  diffView: { reqId: string; title: string } | null;
+  /** 同需求再点=关闭（toggle），其他需求=切换；对话流不卸载，滚动位置保留。 */
+  toggleDiffView: (reqId: string, title: string) => void;
+  closeDiffView: () => void;
   /** 往对话流推一条界面提示（info 级）。 */
   pushNotice: (text: string) => void;
   /** 把当前会话登记到激活分组的「打开」清单（新会话、重启后恢复都走它）。 */
@@ -165,7 +170,7 @@ interface AgentStore {
 
 const EMPTY: Pick<
   AgentStore,
-  "messages" | "olderMessages" | "hasOlder" | "loadingOlder" | "live" | "toolExec" | "lastUsage" | "stats" | "extensionUi"
+  "messages" | "olderMessages" | "hasOlder" | "loadingOlder" | "live" | "toolExec" | "lastUsage" | "stats" | "extensionUi" | "diffView"
 > = {
   messages: [],
   olderMessages: [],
@@ -177,6 +182,7 @@ const EMPTY: Pick<
   lastUsage: null,
   stats: null,
   extensionUi: null,
+  diffView: null,
 };
 
 function upsertLive(live: LiveBlock[], next: LiveBlock): LiveBlock[] {
@@ -215,6 +221,7 @@ function resetLiveBuffer() {
 }
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
+  diffView: null,
   sessionId: null,
   sessionFile: null,
   sessionName: null,
@@ -819,6 +826,16 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   setDraft(text) {
     const sid = get().sessionId ?? "";
     set((s) => ({ drafts: { ...s.drafts, [sid]: text } }));
+  },
+
+  toggleDiffView(reqId, title) {
+    set((s) => ({
+      diffView: s.diffView?.reqId === reqId ? null : { reqId, title },
+    }));
+  },
+
+  closeDiffView() {
+    set({ diffView: null });
   },
 
   setBoundRequirements(sessionId, list) {

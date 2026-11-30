@@ -5,7 +5,6 @@ import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { pollDue, requirementPageUrl, REQ_PANEL_POLL_MS } from "@/lib/reqPanel";
-import { DiffDialog } from "./DiffDialog";
 
 const COLLAPSE_KEY = "desktop-agent:req-panel-collapsed";
 
@@ -227,7 +226,10 @@ export function RequirementPanel() {
  */
 function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: string }) {
   const url = requirementPageUrl(hubUrl ?? "", req.id);
-  const [diffOpen, setDiffOpen] = useState(false);
+  // REQ-366：差异视图挂主对话区（store.diffView），这里只 toggle + 高亮当前打开项。
+  const diffView = useAgentStore((s) => s.diffView);
+  const toggleDiffView = useAgentStore((s) => s.toggleDiffView);
+  const diffOpen = diffView?.reqId === req.id;
 
   const body = (
     <>
@@ -264,17 +266,21 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
       <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted/60">
         <span className="min-w-0 truncate">{req.project ?? ""}</span>
         <span className="flex shrink-0 items-center gap-1">
-          {/* 代码差异：读 Panel 已物化的快照，弹层里查看/按需生成 */}
+          {/* 代码差异（REQ-366）：视图覆盖主对话区，再点同入口恢复对话 */}
           <span
             role="button"
-            title={`查看 ${req.id} 的代码差异（数据来自 Agent Panel）`}
+            aria-pressed={diffOpen}
+            title={diffOpen ? `关闭 ${req.id} 的代码差异视图（恢复对话）` : `在对话区查看 ${req.id} 的代码差异（数据来自 Agent Panel）`}
             onClick={(e) => {
               // 整卡可能是链接：拦住跳转与冒泡
               e.preventDefault();
               e.stopPropagation();
-              setDiffOpen(true);
+              toggleDiffView(req.id, req.title);
             }}
-            className="flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink"
+            className={cn(
+              "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink",
+              diffOpen && "bg-accent-soft text-accent",
+            )}
           >
             <FileDiff size={9} />
             差异
@@ -285,16 +291,12 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
     </>
   );
 
-  // 弹层挂在卡片同级：链接卡片里不能塞交互元素之外的绝对定位层（点击会被链接吞掉）。
-  const dialog = diffOpen ? (
-    <DiffDialog reqId={req.id} title={req.title} onClose={() => setDiffOpen(false)} />
-  ) : null;
+
 
   if (!url) {
     return (
       <div className="mb-1 rounded-md border border-border-subtle bg-surface px-2 py-1.5">
         {body}
-        {dialog}
       </div>
     );
   }
@@ -309,7 +311,6 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
       >
         {body}
       </a>
-      {dialog}
     </div>
   );
 }

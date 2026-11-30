@@ -178,3 +178,25 @@ export function historyPage<T>(sorted: T[], visible: number, pageSize = HISTORY_
   const items = sorted.slice(0, count);
   return { items, remaining: Math.max(0, sorted.length - items.length), shown: items.length };
 }
+
+/** 行级运行状态（与 useAgentStore.sessionStatuses 同形）。 */
+export type SessionRunState = { running: boolean; permission: boolean };
+
+/**
+ * 分组聚合状态（REQ-360）：组内任一会话等待授权 → "permission"；
+ * 否则任一运行中 → "running"；全部停止（或无状态）→ null。
+ * permission 短路返回：最高优先级确定后不必再看剩余会话。
+ */
+export function groupRunState(
+  paths: string[],
+  statuses: Record<string, SessionRunState>,
+): "permission" | "running" | null {
+  let running = false;
+  for (const p of paths) {
+    const s = statuses[p];
+    if (!s) continue;
+    if (s.permission) return "permission";
+    if (s.running) running = true;
+  }
+  return running ? "running" : null;
+}

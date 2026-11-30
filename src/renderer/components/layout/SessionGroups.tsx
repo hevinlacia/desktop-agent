@@ -19,6 +19,7 @@ import {
   closeSession,
   ensureGroups,
   filterSessions,
+  groupRunState,
   historyPage,
   HISTORY_PAGE_SIZE,
   historySessions,
@@ -367,6 +368,7 @@ export function SessionGroups() {
               group={g}
               active={g.id === state.activeGroupId}
               count={(state.openSessions[g.id] ?? []).length}
+              status={groupRunState(state.openSessions[g.id] ?? [], sessionStatuses)}
               canDelete={state.groups.length > 1}
               onPick={() =>
                 void switchGroup(state, g, persist, state.openSessions[g.id] ?? [], switchSession, (msg) =>
@@ -515,6 +517,7 @@ function GroupRow({
   active,
   count,
   canDelete,
+  status,
   onPick,
   onRename,
   onDelete,
@@ -524,6 +527,8 @@ function GroupRow({
   count: number;
   /** 分组是会话的容器，至少保留一个：删最后一个要禁止（REQ-344 ③）。 */
   canDelete: boolean;
+  /** 组内聚合状态（REQ-360）：permission > running > 无。 */
+  status: "permission" | "running" | null;
   onPick: () => void;
   onRename: (label: string) => void;
   onDelete: () => void;
@@ -571,6 +576,16 @@ function GroupRow({
       <button type="button" onClick={onPick} title={group.path} className="flex min-w-0 flex-1 items-center gap-1.5">
         <span className={cn("size-1.5 shrink-0 rounded-full", active ? "bg-accent" : "bg-ink-muted/30")} />
         <span className="min-w-0 flex-1 truncate text-[11.5px]">{group.label}</span>
+        {status && (
+          <span
+            data-group-status={status}
+            title={status === "permission" ? "分组内有会话等待授权" : "分组内有会话运行中"}
+            className={cn(
+              "size-1.5 shrink-0 rounded-full",
+              status === "permission" ? "bg-amber-400" : "animate-pulse bg-emerald-400",
+            )}
+          />
+        )}
         <span className="shrink-0 text-[10px] tabular-nums text-ink-muted/60 group-hover:hidden">{count}</span>
       </button>
       {/* hover 时计数换成操作（REQ-344 ③）：重命名 inline，删除两步确认，不占额外宽度 */}

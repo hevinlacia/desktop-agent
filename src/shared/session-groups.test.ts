@@ -4,6 +4,7 @@ import {
   closeSession,
   ensureGroups,
   filterSessions,
+  groupRunState,
   historyPage,
   historySessions,
   HISTORY_PAGE_SIZE,
@@ -199,5 +200,32 @@ describe("historyPage", () => {
     const page = historyPage(many.slice(0, 3), HISTORY_PAGE_SIZE);
     expect(page.items).toHaveLength(3);
     expect(page.remaining).toBe(0);
+  });
+});
+
+describe("groupRunState（REQ-360 分组聚合状态）", () => {
+  const st = (running: boolean, permission: boolean) => ({ running, permission });
+
+  it("permission 短路：组内任一等待授权即返回 permission，即使还有 running", () => {
+    const statuses = {
+      "/s/a": st(false, false),
+      "/s/b": st(true, false),
+      "/s/c": st(false, true),
+    };
+    expect(groupRunState(["/s/a", "/s/b", "/s/c"], statuses)).toBe("permission");
+  });
+
+  it("仅运行中 → running", () => {
+    expect(groupRunState(["/s/a", "/s/b"], { "/s/a": st(false, false), "/s/b": st(true, false) })).toBe("running");
+  });
+
+  it("全部停止/无状态 → null", () => {
+    expect(groupRunState(["/s/a"], { "/s/a": st(false, false) })).toBeNull();
+    expect(groupRunState(["/s/a"], {})).toBeNull();
+    expect(groupRunState([], {})).toBeNull();
+  });
+
+  it("空组恒为 null（不会误显示）", () => {
+    expect(groupRunState([], { "/s/a": st(true, true) })).toBeNull();
   });
 });

@@ -210,6 +210,8 @@ interface SnapshotRepoPayload {
   diff?: unknown;
   diffTruncated?: unknown;
   error?: unknown;
+  projectPath?: unknown;
+  targetCommit?: unknown;
 }
 
 interface SnapshotPayload {
@@ -259,6 +261,8 @@ export function summarizeDiff(
       additions: num(repo.additions),
       deletions: num(repo.deletions),
       files,
+      ...(str(repo.projectPath) ? { projectPath: str(repo.projectPath) } : {}),
+      ...(str(repo.targetCommit) ? { targetCommit: str(repo.targetCommit) } : {}),
       ...(typeof repo.diff === "string" && repo.diff ? { diff: repo.diff } : {}),
       ...(repo.diffTruncated === true ? { diffTruncated: true } : {}),
       ...(typeof repo.error === "string" && repo.error ? { error: repo.error } : {}),
@@ -516,4 +520,40 @@ export async function fetchRequirementReleaseBundle(opts: {
     }
   }
   return { ok: false, hubUrl: lastUrl, reqId, releaseMd: null, attachments: [], error: `Agent Panel 不可达（${lastError}）` };
+}
+
+
+/** 行级 blame 单行信息（REQ-381）。 */
+export interface GitBlameLine {
+  no: number;
+  author: string;
+  date: string;
+}
+
+export interface GitBlamePayload {
+  lines: GitBlameLine[];
+}
+
+/** hub 侧 git blame（worker 本机执行；与 web 端 diff 页同源端点）。 */
+export async function fetchGitBlame(
+  hubUrl: string,
+  projectPath: string,
+  commit: string,
+  path: string,
+  timeoutMs = 15_000,
+): Promise<GitBlamePayload> {
+  const qs = new URLSearchParams({ projectPath, commit, path });
+  const payload = await defaultFetchJson(
+    `${hubUrl}/api/git/blame?${qs.toString()}`,
+    timeoutMs,
+  );
+  if (!isRecord(payload) || !Array.isArray(payload.lines)) return { lines: [] };
+  const lines: GitBlameLine[] = [];
+  for (const raw of payload.lines) {
+    if (!isRecord(raw)) continue;
+    const no = num(raw.no);
+    if (!no) continue;
+    lines.push({ no, author: str(raw.author), date: str(raw.date) });
+  }
+  return { lines };
 }

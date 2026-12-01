@@ -160,6 +160,8 @@ interface AgentStore {
   reqView: { reqId: string; title: string; kind: "diff" | "review" | "release" } | null;
   /** 历史会话选择器（REQ-375）：主区覆盖视图开关。 */
   historyView: boolean;
+  /** 每会话视图记忆（REQ-382）：key=sessionFile，切回会话恢复它上次的覆盖视图状态。 */
+  viewMemory: Record<string, { reqView: AgentStore["reqView"]; historyView: boolean }>;
   /** 同需求同视图再点=关闭（toggle），其他切换；对话流不卸载，滚动位置保留。 */
   toggleReqView: (reqId: string, title: string, kind: "diff" | "review" | "release") => void;
   closeReqView: () => void;
@@ -238,6 +240,7 @@ function resetLiveBuffer() {
 export const useAgentStore = create<AgentStore>((set, get) => ({
   reqView: null,
   historyView: false,
+  viewMemory: {},
   lastUserImages: null,
   sessionId: null,
   sessionFile: null,
@@ -745,6 +748,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async switchSession(path, knownName) {
     // 切换进行中或目标就是当前会话时直接忽略：连点不该排队多次整页重挂（实测表现为越点越卡）。
     const cur = get();
+    // 视图记忆（REQ-382）：把 A 的覆盖视图存档；restored 为 B 的上次视图状态。
+    const nextMemory = cur.sessionFile
+      ? { ...cur.viewMemory, [cur.sessionFile]: { reqView: cur.reqView, historyView: cur.historyView } }
+      : cur.viewMemory;
     if (cur.sessionBusy === "switch") return;
     if (cur.sessionFile === path) return;
     // UI 立即切换（REQ-352 补充轮）：旧内容立刻清掉、显示「会话恢复中」，
@@ -761,6 +768,12 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       olderMessages: [],
       hasOlder: false,
       loadingOlder: false,
+      // 视图记忆（REQ-382）：A 的覆盖视图存档，恢复 B 上次的视图状态（无存档=对话流）。
+      // hydrate 的类型 Pick 虽含 reqView/historyView，但运行时对象没有这两个键——切会话清视图
+      // 必须在这里显式做，别指望 hydrate。
+      reqView: cur.viewMemory[path]?.reqView ?? null,
+      historyView: cur.viewMemory[path]?.historyView ?? false,
+      viewMemory: nextMemory,
       // 已知名字就先顶上：否则标题会停在旧会话名上，看起来像「闪了一下别的标题」。
       ...(knownName ? { sessionName: knownName } : {}),
     });

@@ -81,6 +81,7 @@ export const COMMANDS = [
   "link_info",
   "panel_requirements",
   "panel_requirement_diff",
+  "panel_git_blame",
   "panel_requirement_diff_generate",
   "panel_requirement_review",
   "panel_requirement_release",
@@ -133,6 +134,11 @@ export interface CommandIO {
   panel_requirements: { args: { sessionId: string | null }; result: PanelRequirementBundle };
   /** 读需求的代码差异（Panel 已物化的快照，只读）。 */
   panel_requirement_diff: { args: { reqId: string; round?: number }; result: PanelDiffBundle };
+  /** 行级 blame（REQ-381）：hub 侧 git blame，第四列显示 author·date。 */
+  panel_git_blame: {
+    args: { hubUrl: string; projectPath: string; commit: string; path: string };
+    result: { lines: { no: number; author: string; date: string }[] };
+  };
   /** 让 Panel 生成一版新差异（在其机器上跑 git diff 并存快照）。用户显式触发。 */
   panel_requirement_diff_generate: { args: { reqId: string; round: number }; result: PanelDiffBundle };
   panel_requirement_review: { args: { reqId: string }; result: PanelReviewBundle };

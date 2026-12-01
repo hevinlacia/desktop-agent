@@ -1,10 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Loader2, RefreshCw, Users } from "lucide-react";
 import type { ThemedToken } from "shiki";
 import { agentClient, type PanelDiffBundle } from "@/services/agentClient";
-import { annotateDiff, diffStatLabel, filePatch, type DiffLine } from "@/lib/diff";
+import {
+  annotateDiff,
+  buildImportBlocks,
+  diffStatLabel,
+  filePatch,
+  type DiffLine,
+  type ImportBlock,
+} from "@/lib/diff";
 import { highlightUnits, inferDiffLanguage, type HighlightUnit } from "@/lib/diff-highlight";
 import { cn } from "@/lib/utils";
+
+interface BlameInfo {
+  author: string;
+  date: string;
+}
 
 /**
  * 需求代码差异查看器。
@@ -98,6 +110,40 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
       cancelled = true;
     };
   }, [lang, lines]);
+
+  // 行级 blame（REQ-381）：文件头「行信息」按钮开启，按 newNo 对齐 author·date 第四列。
+  const [blameOn, setBlameOn] = useState(false);
+  const [blameMap, setBlameMap] = useState<Record<number, BlameInfo>>({});
+  const [blameLoading, setBlameLoading] = useState(false);
+  const [blameError, setBlameError] = useState<string | null>(null);
+  useEffect(() => {
+    // 切文件/仓库时重置 blame，避免旧文件行号串位。
+    setBlameOn(false);
+    setBlameMap({});
+    setBlameError(null);
+  }, [selected, repoName]);
+  const toggleBlame = () => {
+    const next = !blameOn;
+    setBlameOn(next);
+    if (!next || blameLoading || Object.keys(blameMap).length > 0) return;
+    const projectPath = repo?.projectPath;
+    const commit = repo?.targetCommit;
+    if (!projectPath || !commit || !selected) {
+      setBlameError("缺少仓库路径或 commit 信息，无法加载行信息");
+      return;
+    }
+    setBlameLoading(true);
+    setBlameError(null);
+    void agentClient
+      .gitBlame(bundle?.hubUrl ?? "", projectPath, commit, selected)
+      .then((payload) => {
+        const map: Record<number, BlameInfo> = {};
+        for (const l of payload.lines ?? []) map[l.no] = { author: l.author, date: l.date };
+        setBlameMap(map);
+      })
+      .catch((e) => setBlameError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBlameLoading(false));
+  };
   const totals = useMemo(() => {
     const repos = bundle?.repos ?? [];
     return {
@@ -110,7 +156,7 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
   const empty = !loading && (bundle?.repos.length ?? 0) === 0;
 
   return (
-    <div data-modal-open className="absolute inset-0 z-50 flex flex-col bg-surface-raised/98 backdrop-blur-sm">
+    <div data-modal-open className="selectable absolute inset-0 z-50 flex flex-col bg-surface-raised/98 backdrop-blur-sm">
       <div className="flex items-center gap-2 border-b border-border-subtle px-2.5 py-1.5">
         <span className="shrink-0 text-[11.5px] font-medium">代码差异</span>
         <span className="min-w-0 flex-1 truncate text-[11px] text-ink-muted">
@@ -119,6 +165,21 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
         <span className="shrink-0 text-[10.5px] tabular-nums text-ink-muted/70">
           {diffStatLabel(totals.files, totals.additions, totals.deletions)}
         </span>
+        <button
+          type="button"
+          onClick={toggleBlame}
+          disabled={blameLoading}
+          title="显示每行最后修改人与日期（git blame，仅对有 commit 信息的仓库可用）"
+          className={cn(
+            "flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] transition disabled:opacity-40",
+            blameOn
+              ? "border-accent/50 bg-accent-soft text-accent"
+              : "border-border-subtle text-ink-muted hover:bg-surface-sunken hover:text-ink",
+          )}
+        >
+          {blameLoading ? <Loader2 size={10} className="animate-spin" /> : <Users size={10} />}
+          行信息
+        </button>
         <button
           type="button"
           onClick={() => void generate()}
@@ -144,6 +205,13 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
           <span className="min-w-0 flex-1 truncate" title={error}>
             {error}
           </span>
+        </div>
+      )}
+
+      {blameError && (
+        <div className="flex items-center gap-1 border-b border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[10.5px] text-amber-600 dark:text-amber-400">
+          <AlertTriangle size={10} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">行信息：{blameError}</span>
         </div>
       )}
 
@@ -208,7 +276,7 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
                 {selected ? "该文件没有可显示的差异内容（可能被 Panel 截断或为二进制）" : "选择左侧文件查看差异"}
               </div>
             ) : (
-              <DiffCodeTable lines={lines} tokenMap={tokenMap} />
+              <DiffCodeTable lines={lines} tokenMap={tokenMap} blameOn={blameOn} blameMap={blameMap} />
             )}
             {repo?.diffTruncated && (
               <div className="sticky bottom-0 bg-amber-400/10 px-2 py-1 text-[10px] text-amber-600 dark:text-amber-400">
@@ -278,11 +346,84 @@ function RepoBlock({
  * 三列（旧行号 | 新行号 | 代码），add 绿底 / del 红底 / hunk 蓝底粗体，
  * 代码列走 shiki token 着色（未就绪按纯文本），前缀符号 +/- 保留。
  */
-function DiffCodeTable({ lines, tokenMap }: { lines: DiffLine[]; tokenMap: Record<string, ThemedToken[]> }) {
+function DiffCodeTable({
+  lines,
+  tokenMap,
+  blameOn,
+  blameMap,
+}: {
+  lines: DiffLine[];
+  tokenMap: Record<string, ThemedToken[]>;
+  blameOn: boolean;
+  blameMap: Record<number, BlameInfo>;
+}) {
+  // import 区块折叠（REQ-381）：连续 import/package 声明（≥3 行）折叠成一行，点击展开/收起。
+  const importBlocks = useMemo(() => buildImportBlocks(lines), [lines]);
+  const [openBlocks, setOpenBlocks] = useState<Set<string>>(new Set());
+  // 渲染序列：diff 行 + 折叠标记行交错。toggle 行常驻（展开后显示「点击折叠」），
+  // 只有未展开区块的内部行（from+1..to）被隐藏。
+  type Row = { kind: "diff"; idx: number } | { kind: "importToggle"; block: ImportBlock };
+  const rows = useMemo(() => {
+    const out: Row[] = [];
+    const collapsedMember = (i: number) =>
+      importBlocks.some((b) => !openBlocks.has(b.id) && i > b.from && i <= b.to);
+    lines.forEach((_, i) => {
+      const blockStart = importBlocks.find((b) => b.from === i);
+      if (blockStart) out.push({ kind: "importToggle", block: blockStart });
+      if (collapsedMember(i)) return;
+      if (!blockStart) out.push({ kind: "diff", idx: i });
+    });
+    return out;
+  }, [lines, importBlocks, openBlocks]);
+
+  const blameCell = (newNo: string) => {
+    if (!blameOn) return null;
+    const no = Number(newNo);
+    const info = Number.isFinite(no) && no > 0 ? blameMap[no] : undefined;
+    return (
+      <td
+        className="max-w-[150px] truncate whitespace-nowrap border-l border-border-subtle/40 px-2.5 align-top font-mono text-[10.5px] text-ink-muted"
+        title={info ? `${info.author} · ${info.date}` : undefined}
+      >
+        {info ? `${info.author}${info.date ? ` · ${info.date.slice(5, 10)}` : ""}` : "·"}
+      </td>
+    );
+  };
+
+  const colSpan = blameOn ? 4 : 3;
   return (
     <table className="w-max min-w-full border-collapse font-mono text-[11px] leading-[1.5]">
       <tbody>
-        {lines.map((line, i) => {
+        {rows.map((row, ri) => {
+          if (row.kind === "importToggle") {
+            const b = row.block;
+            const open = openBlocks.has(b.id);
+            return (
+              <tr key={`imp${ri}`}>
+                <td colSpan={colSpan} className="bg-surface-sunken/50 px-2 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenBlocks((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(b.id)) next.delete(b.id);
+                        else next.add(b.id);
+                        return next;
+                      })
+                    }
+                    className="flex items-center gap-1 text-[10.5px] text-ink-muted transition hover:text-ink"
+                  >
+                    {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                    import 区块（{b.to - b.from + 1} 行
+                    {b.adds ? ` · +${b.adds}` : ""}
+                    {b.dels ? ` · -${b.dels}` : ""}）· 点击{open ? "折叠" : "展开"}
+                  </button>
+                </td>
+              </tr>
+            );
+          }
+          const i = row.idx;
+          const line = lines[i] as DiffLine;
           const rowKey = `d:${i}`;
           const tokens = line.kind === "hunk" ? undefined : tokenMap[rowKey];
           const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : line.kind === "ctx" ? " " : "";
@@ -298,7 +439,7 @@ function DiffCodeTable({ lines, tokenMap }: { lines: DiffLine[]; tokenMap: Recor
               </td>
               <td
                 className={cn(
-                  "whitespace-pre pl-2 pr-3 align-top",
+                  "whitespace-pre pl-2 pr-3 align-top group-hover:brightness-125",
                   line.kind === "ctx" && "text-[#cfd8e3]",
                   line.kind === "hunk" && "font-semibold text-[#93c5fd]",
                 )}
@@ -331,6 +472,7 @@ function DiffCodeTable({ lines, tokenMap }: { lines: DiffLine[]; tokenMap: Recor
                   )}
                 </code>
               </td>
+              {blameCell(line.kind === "del" ? "" : line.newNo)}
             </tr>
           );
         })}

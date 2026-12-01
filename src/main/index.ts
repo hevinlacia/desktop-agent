@@ -17,7 +17,7 @@ import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
-import { fetchRequirementDiff, fetchSessionRequirements, generateRequirementDiff, fetchRequirementReviewBundle, fetchRequirementReleaseBundle } from "./panel-client";
+import { fetchRequirementDiff, fetchSessionRequirements, generateRequirementDiff, fetchRequirementReviewBundle, fetchRequirementReleaseBundle, fetchGitBlame } from "./panel-client";
 import {
   applyWindowSize,
   closeWindow,
@@ -317,6 +317,8 @@ function createHandlers(): CommandHandlers {
     },
     panel_requirement_review: ({ reqId }) =>
       fetchRequirementReviewBundle({ reqId, configUrl: getConfig().panelUrl }),
+    panel_git_blame: ({ hubUrl, projectPath, commit, path }) =>
+      fetchGitBlame(hubUrl, projectPath, commit, path),
     panel_requirement_release: ({ reqId }) =>
       fetchRequirementReleaseBundle({ reqId, configUrl: getConfig().panelUrl }),
     dialog_pick_directory: ({ defaultPath }) => pickDirectory(defaultPath),

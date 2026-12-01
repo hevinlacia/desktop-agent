@@ -148,3 +148,64 @@ export function annotateDiff(patch: string): DiffLine[] {
 export function diffStatLabel(files: number, additions: number, deletions: number): string {
   return `${files} 个文件 +${additions} −${deletions}`;
 }
+
+/** ===== import 区块折叠（REQ-381，移植自 agent-panel web diff.ts） ===== */
+
+/**
+ * import/package 等引入声明行识别：用于把 import 区域折叠成可展开区块。
+ * 覆盖 Java/Groovy(package/import)、TS/JS(import/require)、Python(import/from)、
+ * Go(import 块)、Rust(use)、C(#include)、C#(using) 等常见形态。
+ */
+const IMPORT_START_RE =
+  /^\s*(?:import\s|package\s+[\w.]+|from\s+[\w.]+\s+import\b|using\s+[A-Za-z_]|#include\b|use\s+[A-Za-z_]|extern\s+crate\b|@import\b|(?:const|let|var)\s+\w+.*=\s*require\s*\()/;
+/** import 起始行之后的延续行（多行 import 列表成员、收尾的 } from "x" / from "x" / ) 等）。 */
+const IMPORT_CONT_RE =
+  /^\s*(?:}\s*(?:from\s.+)?[;,]?\s*|\)\s*;?\s*|from\s+['"][^'"]*['"];?\s*|[\w$]+(?:\s*,\s*[\w$]+)*\s*,?\s*|["'][^"']*["'],?\s*)$/;
+
+export function isImportLikeLine(text: string, inRun: boolean): boolean {
+  if (IMPORT_START_RE.test(text)) return true;
+  return inRun && text.trim().length > 0 && IMPORT_CONT_RE.test(text);
+}
+
+/** 连续 import 行达到该长度才折叠，避免把零星一两行 import 也折起来。 */
+export const IMPORT_COLLAPSE_MIN_LINES = 3;
+
+export interface ImportBlock {
+  id: string;
+  /** 解析后 diff 行下标范围（含两端） */
+  from: number;
+  to: number;
+  adds: number;
+  dels: number;
+}
+
+/** 找出文件 diff 中可折叠的连续 import 区块（跨 add/del/ctx 行类型）。 */
+export function buildImportBlocks(
+  lines: DiffLine[],
+  minRun = IMPORT_COLLAPSE_MIN_LINES,
+): ImportBlock[] {
+  const blocks: ImportBlock[] = [];
+  let start = -1;
+  let adds = 0;
+  let dels = 0;
+  const flush = (endExclusive: number) => {
+    if (start >= 0 && endExclusive - start >= minRun) {
+      blocks.push({ id: `imp-${start}`, from: start, to: endExclusive - 1, adds, dels });
+    }
+    start = -1;
+    adds = 0;
+    dels = 0;
+  };
+  lines.forEach((line, i) => {
+    const inRun = start >= 0;
+    if (line.kind !== "hunk" && line.kind !== "meta" && isImportLikeLine(line.text, inRun)) {
+      if (!inRun) start = i;
+      if (line.kind === "add") adds += 1;
+      else if (line.kind === "del") dels += 1;
+      return;
+    }
+    flush(i);
+  });
+  flush(lines.length);
+  return blocks;
+}

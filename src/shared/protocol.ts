@@ -346,6 +346,10 @@ export interface PanelDiffRepo {
   additions: number;
   deletions: number;
   files: PanelDiffFile[];
+  /** 本机仓库路径（行级 blame 用，REQ-381）。 */
+  projectPath?: string;
+  /** 目标分支 commit（行级 blame 用）。 */
+  targetCommit?: string;
   /** 完整 unified diff（可能被 Panel 侧截断）。 */
   diff?: string;
   diffTruncated?: boolean;

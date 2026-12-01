@@ -94,6 +94,8 @@ export const agentClient = {
   linkInfo: () => call("link_info"),
   /** 需求代码差异（读 Panel 已物化快照，只读）。 */
   requirementDiff: (reqId: string, round?: number) => call("panel_requirement_diff", { reqId, round }),
+  gitBlame: (hubUrl: string, projectPath: string, commit: string, path: string) =>
+    call("panel_git_blame", { hubUrl, projectPath, commit, path }),
   /** 让 Panel 生成一版新差异（在其机器上跑 git diff），成功后返回新快照。 */
   generateRequirementDiff: (reqId: string, round: number) =>
     call("panel_requirement_diff_generate", { reqId, round }),

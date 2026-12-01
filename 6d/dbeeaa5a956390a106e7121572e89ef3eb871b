@@ -1,0 +1,23 @@
+src/renderer/components/layout/RequirementPanel.tsx
+  86d1d31dcc41b023 284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "6ddbeeaa5a956390a106e7121572e89ef3eb871b",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 2,
+      "total_deletions": 2,
+      "accepted_lines": 71,
+      "overriden_lines": 0
+    }
+  }
+}

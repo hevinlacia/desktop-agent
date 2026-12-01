@@ -277,11 +277,11 @@ function RequirementCard({
       </div>
       {/* REQ-391：卡片只展示三要素（所属项目 · 状态 · 上次活跃），动作按钮统一移到侧栏底部 */}
       <div className="mt-1 flex items-center gap-1.5 text-[10px] leading-none text-ink-muted/60">
-        <span className="min-w-0 truncate">{req.project || "未标注项目"}</span>
-        <span className="shrink-0 text-ink-muted/30">·</span>
         <span className={cn("shrink-0 rounded border px-1 py-px text-[9.5px] leading-none", statusClass(req.status))}>
           {req.status}
         </span>
+        <span className="shrink-0 text-ink-muted/30">·</span>
+        <span className="min-w-0 truncate">{req.project || "未标注项目"}</span>
         <span className="shrink-0 text-ink-muted/30">·</span>
         <span className="shrink-0 tabular-nums">{formatUpdated(req.updatedAt)}</span>
       </div>

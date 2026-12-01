@@ -127,6 +127,24 @@ export function pruneMissing(
   return { ...state, openSessions: { ...state.openSessions, [groupId]: next } };
 }
 
+/** 会话 cwd → 所属分组（REQ-375）：cwd 前缀最长匹配（最具体的目录赢）；无命中返回 undefined。 */
+export function matchGroupForCwd(groups: SessionGroup[], cwd?: string): SessionGroup | undefined {
+  if (!cwd) return undefined;
+  let best: SessionGroup | undefined;
+  let bestLen = -1;
+  for (const g of groups) {
+    const prefix = g.path.replace(/\/+$/, "");
+    if (!prefix) continue;
+    if (cwd === prefix || cwd.startsWith(prefix + "/")) {
+      if (prefix.length > bestLen) {
+        best = g;
+        bestLen = prefix.length;
+      }
+    }
+  }
+  return best;
+}
+
 /** 历史会话候选：排除已打开的；给 cwdPrefix 时只留该目录（含子目录）下的会话（REQ-368 分组联动）。 */
 export function historySessions<T extends { path: string; modifiedMs?: number; cwd?: string }>(
   all: T[],

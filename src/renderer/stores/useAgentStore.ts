@@ -23,7 +23,7 @@ import type {
   WireImage,
 } from "@shared/protocol";
 import { agentClient, cachedCommands, configClient } from "@/services/agentClient";
-import { ensureGroups, openSession } from "@shared/session-groups";
+import { addGroup, ensureGroups, matchGroupForCwd, openSession } from "@shared/session-groups";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
 export interface LiveBlock {
@@ -129,6 +129,11 @@ interface AgentStore {
   resendLastUserMessage: () => Promise<void>;
   /** 会话回退（REQ-372）：按渲染层 user 消息的「距最新序号」（0=最新一条）回退到它之前，文本回填草稿。 */
   rewindToUserMessage: (indexFromNewest: number) => Promise<string | null>;
+  /** 打开/关闭历史会话选择器（REQ-375）。 */
+  toggleHistoryView: () => void;
+  closeHistoryView: () => void;
+  /** 跨分组恢复历史会话（REQ-375）：按会话 cwd 匹配分组（无匹配自动建组），切组不重启，登记目标组。 */
+  restoreSessionToGroup: (path: string, opts?: { name?: string | null; cwd?: string }) => Promise<void>;
   /** 最近一条用户消息的图片原文（ChatMessage.images 只存数量，重发需要原文，REQ-370）。 */
   lastUserImages: WireImage[] | null;
   /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发（REQ-364）。 */
@@ -153,6 +158,8 @@ interface AgentStore {
   setBoundRequirements: (sessionId: string | null, list: PanelRequirement[]) => void;
   /** 需求面板视图（REQ-366/371）：差异/审查/上线注意事项，挂在主对话区的覆盖层；null=关闭。 */
   reqView: { reqId: string; title: string; kind: "diff" | "review" | "release" } | null;
+  /** 历史会话选择器（REQ-375）：主区覆盖视图开关。 */
+  historyView: boolean;
   /** 同需求同视图再点=关闭（toggle），其他切换；对话流不卸载，滚动位置保留。 */
   toggleReqView: (reqId: string, title: string, kind: "diff" | "review" | "release") => void;
   closeReqView: () => void;
@@ -161,7 +168,7 @@ interface AgentStore {
   /** 把当前会话登记到激活分组的「打开」清单（新会话、重启后恢复都走它）。 */
   registerCurrentSession: () => Promise<void>;
   /** 把指定会话文件登记进激活分组（newSession 拿到 state 后直接调）。 */
-  registerSessionFile: (file: string) => Promise<void>;
+  registerSessionFile: (file: string, groupId?: string) => Promise<void>;
   /**
    * 在激活分组里新建会话（侧边栏按钮与分组头共用）。
    * 空分组且目录与当前 runtime cwd 不同时，先以该目录启动一次（只有这种情况要重启）。
@@ -176,7 +183,7 @@ interface AgentStore {
 
 const EMPTY: Pick<
   AgentStore,
-  "messages" | "olderMessages" | "hasOlder" | "loadingOlder" | "live" | "toolExec" | "lastUsage" | "stats" | "extensionUi" | "reqView" | "lastUserImages"
+  "messages" | "olderMessages" | "hasOlder" | "loadingOlder" | "live" | "toolExec" | "lastUsage" | "stats" | "extensionUi" | "reqView" | "lastUserImages" | "historyView"
 > = {
   messages: [],
   olderMessages: [],
@@ -189,6 +196,7 @@ const EMPTY: Pick<
   stats: null,
   extensionUi: null,
   reqView: null,
+  historyView: false,
   lastUserImages: null,
 };
 
@@ -229,6 +237,7 @@ function resetLiveBuffer() {
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
   reqView: null,
+  historyView: false,
   lastUserImages: null,
   sessionId: null,
   sessionFile: null,
@@ -952,19 +961,78 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
+  toggleHistoryView() {
+    set({ historyView: !get().historyView });
+  },
+
+  closeHistoryView() {
+    set({ historyView: false });
+  },
+
+  /**
+   * 跨分组恢复历史会话（REQ-375）：会话归属由它自己的 cwd 决定——
+   * 匹配到分组就切到那个组（切组不重启），再 switchSession（pi 跟随会话 cwd 重建运行时），
+   * 最后登记到目标组的打开清单。cwd 不属于任何分组时自动建组（含子目录语义）。
+   */
+  async restoreSessionToGroup(path, opts) {
+    const { name, cwd: knownCwd } = opts ?? {};
+    const cfg = await configClient.get();
+    const st = ensureGroups(
+      { groups: cfg.groups, activeGroupId: cfg.activeGroupId, openSessions: cfg.openSessions },
+      cfg.cwd,
+    );
+    // 目标会话自己的 cwd（HistoryDialog 从 sessionsAll 数据透传；缺了再拉一次）
+    let summaryCwd = knownCwd;
+    if (summaryCwd === undefined) {
+      const cwds = st.groups.map((g) => g.path);
+      const list = await agentClient.sessionsAll(cwds).catch(() => []);
+      summaryCwd = list.find((s) => s.path === path)?.cwd;
+    }
+    const target = matchGroupForCwd(st.groups, summaryCwd);
+    let groupId: string;
+    let nextGroups = st.groups;
+    if (target) {
+      groupId = target.id;
+    } else if (summaryCwd) {
+      const added = addGroup(st, summaryCwd);
+      groupId = added.group.id;
+      nextGroups = added.state.groups;
+    } else {
+      // 连 cwd 都没有（极老会话）：退回激活组
+      groupId = st.activeGroupId ?? st.groups[0]?.id ?? "";
+      if (!groupId) throw new Error("没有可用分组");
+    }
+    if (groupId !== st.activeGroupId) {
+      await get().saveConfig({
+        ...cfg,
+        groups: nextGroups,
+        activeGroupId: groupId,
+        openSessions: st.openSessions,
+      });
+    } else if (nextGroups !== st.groups) {
+      // 同组但自动建了组（理论少见）：只保存 groups
+      await get().saveConfig({ ...cfg, groups: nextGroups, openSessions: st.openSessions });
+    }
+    await get().switchSession(path, name ?? undefined);
+    // 登记到目标组（switchSession 后 registerSessionFile 默认登记激活组——切组后激活组即目标组；
+    // 但同组恢复时不经过切组，显式指定保证语义）
+    await get().registerSessionFile(path, groupId);
+    set({ historyView: false });
+  },
+
   async registerCurrentSession() {
     const file = get().sessionFile ?? (await agentClient.state().catch(() => null))?.sessionFile;
     if (file) await get().registerSessionFile(file);
   },
 
-  async registerSessionFile(file) {
+  async registerSessionFile(file, groupId) {
     try {
       const cfg = await configClient.get();
       const st = ensureGroups(
         { groups: cfg.groups, activeGroupId: cfg.activeGroupId, openSessions: cfg.openSessions },
         cfg.cwd,
       );
-      const group = st.groups.find((g) => g.id === st.activeGroupId);
+      const group = groupId ? st.groups.find((g) => g.id === groupId) : st.groups.find((g) => g.id === st.activeGroupId);
       if (!group) return;
       if ((st.openSessions[group.id] ?? []).includes(file)) return;
       const next = openSession(st, group.id, file);

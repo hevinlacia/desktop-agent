@@ -1,34 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  FolderPlus,
-  History,
-  MessageSquare,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Check, FolderPlus, History, MessageSquare, Pencil, Plus, Search, Trash2, X,  } from "lucide-react";
 import type { AppConfig, SessionGroup } from "@shared/protocol";
-import {
-  activeGroup,
-  addGroup,
-  closeSession,
-  ensureGroups,
-  filterSessions,
-  groupRunState,
-  historyPage,
-  HISTORY_PAGE_SIZE,
-  historySessions,
-  openSession,
-  removeGroup,
-  renameGroup,
-  setActiveGroup,
-  type GroupState,
-} from "@shared/session-groups";
+import { activeGroup, addGroup, closeSession, ensureGroups, filterSessions, groupRunState, historySessions, openSession, removeGroup, renameGroup, setActiveGroup, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
@@ -62,13 +35,12 @@ export function SessionGroups() {
   const boundRequirementsFor = useAgentStore((s) => s.boundRequirementsFor);
   const sessionId = useAgentStore((s) => s.sessionId);
   const newSession = useAgentStore((s) => s.newSession);
+  const toggleHistoryView = useAgentStore((s) => s.toggleHistoryView);
+  const historyView = useAgentStore((s) => s.historyView);
   /** 全局会话（历史会话不绑定 cwd，所以用跨目录列表）。当前 cwd 列表已并入全局，不再单独拉（REQ-344 ⑥）。 */
   const [allSessions, setAllSessions] = useState<SessionSummary[]>([]);
   /** 会话搜索词（REQ-344 ①）：过滤「打开的会话」与「历史会话」，匹配展示名 / sessionId / 文件名。 */
   const [query, setQuery] = useState("");
-  const [historyOpen, setHistoryOpen] = useState(false);
-  // visible = 这一屏展示多少条历史会话（一页 30，点一次加一页）。
-  const [visible, setVisible] = useState(HISTORY_PAGE_SIZE);
   const [busy, setBusy] = useState(false);
   /** 新建分组的输入行是否展开（路径值由 ref 直接读，避免受控输入的状态竞态）。 */
   const [newGroupOpen, setNewGroupOpen] = useState(false);
@@ -129,11 +101,11 @@ export function SessionGroups() {
     setAllSessions(list);
   }, [groupCwdsKey]);
 
-  // 历史会话按需加载（REQ-346 修复轮二）：面板真正可见（展开或搜索自动展开）时才拉。
+  // 搜索时按需拉全量（REQ-346 修复轮二残留语义；历史内嵌列表已改弹窗 REQ-375）。
   useEffect(() => {
-    if (!historyOpen && !query.trim()) return;
+    if (!query.trim()) return;
     void reloadSessions();
-  }, [reloadSessions, historyOpen, query]);
+  }, [reloadSessions, query]);
 
   // 行名数据链（REQ-352 补充轮教训）：行名 = 扫描名 → 本地缓存名 → 绑定需求 → id。
   // 缓存名的唯一来源是扫描，所以切换/改名/新建会话仍需触发扫描，但必须门控：
@@ -151,7 +123,7 @@ export function SessionGroups() {
     const throttled = Date.now() - lastScanAtRef.current < 30_000;
     if (!tickChanged && !missingName && throttled) return;
     void reloadSessions();
-  }, [reloadSessions, state, currentFile, sessionName, historyOpen, query, sessionsIndexTick]);
+  }, [reloadSessions, state, currentFile, sessionName, query, sessionsIndexTick]);
 
   /**
    * 把分组状态写回配置（不动 cwd 时不触发 Agent 重启）。
@@ -302,7 +274,6 @@ export function SessionGroups() {
   }));
   const filteredOpen = filterSessions(openItems, query);
   const filteredHistory = filterSessions(historyAll, query);
-  const page = historyPage(searching ? filteredHistory : historyAll, searching ? filteredHistory.length : visible);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -452,46 +423,22 @@ export function SessionGroups() {
         </div>
       </div>
 
-      {/* 历史会话 */}
+      {/* 历史会话（REQ-375）：入口改弹主区覆盖选择器（跨分组浏览 + 按所属分组恢复） */}
       <div className="shrink-0 border-t border-border-subtle px-1.5 py-1">
-          <button
-            type="button"
-            onClick={() => setHistoryOpen((v) => !v)}
-            className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-[11px] text-ink-muted transition hover:bg-surface-raised hover:text-ink"
-          >
-            {historyOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-            <History size={11} />
-            <span className="flex-1 text-left">历史会话</span>
-            <span className="text-[10px] tabular-nums text-ink-muted/60" data-history-count>
-              {searching ? filteredHistory.length : historyAll.length}
-            </span>
-          </button>
-          {(historyOpen || searching) && (
-            <div className="mt-1 max-h-56 overflow-y-auto scroll-thin">
-              {page.items.length === 0 && (
-                <div className="px-2 py-1.5 text-[11px] text-ink-muted/60">
-                  {searching ? "没有匹配的会话" : "没有已关闭的会话"}
-                </div>
-              )}
-              {page.items.map((s) => (
-                <SessionRow
-                  key={s.path}
-                  label={s.name || s.sessionId.slice(0, 13)}
-                  subtitle={s.modifiedMs ? new Date(s.modifiedMs).toLocaleDateString() : undefined}
-                  onOpen={() => void switchSession(s.path, s.name ?? undefined)}
-                />
-              ))}
-              {page.remaining > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setVisible((v) => v + HISTORY_PAGE_SIZE)}
-                  className="mt-1 w-full rounded px-2 py-1 text-[11px] text-accent transition hover:bg-surface-raised"
-                >
-                  加载更多（还剩 {page.remaining} 条）
-                </button>
-              )}
-            </div>
+        <button
+          type="button"
+          data-history-count
+          onClick={() => toggleHistoryView()}
+          title="打开历史会话选择器（跨分组浏览，点击会话在其所属分组恢复）"
+          className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-[11px] text-ink-muted transition hover:bg-surface-raised hover:text-ink"
+        >
+          <History size={11} />
+          <span className="flex-1 text-left">历史会话</span>
+          {searching && (
+            <span className="text-[10px] tabular-nums text-ink-muted/60">{filteredHistory.length}</span>
           )}
+          {historyView && <span className="text-[10px] text-accent">已打开</span>}
+        </button>
       </div>
     </div>
   );

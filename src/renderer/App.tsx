@@ -4,6 +4,7 @@ import { InputBox } from "@/components/input/InputBox";
 import { BootErrorBar } from "@/components/layout/BootErrorBar";
 import { DiffDialog } from "@/components/layout/DiffDialog";
 import { RequirementReviewDialog, RequirementReleaseDialog } from "@/components/layout/RequirementInfoDialogs";
+import { HistoryDialog } from "@/components/layout/HistoryDialog";
 import { ExtensionUiDialog } from "@/components/layout/ExtensionUiDialog";
 import { RequirementPanel } from "@/components/layout/RequirementPanel";
 import { TitleBar } from "@/components/layout/TitleBar";
@@ -21,6 +22,7 @@ export default function App() {
   const applyEvent = useAgentStore((s) => s.applyEvent);
   const setBootError = useAgentStore((s) => s.setBootError);
   const reqView = useAgentStore((s) => s.reqView);
+  const historyView = useAgentStore((s) => s.historyView);
   const closeReqView = useAgentStore((s) => s.closeReqView);
   const restoreAfterRestart = useAgentStore((s) => s.restoreAfterRestart);
   const send = useAgentStore((s) => s.send);
@@ -77,6 +79,8 @@ export default function App() {
           ) : (
             <RequirementReleaseDialog key={reqView.reqId} reqId={reqView.reqId} title={reqView.title} onClose={closeReqView} />
           ))}
+          {/* REQ-375：历史会话选择器覆盖主对话区（跨分组浏览 + 按所属分组恢复） */}
+          {historyView && <HistoryDialog />}
         </div>
         {/* 右侧需求信息栏 */}
         <RequirementPanel />

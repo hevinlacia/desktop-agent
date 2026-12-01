@@ -1,0 +1,39 @@
+src/renderer/services/agentClient.ts
+  86d1d31dcc41b023 89-90
+src/shared/bridge.ts
+  86d1d31dcc41b023 64-65,107-110
+src/main/agentProcess.ts
+  86d1d31dcc41b023 276-280
+src/main/index.ts
+  86d1d31dcc41b023 282-283
+src/agent/host.ts
+  86d1d31dcc41b023 467-473
+src/shared/agentIpc.ts
+  86d1d31dcc41b023 52-53,73-74
+src/renderer/stores/useAgentStore.ts
+  86d1d31dcc41b023 130-131,628-639
+src/renderer/components/chat/MessageList.tsx
+  86d1d31dcc41b023 131-152
+src/renderer/components/chat/MessageBubble.tsx
+  86d1d31dcc41b023 2,13-17,20-65,69,82-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "78bc66b890700eae2d62f8e3d5db7390c2db953f",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 127,
+      "total_deletions": 9,
+      "accepted_lines": 191,
+      "overriden_lines": 0
+    }
+  }
+}

@@ -1,0 +1,29 @@
+src/renderer/components/layout/DiffDialog.tsx
+  86d1d31dcc41b023 3,5-6,64,68-100,206,211,275-362
+src/renderer/lib/diff-highlight.ts
+  86d1d31dcc41b023 1-139
+src/renderer/lib/diff.test.ts
+  86d1d31dcc41b023 60,63-78
+src/renderer/lib/diff.ts
+  86d1d31dcc41b023 10,14-18,22-67,118-121,123-132,134-141,143-144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "aec814c0251cdda13b4c9e9068481528237105c0",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 365,
+      "total_deletions": 44,
+      "accepted_lines": 430,
+      "overriden_lines": 0
+    }
+  }
+}

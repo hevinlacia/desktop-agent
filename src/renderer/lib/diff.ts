@@ -7,11 +7,62 @@
  * 2. 给每一行标类型（新增/删除/上下文/文件头），渲染层据此上色。
  */
 
-export type DiffLineKind = "add" | "del" | "ctx" | "meta";
+export type DiffLineKind = "add" | "del" | "ctx" | "hunk" | "meta";
 
 export interface DiffLine {
   kind: DiffLineKind;
+  /** 旧侧行号（add 行为空串；meta/hunk 空）——REQ-380 双列行号渲染。 */
+  oldNo: string;
+  /** 新侧行号（del 行为空串）。 */
+  newNo: string;
+  /** 去掉 +/-/前导空格 前缀后的代码文本（meta/hunk 为原文）。 */
   text: string;
+}
+
+/** 解析 git 输出中带引号+转义的路径（core.quotepath 非 ASCII 路径转义成 \NNN 八进制，移植自 agent-panel web）。 */
+export function unquoteGitPath(raw: string): string {
+  const s = raw.trim();
+  if (s.length < 2 || !s.startsWith('"') || !s.endsWith('"')) return s;
+  const inner = s.slice(1, -1);
+  const bytes: number[] = [];
+  let pending = "";
+  const flushPlain = () => {
+    if (pending) {
+      for (const b of new TextEncoder().encode(pending)) bytes.push(b);
+      pending = "";
+    }
+  };
+  const chars = Array.from(inner);
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    if (ch === "\\" && i + 1 < chars.length) {
+      const next = chars[i + 1] ?? "";
+      const oct = next + (chars[i + 2] ?? "") + (chars[i + 3] ?? "");
+      if (/^[0-7]{3}$/.test(oct)) {
+        flushPlain();
+        bytes.push(parseInt(oct, 8));
+        i += 3;
+        continue;
+      }
+      const escaped: Record<string, number> = {
+        a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '"': 34, "\\": 92,
+      };
+      const code = next ? escaped[next] : undefined;
+      if (code !== undefined) {
+        flushPlain();
+        bytes.push(code);
+        i += 1;
+        continue;
+      }
+    }
+    pending += ch;
+  }
+  flushPlain();
+  try {
+    return new TextDecoder().decode(Uint8Array.from(bytes));
+  } catch {
+    return inner;
+  }
 }
 
 /** 单文件 diff 的起止（不看内容，只切段）。 */
@@ -64,25 +115,33 @@ export function filePatch(patch: string | undefined, path: string): string {
   return "";
 }
 
-/** 给一段 diff 标注每行类型。 */
+/**
+ * 给一段单文件 diff 标注每行类型 + 双列行号（移植自 agent-panel web parseDiffLines，REQ-380）。
+ * 文件头（diff --git/index/---/+++）标 meta；@@ hunk 头单独一类（渲染为整行样式）。
+ */
 export function annotateDiff(patch: string): DiffLine[] {
-  if (!patch) return [];
-  const lines = patch.split("\n");
-  let inHunk = false;
-  return lines.map((text) => {
-    if (FILE_HEADER.test(text)) {
-      inHunk = false;
-      return { kind: "meta", text };
+  const out: DiffLine[] = [];
+  let oldNo = 0;
+  let newNo = 0;
+  for (const raw of patch.split("\n")) {
+    const hunk = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+    if (hunk) {
+      oldNo = Number(hunk[1]);
+      newNo = Number(hunk[2]);
+      out.push({ kind: "hunk", oldNo: "", newNo: "", text: raw });
+      continue;
     }
-    if (/^@@/.test(text)) {
-      inHunk = true;
-      return { kind: "meta", text };
+    if (!raw || raw.startsWith("diff --git") || raw.startsWith("index ") || raw.startsWith("--- ") || raw.startsWith("+++ "))
+      continue;
+    if (raw.startsWith("+")) {
+      out.push({ kind: "add", oldNo: "", newNo: String(newNo++), text: raw.slice(1) });
+    } else if (raw.startsWith("-")) {
+      out.push({ kind: "del", oldNo: String(oldNo++), newNo: "", text: raw.slice(1) });
+    } else {
+      out.push({ kind: "ctx", oldNo: String(oldNo++), newNo: String(newNo++), text: raw.startsWith(" ") ? raw.slice(1) : raw });
     }
-    if (!inHunk) return { kind: "meta", text };
-    if (text.startsWith("+")) return { kind: "add", text };
-    if (text.startsWith("-")) return { kind: "del", text };
-    return { kind: "ctx", text };
-  });
+  }
+  return out;
 }
 
 /** 汇总一行统计文案：`12 个文件 +34 −12`。 */

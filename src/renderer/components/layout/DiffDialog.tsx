@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, Loader2, RefreshCw } from "lucide-react";
+import type { ThemedToken } from "shiki";
 import { agentClient, type PanelDiffBundle } from "@/services/agentClient";
-import { annotateDiff, diffStatLabel, filePatch } from "@/lib/diff";
+import { annotateDiff, diffStatLabel, filePatch, type DiffLine } from "@/lib/diff";
+import { highlightUnits, inferDiffLanguage, type HighlightUnit } from "@/lib/diff-highlight";
 import { cn } from "@/lib/utils";
 
 /**
@@ -59,10 +61,43 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
   };
 
   const repo = bundle?.repos.find((r) => r.repoName === repoName) ?? bundle?.repos[0] ?? null;
-  const patch = useMemo(
+  const lines = useMemo(
     () => (repo && selected ? annotateDiff(filePatch(repo.diff, selected)) : []),
     [repo, selected],
   );
+  const lang = useMemo(() => (selected ? inferDiffLanguage(selected) : undefined), [selected]);
+
+  // 语法高亮（REQ-380，同 web 端方案）：连续可高亮行整体分词（跨行注释/字符串状态正确），
+  // hunk 行打断单元；token 结果异步回填，未就绪/失败按纯文本渲染。
+  const [tokenMap, setTokenMap] = useState<Record<string, ThemedToken[]>>({});
+  useEffect(() => {
+    let cancelled = false;
+    setTokenMap({});
+    if (!lang || lines.length === 0) return;
+    const units: HighlightUnit[] = [];
+    let unit: { rowKeys: string[]; texts: string[] } | null = null;
+    const flush = () => {
+      if (unit && unit.rowKeys.length > 0) units.push({ rowKeys: [...unit.rowKeys], text: unit.texts.join("\n") });
+      unit = null;
+    };
+    lines.forEach((line, i) => {
+      if (line.kind === "hunk") {
+        flush();
+        return;
+      }
+      if (!unit) unit = { rowKeys: [], texts: [] };
+      unit.rowKeys.push(`d:${i}`);
+      unit.texts.push(line.text);
+    });
+    flush();
+    if (units.length === 0) return;
+    void highlightUnits(lang, units).then((map) => {
+      if (!cancelled && Object.keys(map).length > 0) setTokenMap(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, lines]);
   const totals = useMemo(() => {
     const repos = bundle?.repos ?? [];
     return {
@@ -168,26 +203,12 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
                 {repo.repoName}：{repo.error}
               </div>
             )}
-            {patch.length === 0 ? (
+            {lines.length === 0 ? (
               <div className="p-3 text-[11.5px] text-ink-muted">
                 {selected ? "该文件没有可显示的差异内容（可能被 Panel 截断或为二进制）" : "选择左侧文件查看差异"}
               </div>
             ) : (
-              <div className="min-w-max font-mono text-[11px] leading-[1.5]">
-                {patch.map((line, i) => (
-                  <div
-                    key={i}
-                    className={cn(
-                      "whitespace-pre px-2",
-                      line.kind === "add" && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-                      line.kind === "del" && "bg-danger/10 text-danger",
-                      line.kind === "meta" && "bg-surface-sunken/60 text-ink-muted/70",
-                    )}
-                  >
-                    {line.text || " "}
-                  </div>
-                ))}
-              </div>
+              <DiffCodeTable lines={lines} tokenMap={tokenMap} />
             )}
             {repo?.diffTruncated && (
               <div className="sticky bottom-0 bg-amber-400/10 px-2 py-1 text-[10px] text-amber-600 dark:text-amber-400">
@@ -249,5 +270,95 @@ function RepoBlock({
         <div className="pl-5 text-[10px] text-ink-muted/60">无文件差异</div>
       )}
     </div>
+  );
+}
+
+/**
+ * 差异代码表（REQ-380，视觉移植自 agent-panel web diff-file-card/styles）：
+ * 三列（旧行号 | 新行号 | 代码），add 绿底 / del 红底 / hunk 蓝底粗体，
+ * 代码列走 shiki token 着色（未就绪按纯文本），前缀符号 +/- 保留。
+ */
+function DiffCodeTable({ lines, tokenMap }: { lines: DiffLine[]; tokenMap: Record<string, ThemedToken[]> }) {
+  return (
+    <table className="w-max min-w-full border-collapse font-mono text-[11px] leading-[1.5]">
+      <tbody>
+        {lines.map((line, i) => {
+          const rowKey = `d:${i}`;
+          const tokens = line.kind === "hunk" ? undefined : tokenMap[rowKey];
+          const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : line.kind === "ctx" ? " " : "";
+          return (
+            <tr key={rowKey} className="group">
+              <td className="w-[46px] select-none border-r border-border-subtle/40 pr-1.5 text-right align-top tabular-nums text-ink-muted/45"
+                style={{ background: "rgba(255,255,255,0.018)" }}>
+                {line.oldNo}
+              </td>
+              <td className="w-[46px] select-none border-r border-border-subtle/40 pr-1.5 text-right align-top tabular-nums text-ink-muted/45"
+                style={{ background: "rgba(255,255,255,0.018)" }}>
+                {line.newNo}
+              </td>
+              <td
+                className={cn(
+                  "whitespace-pre pl-2 pr-3 align-top",
+                  line.kind === "ctx" && "text-[#cfd8e3]",
+                  line.kind === "hunk" && "font-semibold text-[#93c5fd]",
+                )}
+                style={
+                  line.kind === "add"
+                    ? { background: "rgba(22, 101, 52, 0.34)" }
+                    : line.kind === "del"
+                      ? { background: "rgba(127, 29, 29, 0.38)" }
+                      : line.kind === "hunk"
+                        ? { background: "rgba(37, 99, 235, 0.14)" }
+                        : undefined
+                }
+              >
+                <code>
+                  {line.kind === "hunk" ? (
+                    line.text || " "
+                  ) : (
+                    <>
+                      {prefix}
+                      {line.text ? (
+                        tokens ? (
+                          <TokenSpans tokens={tokens} />
+                        ) : (
+                          line.text
+                        )
+                      ) : (
+                        " "
+                      )}
+                    </>
+                  )}
+                </code>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function TokenSpans({ tokens }: { tokens: ThemedToken[] }) {
+  return (
+    <>
+      {tokens.map((tok, i) => {
+        const fs = tok.fontStyle ?? 0;
+        return tok.color || fs ? (
+          <span
+            key={i}
+            style={{
+              color: tok.color,
+              fontStyle: fs & 1 ? "italic" : undefined,
+              fontWeight: fs & 2 ? 700 : undefined,
+            }}
+          >
+            {tok.content}
+          </span>
+        ) : (
+          <span key={i}>{tok.content}</span>
+        );
+      })}
+    </>
   );
 }

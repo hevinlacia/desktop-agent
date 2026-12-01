@@ -57,13 +57,25 @@ describe("filePatch", () => {
 });
 
 describe("annotateDiff", () => {
-  it("只有 hunk 内的 +/- 才算增删，文件头算 meta", () => {
+  it("只有 hunk 内的 +/- 才算增删；文件头行被跳过，@@ 为 hunk 类（REQ-380 双列行号语义）", () => {
     const lines = annotateDiff(filePatch(PATCH, "src/a.ts"));
     const kinds = lines.map((l) => l.kind);
-    expect(kinds.slice(0, 5)).toEqual(["meta", "meta", "meta", "meta", "meta"]);
-    expect(lines.find((l) => l.text === "-const y = 2;")?.kind).toBe("del");
-    expect(lines.find((l) => l.text === "+const y = 3;")?.kind).toBe("add");
-    expect(lines.find((l) => l.text === " const x = 1;")?.kind).toBe("ctx");
+    // 文件头（diff --git/index/---/+++）不再产出行；首个元素是 hunk 头。
+    expect(kinds[0]).toBe("hunk");
+    expect(kinds.filter((k) => k === "meta")).toEqual([]);
+    const del = lines.find((l) => l.kind === "del");
+    const add = lines.find((l) => l.kind === "add");
+    const ctx = lines.find((l) => l.kind === "ctx");
+    // 文本已去 +/-/前导空格前缀；行号按 hunk 头基准递增、单侧留空。
+    expect(del?.text).toBe("const y = 2;");
+    expect(del?.oldNo).not.toBe("");
+    expect(del?.newNo).toBe("");
+    expect(add?.text).toBe("const y = 3;");
+    expect(add?.oldNo).toBe("");
+    expect(add?.newNo).not.toBe("");
+    expect(ctx?.text).toBe("const x = 1;");
+    expect(ctx?.oldNo).not.toBe("");
+    expect(ctx?.newNo).not.toBe("");
   });
 
   it("空 patch 给空数组", () => {

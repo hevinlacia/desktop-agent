@@ -730,8 +730,35 @@ export class AgentHost {
     if (!result.cancelled) {
       // 新会话文件已落盘：列表缓存失效并后台重扫，名字表/历史里尽快出现（REQ-346）。
       this.invalidateSessionsCache();
+      await this.applyConfiguredDefaultModel();
     }
     return result;
+  }
+
+  /**
+   * 新会话强制回到「配置的默认模型」（REQ-390）。
+   *
+   * pi 的 session_start 阶段有扩展会改写模型（最典型是 last-model-restore：
+   * 它把"上次用过的模型"套到新会话上），于是桌面端左上角显示「默认 Medium」、
+   * 输入框却是 Low —— 用户明确设置了默认却看起来没生效。
+   * 桌面端的默认模型是应用自己的语义（设置页可改、标题栏展示），因此新会话创建后
+   * 由宿主统一对齐一次：只改当前会话（persist=false），不动 pi settings。
+   */
+  private async applyConfiguredDefaultModel(): Promise<void> {
+    try {
+      const provider = this.session.settingsManager.getDefaultProvider();
+      const id = this.session.settingsManager.getDefaultModel();
+      if (!provider || !id) return;
+      const model = this.session.modelRuntime.getModel(provider, id);
+      const current = this.session.model;
+      if (!model) return;
+      if (current && current.provider === provider && current.id === id) return;
+      await this.session.setModel(model, {});
+      this.log("info", `新会话已对齐默认模型：${provider}/${id}`);
+    } catch (err) {
+      // 对齐失败不影响新会话可用性（用户仍可手动切模型）。
+      this.log("warn", `对齐默认模型失败（忽略）：${errorMessage(err)}`);
+    }
   }
 
   // ---- 扩展 UI ----------------------------------------------------------

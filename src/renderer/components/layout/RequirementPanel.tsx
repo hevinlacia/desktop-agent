@@ -210,13 +210,14 @@ export function RequirementPanel() {
           <RequirementCard
             key={req.id}
             req={req}
-            hubUrl={bundle?.hubUrl ?? ""}
             selected={selectedReq?.id === req.id}
             onSelect={() => setSelectedId(req.id)}
           />
         ))}
       </div>
 
+      {/* 底部动作条（REQ-391）：针对当前选中需求；卡片内不再放按钮 */}
+      {selectedReq && <SelectedReqActions req={selectedReq} hubUrl={bundle?.hubUrl ?? ""} />}
       {/* 右下角：当前选中需求的关键信息（REQ-386，目前只有 ONES 编号，后续可扩展） */}
       {selectedReq && <SelectedReqFooter req={selectedReq} />}
       {bundle?.ok && bundle.hubUrl && (
@@ -246,22 +247,14 @@ export function RequirementPanel() {
  */
 function RequirementCard({
   req,
-  hubUrl,
   selected,
   onSelect,
 }: {
   req: PanelRequirement;
-  hubUrl?: string;
   selected: boolean;
   onSelect: () => void;
 }) {
-  const url = requirementPageUrl(hubUrl ?? "", req.id);
-  // REQ-366/371：需求视图（差异/审查/上线）挂主对话区（store.reqView），这里只 toggle + 高亮。
-  const reqView = useAgentStore((s) => s.reqView);
-  const toggleReqView = useAgentStore((s) => s.toggleReqView);
-  const diffOpen = reqView?.reqId === req.id && reqView?.kind === "diff";
-  const reviewOpen = reqView?.reqId === req.id && reqView?.kind === "review";
-  const releaseOpen = reqView?.reqId === req.id && reqView?.kind === "release";
+  // REQ-391：动作按钮已移到侧栏底部（针对选中需求），卡片本身只负责选中与三要素展示。
 
   const body = (
     <>
@@ -278,92 +271,19 @@ function RequirementCard({
         >
           {req.id}
         </span>
-        <span
-          className={cn(
-            "shrink-0 rounded border px-1 py-0.5 text-[10px] leading-none",
-            statusClass(req.status),
-          )}
-        >
-          {req.status}
-        </span>
       </div>
       <div className="mt-1 line-clamp-3 text-[11px] leading-snug text-ink" title={req.title}>
         {req.title || "(无标题)"}
       </div>
-      <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted/60">
-        <span className="min-w-0 truncate">{req.project ?? ""}</span>
-        <span className="flex shrink-0 items-center gap-1">
-          {/* 代码差异（REQ-366）：视图覆盖主对话区，再点同入口恢复对话 */}
-          <span
-            role="button"
-            aria-pressed={diffOpen}
-            title={diffOpen ? `关闭 ${req.id} 的代码差异视图（恢复对话）` : `在对话区查看 ${req.id} 的代码差异（数据来自 Agent Panel）`}
-            onClick={(e) => {
-              // 整卡可能是链接：拦住跳转与冒泡
-              e.preventDefault();
-              e.stopPropagation();
-              toggleReqView(req.id, req.title, "diff");
-            }}
-            className={cn(
-              "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink",
-              diffOpen && "bg-accent-soft text-accent",
-            )}
-          >
-            <FileDiff size={9} />
-            差异
-          </span>
-          {/* 代码审查结果（REQ-371） */}
-          <span
-            role="button"
-            aria-pressed={reviewOpen}
-            title={reviewOpen ? `关闭 ${req.id} 的审查结果视图` : `在对话区查看 ${req.id} 的代码审查结果（数据来自 Agent Panel）`}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              toggleReqView(req.id, req.title, "review");
-            }}
-            className={cn(
-              "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink",
-              reviewOpen && "bg-accent-soft text-accent",
-            )}
-          >
-            <ClipboardCheck size={9} />
-            审查
-          </span>
-          {/* 上线注意事项（REQ-371） */}
-          <span
-            role="button"
-            aria-pressed={releaseOpen}
-            title={releaseOpen ? `关闭 ${req.id} 的上线注意事项视图` : `在对话区查看 ${req.id} 的上线注意事项（release-check 与附件）`}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              toggleReqView(req.id, req.title, "release");
-            }}
-            className={cn(
-              "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink",
-              releaseOpen && "bg-accent-soft text-accent",
-            )}
-          >
-            <Rocket size={9} />
-            上线
-          </span>
-          {/* 跳转网页（REQ-386）：卡片本身只负责选中，跳转收敛到这个显式按钮 */}
-          {url && (
-            <a
-              href={url}
-              target="_blank"
-              rel="noreferrer"
-              title={`在面板网页打开 ${req.id}`}
-              onClick={(e) => e.stopPropagation()}
-              className="flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink"
-            >
-              <ExternalLink size={9} />
-              跳转
-            </a>
-          )}
-          <span>{formatUpdated(req.updatedAt)}</span>
+      {/* REQ-391：卡片只展示三要素（所属项目 · 状态 · 上次活跃），动作按钮统一移到侧栏底部 */}
+      <div className="mt-1 flex items-center gap-1.5 text-[10px] leading-none text-ink-muted/60">
+        <span className="min-w-0 truncate">{req.project || "未标注项目"}</span>
+        <span className="shrink-0 text-ink-muted/30">·</span>
+        <span className={cn("shrink-0 rounded border px-1 py-px text-[9.5px] leading-none", statusClass(req.status))}>
+          {req.status}
         </span>
+        <span className="shrink-0 text-ink-muted/30">·</span>
+        <span className="shrink-0 tabular-nums">{formatUpdated(req.updatedAt)}</span>
       </div>
     </>
   );
@@ -406,6 +326,68 @@ export type { PanelRequirement };
  * - 未绑定：灰字「ONES 未绑定」，提示去面板需求页 / meta.md 的 `ones:` 登记；
  * - 兜底：旧版 hub 只回 `ones` 原文不回 structured onesRef 时，前端从原文里取编号与标题。
  */
+/**
+ * 侧栏底部动作条（REQ-391）：差异 / 审查 / 上线 / 跳转，全部针对**当前选中**的需求。
+ * 卡片里不再重复放按钮，侧栏底部一行到底，列表区更干净。
+ */
+function SelectedReqActions({ req, hubUrl }: { req: PanelRequirement; hubUrl: string }) {
+  const reqView = useAgentStore((s) => s.reqView);
+  const toggleReqView = useAgentStore((s) => s.toggleReqView);
+  const open = (kind: "diff" | "review" | "release") =>
+    reqView?.reqId === req.id && reqView.kind === kind;
+  const url = requirementPageUrl(hubUrl, req.id);
+  const btn = "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-raised hover:text-ink";
+  const on = "bg-accent-soft text-accent";
+  return (
+    <div className="flex items-center justify-between gap-1 border-t border-border-subtle px-2 py-1 text-[10px] text-ink-muted/70">
+      <span className="flex min-w-0 items-center gap-1">
+        <span
+          role="button"
+          aria-pressed={open("diff")}
+          title={`在对话区查看 ${req.id} 的代码差异`}
+          onClick={() => toggleReqView(req.id, req.title, "diff")}
+          className={cn(btn, open("diff") && on)}
+        >
+          <FileDiff size={9} />
+          差异
+        </span>
+        <span
+          role="button"
+          aria-pressed={open("review")}
+          title={`在对话区查看 ${req.id} 的代码审查结果`}
+          onClick={() => toggleReqView(req.id, req.title, "review")}
+          className={cn(btn, open("review") && on)}
+        >
+          <ClipboardCheck size={9} />
+          审查
+        </span>
+        <span
+          role="button"
+          aria-pressed={open("release")}
+          title={`在对话区查看 ${req.id} 的上线注意事项`}
+          onClick={() => toggleReqView(req.id, req.title, "release")}
+          className={cn(btn, open("release") && on)}
+        >
+          <Rocket size={9} />
+          上线
+        </span>
+      </span>
+      {url && (
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          title={`在面板网页打开 ${req.id}`}
+          className={btn}
+        >
+          <ExternalLink size={9} />
+          跳转
+        </a>
+      )}
+    </div>
+  );
+}
+
 function SelectedReqFooter({ req }: { req: PanelRequirement }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {

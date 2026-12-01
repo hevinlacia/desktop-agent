@@ -49,6 +49,8 @@ export type AgentRequest =
   | { id: number; cmd: "setThinkingLevel"; level: string }
   | { id: number; cmd: "setPoolConfig"; poolSize: number; idleSuspendMs: number; idleExemptFiles: string[] }
   | { id: number; cmd: "earlierMessages"; fromEnd: number; count: number }
+  | { id: number; cmd: "userMessages" }
+  | { id: number; cmd: "navigateToMessage"; entryId: string }
   | { id: number; cmd: "extensionUiResponse"; response: ExtensionUiResponse }
   | { id: number; cmd: "shutdown" };
 
@@ -68,6 +70,8 @@ export interface AgentReplies {
   setThinkingLevel: null;
   setPoolConfig: null;
   earlierMessages: EarlierMessagesResult;
+  userMessages: { entryId: string; text: string }[];
+  navigateToMessage: { editorText: string | null };
   extensionUiResponse: null;
   shutdown: null;
 }

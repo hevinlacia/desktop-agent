@@ -86,6 +86,8 @@ export const agentClient = {
   models: () => call("agent_models"),
   /** 往前翻页拿更早的消息（REQ-346 首屏只渲染最近一页）。 */
   earlierMessages: (fromEnd: number, count: number) => call("agent_earlier_messages", { fromEnd, count }),
+  userMessages: () => call("agent_user_messages"),
+  navigateToMessage: (entryId: string) => call("agent_navigate_to_message", { entryId }),
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
   /** 当前 Agent 连接形态（本机 / 远程）。 */

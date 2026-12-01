@@ -1,4 +1,5 @@
 import { AlertTriangle, Image as ImageIcon, Info, Sparkles, User } from "lucide-react";
+import { useEffect, useState } from "react";
 import { cn, isTransientStreamError } from "@/lib/utils";
 import type { ChatMessage, ContentBlock } from "@shared/protocol";
 import { useAgentStore, type ToolExecution } from "@/stores/useAgentStore";
@@ -9,13 +10,63 @@ import { ToolCallCard } from "./ToolCallCard";
 interface MessageBubbleProps {
   message: ChatMessage;
   toolExec: Record<string, ToolExecution>;
+  /** 该 user 消息距最新的序号（0=最新一条）；存在才显示「编辑重发」（REQ-372）。 */
+  rewindFromNewest?: number;
+  /** 回退在运行/切换中禁用。 */
+  rewindDisabled?: boolean;
+  onRewind?: (indexFromNewest: number) => void;
 }
 
-export function MessageBubble({ message, toolExec }: MessageBubbleProps) {
+/** 用户消息的回退按钮（REQ-372）：双击确认——第一次点进入待确认态，3s 内再点才执行。 */
+function RewindButton({
+  indexFromNewest,
+  disabled,
+  onRewind,
+}: {
+  indexFromNewest: number;
+  disabled?: boolean;
+  onRewind?: (indexFromNewest: number) => void;
+}) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = window.setTimeout(() => setArmed(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [armed]);
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      title={disabled ? "运行/切换中不能回退" : armed ? "再点一次确认：这条消息之后（含本条）将移出上下文（数据保留在会话文件）" : "回退到这条消息之前，把文本放回输入框编辑重发"}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!armed) {
+          setArmed(true);
+          return;
+        }
+        setArmed(false);
+        onRewind?.(indexFromNewest);
+      }}
+      className={cn(
+        "shrink-0 rounded border px-1.5 py-0.5 text-[10px] opacity-0 transition group-hover/msg:opacity-100",
+        disabled
+          ? "cursor-not-allowed border-border-subtle text-ink-muted/40"
+          : armed
+            ? "border-danger/50 text-danger hover:bg-danger/10"
+            : "border-border-subtle text-ink-muted hover:bg-surface-sunken hover:text-ink",
+      )}
+    >
+      {armed ? "确认回退？" : "编辑重发"}
+    </button>
+  );
+}
+
+export function MessageBubble({ message, toolExec, rewindFromNewest, rewindDisabled, onRewind }: MessageBubbleProps) {
   switch (message.role) {
     case "user":
       return (
-        <div className="flex gap-2 px-1 py-2" data-role="user">
+        <div className="group/msg flex gap-2 px-1 py-2" data-role="user">
           <Avatar className="bg-accent-soft text-accent">
             <User size={12} />
           </Avatar>
@@ -28,6 +79,11 @@ export function MessageBubble({ message, toolExec }: MessageBubbleProps) {
               </span>
             )}
           </div>
+          {rewindFromNewest !== undefined && (
+            <div className="flex items-start pt-0.5">
+              <RewindButton indexFromNewest={rewindFromNewest} disabled={rewindDisabled} onRewind={onRewind} />
+            </div>
+          )}
         </div>
       );
 

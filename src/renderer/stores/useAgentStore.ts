@@ -127,6 +127,8 @@ interface AgentStore {
   send: (text: string, images?: WireImage[]) => Promise<void>;
   /** 重发对话里最后一条用户消息（上游断流等瞬态失败后的恢复动作，REQ-370）。 */
   resendLastUserMessage: () => Promise<void>;
+  /** 会话回退（REQ-372）：按渲染层 user 消息的「距最新序号」（0=最新一条）回退到它之前，文本回填草稿。 */
+  rewindToUserMessage: (indexFromNewest: number) => Promise<string | null>;
   /** 最近一条用户消息的图片原文（ChatMessage.images 只存数量，重发需要原文，REQ-370）。 */
   lastUserImages: WireImage[] | null;
   /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发（REQ-364）。 */
@@ -621,6 +623,20 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     } finally {
       set({ flushing: false });
     }
+  },
+
+  async rewindToUserMessage(indexFromNewest: number) {
+    // 渲染层已加载的 user 消息与 pi forking 列表「尾部对齐」（同源投影，最新一条都是最后一条），
+    // 因此倒序序号可直接对齐，规避重复文本/分页偏移的匹配歧义。
+    const list = await agentClient.userMessages();
+    const target = list[list.length - 1 - indexFromNewest];
+    if (!target) throw new Error("找不到对应的用户消息（可能已被分页截断，请先加载更早的消息）");
+    const r = await agentClient.navigateToMessage(target.entryId);
+    // navigateTree 换了会话投影：重新 hydrate，再把自己原文本回填输入框草稿（REQ-372 编辑重发）。
+    await get().refreshSession();
+    const editorText = r.editorText ?? target.text;
+    get().setDraft(editorText);
+    return editorText;
   },
 
   async resendLastUserMessage() {

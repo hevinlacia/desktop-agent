@@ -128,9 +128,28 @@ export function MessageList() {
         </button>
       )}
 
-      {all.map((m, i) => (
-        <MessageBubble key={`${m.timestamp}-${i}`} message={m} toolExec={toolExec} />
-      ))}
+      {(() => {
+        // 每条 user 消息的「距最新序号」（0=最新一条 user）：会话回退（REQ-372）用。
+        let userSeen = 0;
+        const rewindIdx = new Map<number, number>();
+        for (let i = all.length - 1; i >= 0; i--) {
+          const mm = all[i];
+          if (mm && mm.role === "user") {
+            rewindIdx.set(i, userSeen);
+            userSeen++;
+          }
+        }
+        return all.map((m, i) => (
+          <MessageBubble
+            key={`${m.timestamp}-${i}`}
+            message={m}
+            toolExec={toolExec}
+            rewindFromNewest={m.role === "user" ? rewindIdx.get(i) : undefined}
+            rewindDisabled={running || sessionBusy !== null}
+            onRewind={(idx: number) => void useAgentStore.getState().rewindToUserMessage(idx)}
+          />
+        ));
+      })()}
 
       {hasLive && (
         <div className="flex gap-2 px-1 py-2">

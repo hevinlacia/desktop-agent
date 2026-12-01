@@ -279,6 +279,8 @@ function createHandlers(): CommandHandlers {
     agent_switch_session: ({ sessionPath }) => agent.switchSession(sessionPath),
     agent_set_pool_config: ({ poolSize, idleSuspendMs }) => agent.setPoolConfig(poolSize, idleSuspendMs),
     agent_earlier_messages: ({ fromEnd, count }) => agent.earlierMessages(fromEnd, count),
+    agent_user_messages: () => agent.userMessages(),
+    agent_navigate_to_message: ({ entryId }) => agent.navigateToMessage(entryId),
     agent_stats: () => agent.stats(),
     agent_set_model: async ({ provider, modelId, persist }) => {
       await agent.setModel(provider, modelId, persist);

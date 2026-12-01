@@ -464,6 +464,13 @@ export class AgentHost {
       }
       case "earlierMessages":
         return this.earlierMessages(req.fromEnd, req.count);
+      case "userMessages":
+        // 会话回退选择器数据源（REQ-372）：当前会话全部用户消息（entryId + 文本，按会话顺序）。
+        return this.session.getUserMessagesForForking();
+      case "navigateToMessage":
+        // 回退到某条用户消息之前（同文件切分支，非破坏性；旧分支保留在会话文件里）。
+        if (this.session.isStreaming) throw new Error("正在运行，等本轮结束后再回退");
+        return this.session.navigateTree(req.entryId).then((r) => ({ editorText: r.editorText ?? null }));
       case "sessions":
         return this.sessions();
       case "sessionsAll":

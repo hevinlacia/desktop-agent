@@ -273,6 +273,13 @@ export class AgentProcess {
     return this.send<EarlierMessagesResult>((id) => ({ id, cmd: "earlierMessages", fromEnd, count }));
   }
 
+  userMessages() {
+    return this.send<{ entryId: string; text: string }[]>((id) => ({ id, cmd: "userMessages" }));
+  }
+  navigateToMessage(entryId: string) {
+    return this.send<{ editorText: string | null }>((id) => ({ id, cmd: "navigateToMessage", entryId }));
+  }
+
   switchSession(sessionPath: string) {
     return this.send<void>((id) => ({ id, cmd: "switchSession", sessionPath }));
   }

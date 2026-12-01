@@ -61,6 +61,8 @@ export const COMMANDS = [
   "agent_switch_session",
   "agent_set_pool_config",
   "agent_earlier_messages",
+  "agent_user_messages",
+  "agent_navigate_to_message",
   "agent_stats",
   "agent_set_model",
   "agent_set_thinking_level",
@@ -102,6 +104,10 @@ export interface CommandIO {
   agent_set_pool_config: { args: { poolSize: number; idleSuspendMs: number }; result: void };
   /** 会话消息往前翻页（REQ-346 首屏只渲染最近一页）。 */
   agent_earlier_messages: { args: { fromEnd: number; count: number }; result: EarlierMessagesResult };
+  /** 会话回退（REQ-372）：当前会话全部用户消息（entryId+文本，会话顺序）。 */
+  agent_user_messages: { args: null; result: { entryId: string; text: string }[] };
+  /** 回退到某条用户消息之前（同文件切分支），editorText 为该条文本（供编辑重发）。 */
+  agent_navigate_to_message: { args: { entryId: string }; result: { editorText: string | null } };
   agent_extension_ui_response: { args: { response: ExtensionUiResponse }; result: void };
   agent_sessions: { args: null; result: SessionSummary[] };
   /** 历史会话（REQ-346 修复轮二）：只扫现有分组的目录，不再全局扫描。 */

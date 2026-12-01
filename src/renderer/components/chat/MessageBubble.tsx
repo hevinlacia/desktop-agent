@@ -113,6 +113,8 @@ export function MessageBubble({ message, toolExec, rewindFromNewest, rewindDisab
     case "notice":
       // 上游瞬态断流（REQ-370）：给一键重发，省得用户手动重新输入长 prompt。
       const resendable = message.level === "error" && isTransientStreamError(message.text);
+      // 权限门禁放行提示（REQ-387）：给一键撤回，误放行后立刻收回本会话授权。
+      const gateAllowed = isGateSessionAllowNotice(message.text);
       return (
         <div
           className={cn(
@@ -135,6 +137,16 @@ export function MessageBubble({ message, toolExec, rewindFromNewest, rewindDisab
               className="shrink-0 rounded border border-danger/40 px-1.5 py-0.5 text-[10.5px] text-danger transition hover:bg-danger/10"
             >
               重发
+            </button>
+          )}
+          {gateAllowed && (
+            <button
+              type="button"
+              title="撤回本会话对该类命令的放行——之后同类命令会重新弹确认（已执行的命令无法追回）"
+              onClick={() => void useAgentStore.getState().send("/gate revoke")}
+              className="shrink-0 rounded border border-border-subtle px-1.5 py-0.5 text-[10.5px] text-ink-muted transition hover:bg-surface-raised hover:text-ink"
+            >
+              撤回放行
             </button>
           )}
         </div>
@@ -199,4 +211,12 @@ function Avatar({ children, className }: { children: React.ReactNode; className?
       {children}
     </div>
   );
+}
+
+/**
+ * 是否为「permission-gate 本会话放行」提示（REQ-387）：这类提示出现即说明刚授予了
+ * 同类命令的会话级豁免，给一个就地撤回入口。文案见 extension:permission-gate。
+ */
+function isGateSessionAllowNotice(text: string): boolean {
+  return /permission-gate:\s*本会话内放行同类命令/.test(text);
 }

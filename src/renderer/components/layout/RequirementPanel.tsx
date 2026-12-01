@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, ClipboardCheck, FileDiff, Loader2, RefreshCw, Rocket } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ClipboardCheck,
+  ExternalLink,
+  FileDiff,
+  Loader2,
+  RefreshCw,
+  Rocket,
+} from "lucide-react";
 import type { PanelRequirement, PanelRequirementBundle } from "@shared/protocol";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
@@ -145,6 +154,9 @@ export function RequirementPanel() {
   }
 
   const requirements = bundle?.requirements ?? [];
+  // REQ-386：选中卡片 = 右下角展示该卡信息；默认选主需求（bundle 已按 primary 优先排序）。
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedReq = requirements.find((r) => r.id === selectedId) ?? requirements[0] ?? null;
 
   return (
     <div className="flex w-60 shrink-0 flex-col border-l border-border-subtle bg-surface-sunken/40">
@@ -195,10 +207,18 @@ export function RequirementPanel() {
         )}
 
         {requirements.map((req) => (
-          <RequirementCard key={req.id} req={req} hubUrl={bundle?.hubUrl ?? ""} />
+          <RequirementCard
+            key={req.id}
+            req={req}
+            hubUrl={bundle?.hubUrl ?? ""}
+            selected={selectedReq?.id === req.id}
+            onSelect={() => setSelectedId(req.id)}
+          />
         ))}
       </div>
 
+      {/* 右下角：当前选中需求的关键信息（REQ-386，目前只有 ONES 编号，后续可扩展） */}
+      {selectedReq && <SelectedReqFooter req={selectedReq} />}
       {bundle?.ok && bundle.hubUrl && (
         <div className="truncate border-t border-border-subtle px-2 py-1 text-[10px] text-ink-muted/50">
           {bundle.hubUrl.replace(/^https?:\/\//, "")}
@@ -224,7 +244,17 @@ export function RequirementPanel() {
  * 链接经 target=_blank 走 window.ts 的 setWindowOpenHandler（isWebUrl 只放行 http(s)），
  * 渲染进程不自己开窗口。hubUrl 缺失/非法时退化为纯展示卡。
  */
-function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: string }) {
+function RequirementCard({
+  req,
+  hubUrl,
+  selected,
+  onSelect,
+}: {
+  req: PanelRequirement;
+  hubUrl?: string;
+  selected: boolean;
+  onSelect: () => void;
+}) {
   const url = requirementPageUrl(hubUrl ?? "", req.id);
   // REQ-366/371：需求视图（差异/审查/上线）挂主对话区（store.reqView），这里只 toggle + 高亮。
   const reqView = useAgentStore((s) => s.reqView);
@@ -237,18 +267,13 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
     <>
       <div className="flex items-center justify-between gap-1">
         <span
-          role={url ? "none" : "button"}
+          role="button"
           title={`点击复制编号 ${req.id}`}
-          onClick={
-            url
-              ? (e) => {
-                  // 整卡是链接：复制编号要拦住默认跳转
-                  e.preventDefault();
-                  e.stopPropagation();
-                  void navigator.clipboard?.writeText(req.id).catch(() => undefined);
-                }
-              : () => void navigator.clipboard?.writeText(req.id).catch(() => undefined)
-          }
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void navigator.clipboard?.writeText(req.id).catch(() => undefined);
+          }}
           className="truncate text-[11.5px] font-medium text-accent hover:underline"
         >
           {req.id}
@@ -264,32 +289,6 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
       </div>
       <div className="mt-1 line-clamp-3 text-[11px] leading-snug text-ink" title={req.title}>
         {req.title || "(无标题)"}
-      </div>
-      {/* ONES 关联（REQ-383）：绑定了显示编号（hover 看原文，点击复制），未绑定灰字提示 */}
-      <div
-        className="mt-0.5 flex items-center gap-1 text-[10px] leading-none"
-        title={req.onesRef?.raw ?? "未绑定 ONES 任务（在面板需求页或 meta.md 的 ones: 字段登记）"}
-        onClick={
-          req.onesRef?.raw
-            ? (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                void navigator.clipboard?.writeText(req.onesRef!.raw ?? "").catch(() => undefined);
-              }
-            : undefined
-        }
-      >
-        {req.onesRef?.label ? (
-          <>
-            <span className="shrink-0 text-ink-muted/60">ONES</span>
-            <span className="shrink-0 text-ink">{req.onesRef.label}</span>
-            {req.onesRef.title && (
-              <span className="min-w-0 truncate text-ink-muted/50">{req.onesRef.title}</span>
-            )}
-          </>
-        ) : (
-          <span className="text-ink-muted/40">ONES 未绑定</span>
-        )}
       </div>
       <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted/60">
         <span className="min-w-0 truncate">{req.project ?? ""}</span>
@@ -349,32 +348,49 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
             <Rocket size={9} />
             上线
           </span>
+          {/* 跳转网页（REQ-386）：卡片本身只负责选中，跳转收敛到这个显式按钮 */}
+          {url && (
+            <a
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              title={`在面板网页打开 ${req.id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-sunken hover:text-ink"
+            >
+              <ExternalLink size={9} />
+              跳转
+            </a>
+          )}
           <span>{formatUpdated(req.updatedAt)}</span>
         </span>
       </div>
     </>
   );
 
-
-
-  if (!url) {
-    return (
-      <div className="mb-1 rounded-md border border-border-subtle bg-surface px-2 py-1.5">
-        {body}
-      </div>
-    );
-  }
+  // REQ-386 交互改版：整卡 = 选中（右下角展示该卡信息），不再直接跳网页；
+  // 跳网页收敛到显式「跳转」按钮（迭代方向：web 操作尽量搬进 desktop agent）。
   return (
-    <div className="relative">
-      <a
-        href={url}
-        target="_blank"
-        rel="noreferrer"
-        title={`在面板打开 ${req.id}`}
-        className="mb-1 block rounded-md border border-border-subtle bg-surface px-2 py-1.5 transition hover:border-accent/40 hover:bg-surface-raised"
-      >
-        {body}
-      </a>
+    <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      title={selected ? `已选中 ${req.id}（右下角展示该需求信息）` : `选中 ${req.id}（右下角展示该需求信息）`}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
+      className={cn(
+        "mb-1 cursor-pointer rounded-md border px-2 py-1.5 transition",
+        selected
+          ? "border-accent/50 bg-accent-soft/40 ring-1 ring-inset ring-accent/25"
+          : "border-border-subtle bg-surface hover:border-accent/30 hover:bg-surface-raised",
+      )}
+    >
+      {body}
     </div>
   );
 }
@@ -382,3 +398,85 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
 /** 供外部（如未来托盘菜单）复用的状态色判断。 */
 export { statusClass, formatUpdated };
 export type { PanelRequirement };
+
+/**
+ * 卡片底部的 ONES 关联行（REQ-383/384）。
+ *
+ * - 绑定：`ONES JTYC-1348772` 可点击复制编号（点击后短暂显示「已复制」），hover 提示给原文全文；
+ * - 未绑定：灰字「ONES 未绑定」，提示去面板需求页 / meta.md 的 `ones:` 登记；
+ * - 兜底：旧版 hub 只回 `ones` 原文不回 structured onesRef 时，前端从原文里取编号与标题。
+ */
+function SelectedReqFooter({ req }: { req: PanelRequirement }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(t);
+  }, [copied]);
+
+  const label = req.onesRef?.label || deriveOnesLabel(req.ones);
+  const taskTitle = req.onesRef?.title || deriveOnesTitle(req.ones, label);
+  const raw = req.onesRef?.raw || req.ones || "";
+  if (!label) {
+    return (
+      <div
+        className="flex items-center border-t border-border-subtle px-2 py-1 text-[10px] leading-none text-ink-muted/40"
+        title={`${req.id} 未绑定 ONES：在面板需求页「ONES 关联」或 meta.md 的 ones: 字段登记`}
+      >
+        ONES 未绑定
+      </div>
+    );
+  }
+  return (
+    <div
+      className="flex min-w-0 items-center gap-1 border-t border-border-subtle px-2 py-1 text-[10px] leading-none"
+      title={raw || label}
+    >
+      <span className="shrink-0 text-ink-muted/60">ONES</span>
+      <span
+        role="button"
+        title={copied ? "已复制" : `点击复制 ONES 编号 ${label}${taskTitle ? ` · ${taskTitle}` : ""}`}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void navigator.clipboard
+            ?.writeText(label)
+            .then(() => setCopied(true))
+            .catch(() => undefined);
+        }}
+        className={cn(
+          "shrink-0 cursor-pointer rounded px-0.5 transition hover:bg-surface-sunken",
+          copied ? "text-emerald-400" : "text-ink hover:underline",
+        )}
+      >
+        {copied ? "已复制" : label}
+      </span>
+      {taskTitle && <span className="min-w-0 truncate text-ink-muted/50">{taskTitle}</span>}
+    </div>
+  );
+}
+
+/** 从 ONES 原文（"JTYC-1348772 标题\n链接"）里取编号；取不到返回空。 */
+function deriveOnesLabel(ones?: string | null): string {
+  if (!ones) return "";
+  const m = ones.match(/\b[A-Za-z]{2,6}\d*-\d+\b/);
+  if (m) return m[0];
+  const url = ones.match(/\/issue\/([^/?#\s]+)/);
+  return url?.[1] ?? "";
+}
+
+/** 从 ONES 原文里取任务标题（首行去掉编号与链接后剩下的部分）。 */
+function deriveOnesTitle(ones: string | null | undefined, label: string): string {
+  if (!ones) return "";
+  const firstLine = ones.split("\n")[0] ?? "";
+  return firstLine
+    .replace(label, "")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(new RegExp(rawRegexEscape(label), "g"), "")
+    .trim();
+}
+
+/** 简单转义（标题清洗里拼正则用）。 */
+function rawRegexEscape(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

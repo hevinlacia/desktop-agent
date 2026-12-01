@@ -91,6 +91,7 @@ interface RequirementPayload {
     project?: string;
     category?: string;
     updatedAt?: number;
+    ones?: string | null;
     onesRef?: {
       raw?: string;
       url?: string | null;
@@ -135,6 +136,7 @@ export function summarize(
       ...(asString(req.project) ? { project: asString(req.project)! } : {}),
       ...(asString(req.category) ? { category: asString(req.category)! } : {}),
       ...(typeof req.updatedAt === "number" ? { updatedAt: req.updatedAt } : {}),
+      ...(asString(req.ones) ? { ones: asString(req.ones)! } : {}),
       ...(onesRaw
         ? {
             onesRef: {

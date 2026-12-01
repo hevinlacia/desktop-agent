@@ -326,6 +326,8 @@ export interface PanelRequirement {
   project?: string;
   category?: string;
   updatedAt?: number;
+  /** ONES 原文（meta.md ones: 字段；旧版 hub 只给这个，作为 onesRef 缺失时的兜底，REQ-384）。 */
+  ones?: string | null;
   /** ONES 结构化关联（hub 从 meta.md ones: 派生，REQ-383）；未绑定为 null/缺省。 */
   onesRef?: {
     raw?: string;

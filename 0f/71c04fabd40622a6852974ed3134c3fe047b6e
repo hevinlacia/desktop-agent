@@ -1,0 +1,41 @@
+src/shared/protocol.ts
+  a8e41a59c8fa7660 329-336
+src/renderer/components/layout/RequirementPanel.tsx
+  a8e41a59c8fa7660 268-283,286-293
+  4de087bad7ff839b 284-285
+src/main/panel-client.ts
+  a8e41a59c8fa7660 129-130,138-148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "0f71c04fabd40622a6852974ed3134c3fe047b6e",
+  "prompts": {
+    "4de087bad7ff839b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22f8e-12ea-705c-a5eb-f7cd9213ddf0",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 2,
+      "total_deletions": 2,
+      "accepted_lines": 2,
+      "overriden_lines": 0
+    },
+    "a8e41a59c8fa7660": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a230ed-e321-75c8-b158-3c40dc6df689",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 47,
+      "total_deletions": 0,
+      "accepted_lines": 45,
+      "overriden_lines": 0
+    }
+  }
+}

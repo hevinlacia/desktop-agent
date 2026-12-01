@@ -326,6 +326,14 @@ export interface PanelRequirement {
   project?: string;
   category?: string;
   updatedAt?: number;
+  /** ONES 结构化关联（hub 从 meta.md ones: 派生，REQ-383）；未绑定为 null/缺省。 */
+  onesRef?: {
+    raw?: string;
+    url?: string | null;
+    label?: string;
+    numericId?: string | null;
+    title?: string | null;
+  } | null;
 }
 
 /** 当前会话绑定的需求集合。 */

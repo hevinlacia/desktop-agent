@@ -91,6 +91,13 @@ interface RequirementPayload {
     project?: string;
     category?: string;
     updatedAt?: number;
+    onesRef?: {
+      raw?: string;
+      url?: string | null;
+      label?: string;
+      numericId?: string | null;
+      title?: string | null;
+    } | null;
   };
 }
 
@@ -119,6 +126,8 @@ export function summarize(
     const id = asString(req.id);
     if (!id || seen.has(id)) continue;
     seen.add(id);
+    // ONES 关联（REQ-383）：hub 派生的结构化 onesRef，未绑定为 null。
+    const onesRaw = isRecord(req.onesRef) ? req.onesRef : null;
     out.push({
       id,
       title: asString(req.title) ?? "",
@@ -126,6 +135,17 @@ export function summarize(
       ...(asString(req.project) ? { project: asString(req.project)! } : {}),
       ...(asString(req.category) ? { category: asString(req.category)! } : {}),
       ...(typeof req.updatedAt === "number" ? { updatedAt: req.updatedAt } : {}),
+      ...(onesRaw
+        ? {
+            onesRef: {
+              raw: asString(onesRaw.raw),
+              url: asString(onesRaw.url) || null,
+              label: asString(onesRaw.label),
+              numericId: asString(onesRaw.numericId) || null,
+              title: asString(onesRaw.title) || null,
+            },
+          }
+        : {}),
     });
   }
   out.sort((a, b) => {

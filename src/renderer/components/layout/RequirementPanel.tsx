@@ -265,6 +265,32 @@ function RequirementCard({ req, hubUrl }: { req: PanelRequirement; hubUrl?: stri
       <div className="mt-1 line-clamp-3 text-[11px] leading-snug text-ink" title={req.title}>
         {req.title || "(无标题)"}
       </div>
+      {/* ONES 关联（REQ-383）：绑定了显示编号（hover 看原文，点击复制），未绑定灰字提示 */}
+      <div
+        className="mt-0.5 flex items-center gap-1 text-[10px] leading-none"
+        title={req.onesRef?.raw ?? "未绑定 ONES 任务（在面板需求页或 meta.md 的 ones: 字段登记）"}
+        onClick={
+          req.onesRef?.raw
+            ? (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void navigator.clipboard?.writeText(req.onesRef!.raw ?? "").catch(() => undefined);
+              }
+            : undefined
+        }
+      >
+        {req.onesRef?.label ? (
+          <>
+            <span className="shrink-0 text-ink-muted/60">ONES</span>
+            <span className="shrink-0 text-ink">{req.onesRef.label}</span>
+            {req.onesRef.title && (
+              <span className="min-w-0 truncate text-ink-muted/50">{req.onesRef.title}</span>
+            )}
+          </>
+        ) : (
+          <span className="text-ink-muted/40">ONES 未绑定</span>
+        )}
+      </div>
       <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted/60">
         <span className="min-w-0 truncate">{req.project ?? ""}</span>
         <span className="flex shrink-0 items-center gap-1">

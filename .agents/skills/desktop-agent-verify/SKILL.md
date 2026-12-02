@@ -1,81 +1,120 @@
 ---
 name: desktop-agent-verify
-description: "desktop-agent（Electron 桌面端）开发验证统一流程：静态检查、隔离新实例启动、CDP DOM 断言、窗口截图、热部署到用户正在跑的 just dev 实例、安全清理。 触发词：desktop agent 验证、desktop-agent 测试、隔离实例、新实例验证、启动隔离实例、CDP 断言、热部署、just dev 实例、HMR 生效确认、窗口截图对比、测试 ok 部署到我的实例。"
+description: "desktop-agent（Electron 桌面端）开发→验证→交付统一流程：三层生效模型（renderer HMR / main+agent 重启 / pi 扩展重启会话）、静态门禁、隔离实例 + CDP DOM 断言、截图取证、热部署到用户 just dev 实例、安全清理、症状速查、Electron 宿主与 pi 的关系、产品 UI 约定。 触发词：desktop agent 开发、desktop-agent 验证、隔离实例、CDP 断言、HMR 生效确认、改完没生效、subagent 在桌面端、Electron 宿主 pi、窗口截图、热部署到我的实例、UI 改版约定。"
 allowed-tools: ["bash", "read", "write", "edit"]
 ---
 
-# Desktop Agent 验证流程（隔离实例 + CDP + 热部署）
+# Desktop Agent 开发 + 验证流程
 
-用于：desktop-agent 仓库改完代码后的验证与部署——不动用户正在跑的实例，用独立 userData 起新实例做 UI 断言，通过后靠 dev 模式 HMR 热部署到用户实例。
+用于：desktop-agent 仓库的**任何改动**从落地到取证——判断改动落在哪个进程层、需要怎么重启、
+用什么方式证明它真的生效、怎么不打扰用户正在跑的实例。
 
-适用：改了 renderer/主进程代码要真机验证；用户要求「测试 ok 后热部署到我正在用的实例」；需要截图取证 UI 变化；验证后要干净清理测试实例。
+适用：改 renderer/主进程/agent/pi 扩展后要真机验证；用户说「没生效」「点了没反应」「UI 不对」要定位；
+需要截图取证；测试通过后热部署到用户实例。
 
-不适用：纯单测/类型检查跑绿即可的纯逻辑改动（直接跑静态检查即可，不必起实例）；打包发行（`just package`）；smoke 端到端自检（`just smoke`，见 docs/testing.md）。
+不适用：纯逻辑单测/类型检查跑绿即可的改动（跑静态检查就够）；打包发行（`just package`）；
+pi 扩展存储本身的治理（那是 agent-panel / hub store 的 skill）。
 
 ## Trigger
 
-- 「验证一下改动」「测试 ok 后热部署到我的实例」「起个新实例测试」
-- 「用隔离实例看看 UI」「CDP 断言一下」「截个图确认」
-- 开发 desktop-agent 需求的自测阶段（REQ 流水线「自测中」）
+- 「验证一下」「测试 ok 后热部署到我的实例」「起个隔离实例」
+- 「改完怎么没生效」「这个按钮点了没反应」「为什么显示旧数据」
+- 「desktop agent 里 subagent 跑不起来」「Electron 里跑 pi」
+- 「UI 上调整一下布局/信息」——先读 `references/ui-conventions.md` 再动手
+
+## 0. 先判层（30 秒，能省一小时）
+
+| 改了 | 生效方式 | 副作用 |
+|---|---|---|
+| `src/renderer/**` | HMR 秒级 | 用户实例保存即变 |
+| `src/shared/**` | renderer 热更 / agent+main 需重启 | 只改协议最易漏重启 |
+| `src/main/**`、`src/agent/**` | electron-vite 重启主进程 + 重新 fork agent | **用户实例闪断、会话恢复中** |
+| `~/.pi/agent/extensions/**` | **重启 pi 会话** | 没重启就看不到任何效果 |
+
+细节与"批量写入纪律"（连续保存 main/agent 会把用户实例反复重启、撞中间态点不动）见
+`references/reload-layers.md`。
 
 ## 核心流程（五步）
 
-### 1. 静态检查（门禁纪律，两次事故教训）
+### 1. 静态门禁（不允许管道吞退码）
 
 ```bash
-cd /home/hevin/Developer/tools/desktop-agent && just typecheck; echo "TYPECHECK_EXIT=$?"
-cd /home/hevin/Developer/tools/desktop-agent && bun run test 2>&1 | grep -E "Test Files|Tests "; ec=${PIPESTATUS[0]}; echo "VITEST_EXIT=$ec"
+bash "$(skill-path tools/desktop-agent-verify)/scripts/verify-static.sh"
 ```
 
-**红线**：门禁命令严禁 `| tail -1 && ...` 这类链——管道退出码取的是 tail/grep 的，报错会被吞掉带病合入（REQ-352 两次踩坑，其中一次打挂用户侧栏）。必须独立链首跑并显式判 `$?` / `${PIPESTATUS[0]}`；输出 grep 只作展示不作判定。
+内部 = `just typecheck` + `bun run test`，各自独立判退码（历史事故：`| tail -1 &&` 吞掉 typecheck 失败，
+带病合入打挂用户侧栏）。手工跑也必须 `$?` / `${PIPESTATUS[0]}`。
 
-### 2. 启动隔离实例（不碰用户实例）
+### 2. 启动隔离实例
 
 ```bash
 bash "$(skill-path tools/desktop-agent-verify)/scripts/launch-isolated.sh" --copy-config
 ```
 
-- 默认 `just build` 后以 `DESKTOP_AGENT_USERDATA=tmp/isolated-userdata` + `DESKTOP_AGENT_REMOTE_DEBUG_PORT=9223` 启动（单实例锁按 userData 计算，与用户实例互不干扰）。
-- `--copy-config` 拷贝用户真实 `~/.config/desktop-agent/config.json` 进隔离 userData，复现同款分组/打开会话（长标题场景就是这么复现的）。
-- 输出打印：端口、页面 webSocketDebuggerUrl、PID、日志路径。CDP 连不上会引导排查，退出码：0 成功 / 2 环境或端口问题 / 3 等待超时。
-- **冷启动耐心**：会话名字索引要 15s 去抖 + 全量解析（WMS 目录约 10s），行名从编号变真名要等日志「会话名字索引已就绪」；断言前先等它。
+- 独立 userData（`tmp/isolated-userdata`）+ CDP 端口 9223，不动用户实例。
+- `--copy-config` 拷用户 config 复现同款分组/打开会话；会话文件在 `~/.pi/agent/sessions/` 是全局共享的（只读扫描安全）。
+- **冷启动耐心**：会话名字索引 15s 去抖 + 全量解析（~10s），断言前等日志「会话名字索引已就绪」。
 
-### 3. CDP DOM 断言
+### 3. CDP 断言（看 `references/cdp-assertions.md`）
+
+一行式求值：
 
 ```bash
-bun "$(skill-path tools/desktop-agent-verify)/scripts/cdp-eval.ts" --eval '(()=>{ ... return {...}; })()'
+bun "$(skill-path tools/desktop-agent-verify)/scripts/cdp-eval.ts" --eval '(()=>{ ... })()'
 ```
 
-- 通用求值器：任意 JS 表达式在页面里执行，返回 JSON；`--reload` 先刷新页面（配合 localStorage 种子数据），`--wait-ms` 等渲染。
-- 侧栏会话行的定位锚：`[data-session-row]`（label span 含 `truncate` class，subtitle span 含 `text-[9.5px]` class）。
-- 需要伪造行名时走真实输入路径：`localStorage.setItem('desktop-agent:session-names', JSON.stringify({路径: 名字}))` 后 `--reload`（labelOf 的缓存优先级：扫描名 → localStorage 缓存 → 绑定需求 → id 前缀）。
-- 断言脚本模式参考 `references/flow.md` 里的完整示例（含 duplicated/labelClipped 断言写法）。
+复杂交互（点开弹窗 → 等加载 → 输入 → 截图）用 `scripts/cdp-session.ts`，**别再手写 WebSocket 样板**：
+
+```ts
+import { open } from "<skill>/scripts/cdp-session.ts";
+const cdp = await open();
+await cdp.waitFor('[data-role="subagent-view"]');
+await cdp.click('[data-role="subagent-view"]');
+await cdp.waitUntil('document.body.innerText.includes("2 轮")');
+await cdp.shot("/tmp/x.png");
+cdp.close();
+```
+
+它内置了最容易踩的四件事：焦点模拟（后台窗口）、截图 `result.data`、`exceptionDetails` 抛错、轮询等待。
+其它要点：返回 `JSON.stringify({...})` 不要靠 `String()`；新写的 UI 顺手加 `data-role="xxx"` 锚点。
 
 ### 4. 截图取证
 
-窗口级截图走 `linux-desktop-screenshot` skill（`desktop_shot.py --list` 找 UUID → `--uuid` 截取；desktop-agent 窗口通常有两个：1080x720 是隔离实例，用户实例尺寸更大且标 ACT）。截完必须 `read` 回读确认内容。隔离实例窗口最小化时截不到——保持它开着或改走 CDP `Page.captureScreenshot`。
+`linux-desktop-screenshot` skill（`--list` 找 UUID → `--uuid`）。或 CDP `Page.captureScreenshot`。
+**截完必须 `read` 回读**，不看图不算取证。
 
-### 5. 热部署到用户实例 + 清理 + 提交卫生
-
-- **用户实例是 `just dev`（electron-vite dev）**：渲染进程改动 HMR 自动生效、主进程改动自动重启——`src/` 保存即热部署，无需额外动作。反向警告：**用户正在跑实例时，任何 src/ 保存都立刻影响其界面**，实验性代码不要在用户实例活跃时随手保存。
-- 验证完清理：
+### 5. 清理与交付
 
 ```bash
 bash "$(skill-path tools/desktop-agent-verify)/scripts/stop-isolated.sh"
 ```
 
-  安全停止隔离实例（用户实例有硬保护，见脚本头注释）并 `trash-put` 测试 userData。**不要** `pkill -f <子串>`（会自杀：cmdline 含 pattern）也不要只杀 bun 父进程（electron 树不会跟着死，会被反复拉起）——细节见 references/flow.md「杀实例的正确姿势」。
-- 提交卫生：`git commit` 后必须 `git status --short` 复核，`??` 里出现 `.ts`/`.test.ts` 源文件要确认归属——历史上构建入口 `session-index.ts` 和单测文件被遗漏过（fresh clone 会挂）。
+清理后 `pgrep -f "isolated[-]userdata" | wc -l` 必须为 0（不要 `pkill -f <子串>`：会自杀）。
+交付前 `git status --short` 复核未跟踪的 `.ts`/`.test.ts` 源文件。
 
 ## Required Checks
 
-- [ ] 静态检查独立链首跑、显式判退码（严禁管道吞错）
-- [ ] 隔离实例断言前等「会话名字索引已就绪」日志（否则行名全是编号）
-- [ ] CDP 断言与截图双确认（DOM 是事实，截图是观感）
-- [ ] 用户实例验证用窗口截图回读确认，不断言「应该已生效」
-- [ ] 清理后 `pgrep -f "isolated[-]userdata"` 确认 0 残留，用户实例进程无恙
-- [ ] commit 后 `git status --short` 复核未跟踪源文件
+- [ ] 静态门禁独立链首跑、显式判退码
+- [ ] 明确回答「这次改动需要 HMR / 重启 just dev / 重启 pi 会话」并在汇报里写出来
+- [ ] 隔离实例断言过（DOM 数据 + 截图回读双确认）
+- [ ] 有一条**正向对照**（该出现时仍然出现），不只有"不该出现"的负向断言
+- [ ] 验证过程没有污染全局状态（settings.json、真实 hub 数据）——写完就核对并恢复
+- [ ] 清理 0 残留，用户实例没被打断
+- [ ] 需求 notes 写清：根因 / 改动点 / 验证证据 / 生效条件
+
+## 参考文档
+
+| 文件 | 内容 |
+|---|---|
+| `references/reload-layers.md` | 三层生效模型、批量写入纪律、常见误判 |
+| `references/cdp-assertions.md` | CDP 断言配方、稳定选择器、交互驱动、采样策略 |
+| `references/electron-pi-runtime.md` | Electron 宿主与 pi 的进程关系、「再起一个 pi」的正确姿势（subagent 事故） |
+| `references/debug-playbook.md` | 症状 → 病因速查表（真实事故，含 REQ 号可回溯） |
+| `references/ui-conventions.md` | 产品定位与 UI 约定（右栏/左栏/主区职责、交互偏好） |
+| `references/flow.md` | 完整流程时间线、断言脚本样例、杀实例的正确姿势 |
 
 ## Final Response
 
-汇报：改了什么（commit）、静态检查结果（明确退码）、隔离实例断言结论（关键 DOM 数据）、两张截图路径（隔离 + 用户实例）、清理状态；如有顺带发现（独立缺口）注明已记事件、不在本次范围。
+汇报四件事：**改了什么**（commit + 影响层）、**门禁结果**（明确退码与测试数）、
+**验证证据**（关键 DOM 数据 + 截图路径）、**生效条件**（HMR / 重启 just dev / 重启 pi 会话）。
+若有顺带发现但不在本次范围，记一条事件而不是夹带修改。

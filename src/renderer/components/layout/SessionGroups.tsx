@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type { AppConfig, SessionGroup } from "@shared/protocol";
-import { activeGroup, addGroup, closeSession, ensureGroups, filterSessions, groupRunState, historySessions, openSession, removeGroup, renameGroup, setActiveGroup, type GroupState } from "@shared/session-groups";
+import { activeGroup, addGroup, closeSession, ensureGroups, filterSessions, groupRunState, historySessions, openSession, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
@@ -211,7 +211,15 @@ export function SessionGroups() {
   const closeInApp = useCallback(
     async (path: string) => {
       if (!state || !group) return;
+      // 关掉前先记归属（REQ-408）：会话 header 的 cwd 未必等于它所属项目，
+      // 恢复历史会话时靠这条记忆回到原分组，而不是按 cwd 猜。
       const next = closeSession(state, group.id, path);
+      // 记忆也要落盘：persist 内部会重新读 base 再合并，所以先写进 config 再 persist 一次。
+      const base = await configClient.get();
+      await configClient.set({
+        ...base,
+        sessionGroupMemory: rememberSessionGroup(base.sessionGroupMemory, path, group.id),
+      });
       await persist(next);
       // 关掉的是当前会话：切到还开着的第一个；本组空了不自动新建（分组允许为空，
       // 与切空分组的语义一致 REQ-358），切到其他分组第一个开着的会话；全局都空才新建兜底。

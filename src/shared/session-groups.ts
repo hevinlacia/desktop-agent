@@ -115,6 +115,50 @@ export function closeSession(state: GroupState, groupId: string, sessionPath: st
   };
 }
 
+/** 记忆上限：只记最近这么多个会话的归属（LRU 由写入顺序保证）。 */
+export const SESSION_GROUP_MEMORY_MAX = 200;
+
+/** 记录一个会话的归属分组（REQ-408）：超出上限丢最早记的那批。 */
+export function rememberSessionGroup(
+  memory: Record<string, string> | undefined,
+  sessionPath: string,
+  groupId: string,
+): Record<string, string> {
+  const next: Record<string, string> = { ...(memory ?? {}) };
+  // 重插到末尾 = 最近使用
+  delete next[sessionPath];
+  next[sessionPath] = groupId;
+  const keys = Object.keys(next);
+  if (keys.length > SESSION_GROUP_MEMORY_MAX) {
+    for (const key of keys.slice(0, keys.length - SESSION_GROUP_MEMORY_MAX)) delete next[key];
+  }
+  return next;
+}
+
+/**
+ * 决定一个会话应该归到哪个分组（REQ-408）。优先级：
+ * 1. 它现在已经登记在某个分组的打开清单里 → 就在那儿；
+ * 2. 归属记忆里记过分组且该分组仍存在 → 用它（用户关掉再恢复时回到原组）；
+ * 3. cwd 前缀匹配（老会话只有这条）；
+ * 4. 都没有 → undefined（调用方决定新建组还是留在激活组）。
+ */
+export function resolveGroupForSession(
+  state: GroupState,
+  sessionPath: string,
+  sessionCwd: string | undefined,
+  memory: Record<string, string> | undefined,
+): SessionGroup | undefined {
+  for (const group of state.groups) {
+    if ((state.openSessions[group.id] ?? []).includes(sessionPath)) return group;
+  }
+  const remembered = memory?.[sessionPath];
+  if (remembered) {
+    const hit = state.groups.find((g) => g.id === remembered);
+    if (hit) return hit;
+  }
+  return matchGroupForCwd(state.groups, sessionCwd);
+}
+
 /** 把某分组里指向已不存在文件的会话剔掉（应用启动对账用）。 */
 export function pruneMissing(
   state: GroupState,

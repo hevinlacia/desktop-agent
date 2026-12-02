@@ -24,7 +24,7 @@ import type {
   WireImage,
 } from "@shared/protocol";
 import { agentClient, cachedCommands, configClient } from "@/services/agentClient";
-import { addGroup, ensureGroups, matchGroupForCwd, openSession } from "@shared/session-groups";
+import { addGroup, ensureGroups, openSession, rememberSessionGroup, resolveGroupForSession } from "@shared/session-groups";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
 export interface LiveBlock {
@@ -1142,7 +1142,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       const list = await agentClient.sessionsAll(cwds).catch(() => []);
       summaryCwd = list.find((s) => s.path === path)?.cwd;
     }
-    const target = matchGroupForCwd(st.groups, summaryCwd);
+    // 归属优先级（REQ-408）：已登记组 > 归属记忆 > cwd 前缀 > 新建组。
+    // 只按 cwd 推断会把"cwd 是 app 目录"的 WMS 会话恢复进 tools 组（真实故障）。
+    const target = resolveGroupForSession(st, path, summaryCwd, cfg.sessionGroupMemory);
     let groupId: string;
     let nextGroups = st.groups;
     if (target) {
@@ -1195,6 +1197,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         groups: next.groups,
         activeGroupId: next.activeGroupId,
         openSessions: next.openSessions,
+        // 归属记忆（REQ-408）：关掉再恢复要回到这个组，而不是按 cwd 猜
+        sessionGroupMemory: rememberSessionGroup(cfg.sessionGroupMemory, file, group.id),
       });
     } catch {
       // 登记失败不影响当前对话；下次新建/切换会再登记。

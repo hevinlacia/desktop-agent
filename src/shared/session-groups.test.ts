@@ -11,7 +11,10 @@ import {
   labelForPath,
   openSession,
   pruneMissing,
+  rememberSessionGroup,
   removeGroup,
+  resolveGroupForSession,
+  SESSION_GROUP_MEMORY_MAX,
   renameGroup,
   setActiveGroup,
   type GroupState,
@@ -239,5 +242,57 @@ describe("groupRunState（REQ-360 分组聚合状态）", () => {
 
   it("空组恒为 null（不会误显示）", () => {
     expect(groupRunState([], { "/s/a": st(true, true) })).toBeNull();
+  });
+});
+
+describe("resolveGroupForSession（REQ-408）", () => {
+  const groups = [
+    { id: "tools", label: "tools", path: "/home/hevin/Developer/tools" },
+    { id: "wms", label: "WMS", path: "/home/hevin/Developer/company/云仓/WMS" },
+  ];
+  const state = { groups, activeGroupId: "tools", openSessions: { tools: [] as string[], wms: [] as string[] } };
+
+  it("已登记在某组 → 用它（即使 cwd 指向别的组）", () => {
+    const st = { ...state, openSessions: { tools: [], wms: ["/s/a.jsonl"] } };
+    // cwd 是 app 目录（tools 前缀），但已登记在 WMS
+    expect(resolveGroupForSession(st, "/s/a.jsonl", "/home/hevin/Developer/tools/desktop-agent", {})?.id).toBe("wms");
+  });
+
+  it("没登记但记忆里有 → 按记忆回到原组", () => {
+    expect(
+      resolveGroupForSession(state, "/s/b.jsonl", "/home/hevin/Developer/tools/desktop-agent", { "/s/b.jsonl": "wms" })?.id,
+    ).toBe("wms");
+  });
+
+  it("记忆指向已删除的分组时退回 cwd 匹配", () => {
+    expect(
+      resolveGroupForSession(state, "/s/c.jsonl", "/home/hevin/Developer/company/云仓/WMS/x", { "/s/c.jsonl": "gone" })?.id,
+    ).toBe("wms");
+  });
+
+  it("既没登记也没记忆 → 按 cwd 前缀", () => {
+    expect(resolveGroupForSession(state, "/s/d.jsonl", "/home/hevin/Developer/tools/x", {})?.id).toBe("tools");
+  });
+
+  it("都没有 → undefined", () => {
+    expect(resolveGroupForSession(state, "/s/e.jsonl", "/tmp/elsewhere", {})).toBeUndefined();
+  });
+});
+
+describe("rememberSessionGroup（REQ-408）", () => {
+  it("写入并覆盖旧值", () => {
+    const m1 = rememberSessionGroup(undefined, "/s/a.jsonl", "wms");
+    expect(m1).toEqual({ "/s/a.jsonl": "wms" });
+    const m2 = rememberSessionGroup(m1, "/s/a.jsonl", "tools");
+    expect(m2["/s/a.jsonl"]).toBe("tools");
+    expect(Object.keys(m2)).toHaveLength(1);
+  });
+
+  it("超过上限丢最早的", () => {
+    let m: Record<string, string> = {};
+    for (let i = 0; i < SESSION_GROUP_MEMORY_MAX + 5; i++) m = rememberSessionGroup(m, `/s/${i}.jsonl`, "wms");
+    expect(Object.keys(m)).toHaveLength(SESSION_GROUP_MEMORY_MAX);
+    expect(m["/s/0.jsonl"]).toBeUndefined();
+    expect(m[`/s/${SESSION_GROUP_MEMORY_MAX + 4}.jsonl`]).toBe("wms");
   });
 });

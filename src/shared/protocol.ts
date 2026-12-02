@@ -298,6 +298,16 @@ export interface AppConfig {
   /** 每个分组「打开」的会话（session 文件路径，最近活跃在前）；不在清单里的进历史会话。 */
   openSessions: Record<string, string[]>;
   /**
+   * 会话归属记忆（REQ-408）：会话文件 → 它上次所在的分组 id。
+   *
+   * 为什么需要：分组是"工作目录"，但会话文件头里记的 cwd 未必等于用户心里的项目
+   * （实测：一堆 WMS 需求的会话 header cwd 是 `/home/…/tools/desktop-agent`）。
+   * 只按 cwd 推断归属，恢复历史会话就会落到 tools 组。这里记住"关掉时它在哪个组"，
+   * 恢复时优先用它，cwd 只作为没有记忆时的兜底。
+   * 上限由应用侧裁剪（只保留最近若干条），无记忆的会话不受影响。
+   */
+  sessionGroupMemory?: Record<string, string>;
+  /**
    * 会话常驻池大小（REQ-346）：最近用过的会话各持一个完整运行时驻留后台，池内切换瞬时。
    * 内存代价与池大小成正比，闲置挂起负责实际占用收敛。
    */

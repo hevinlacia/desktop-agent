@@ -725,7 +725,24 @@ export class AgentHost {
   }
 
   /** 新建会话（界面、托盘、扩展都走这里）：新会话用 pi settings 的默认模型（pi 原生行为，REQ-356）。 */
+  /**
+   * 新建会话。
+   *
+   * 两条路径（REQ-407）：
+   * - 当前会话**空闲**：照旧在同一个 runtime 上 `newSession()`（最省成本）；
+   * - 当前会话**正在跑**：另起一个 runtime 承载新会话，让上一条继续跑完。
+   *   旧实现无条件 `runtime.newSession()`，pi 会把当前 runtime 的会话换掉并 abort 在跑的
+   *   请求——用户看到的就是「每开一个新会话，上一个会话就停止并报错 This operation was aborted」。
+   *   桌面端本来就是多 runtime 会话池（后台会话照常运行/上报状态），所以"新开会话"没理由
+   *   必须牺牲正在跑的那条。
+   */
   private async newSession(opts?: Parameters<AgentSessionRuntime["newSession"]>[0]) {
+    const busy = this.session.isStreaming || this.session.isCompacting;
+    if (busy) {
+      const spawned = await this.spawnDetachedSession();
+      if (spawned) return { cancelled: false };
+      // 起不来（极端情况）就退回原路径：宁可打断，也别什么都不发生。
+    }
     const result = await this.runtime.newSession(opts);
     if (!result.cancelled) {
       // 新会话文件已落盘：列表缓存失效并后台重扫，名字表/历史里尽快出现（REQ-346）。
@@ -733,6 +750,37 @@ export class AgentHost {
       await this.applyConfiguredDefaultModel();
     }
     return result;
+  }
+
+  /**
+   * 另起一个 runtime 跑新会话，原会话留在池里继续（REQ-407）。
+   * 返回 false 表示这条路没走通（调用方回落到 runtime.newSession）。
+   */
+  private async spawnDetachedSession(): Promise<boolean> {
+    try {
+      const cwd = this.session.sessionManager.getCwd();
+      const sm = this.pi.SessionManager.create(cwd);
+      const rt = await this.pi.createAgentSessionRuntime(this.createRuntime, {
+        cwd: sm.getCwd(),
+        agentDir: this.agentDir,
+        sessionManager: sm,
+        sessionStartEvent: { type: "session_start", reason: "new" },
+      });
+      const file = rt.session.sessionFile ?? null;
+      rt.setRebindSession(() => (rt === this.runtime ? this.rebind() : Promise.resolve()));
+      if (file) {
+        this.pool.set(file, { runtime: rt, lastUsedAt: Date.now(), unsub: this.subscribeRuntime(rt) });
+      }
+      await this.wire(rt, { bind: true });
+      this.evictIfNeeded();
+      this.invalidateSessionsCache();
+      await this.applyConfiguredDefaultModel();
+      this.log("info", `新会话另起 runtime（原会话继续运行）：${file ?? "(内存会话)"}`);
+      return true;
+    } catch (err) {
+      this.log("warn", `另起 runtime 新建会话失败，回落到替换当前 runtime：${errorMessage(err)}`);
+      return false;
+    }
   }
 
   /**

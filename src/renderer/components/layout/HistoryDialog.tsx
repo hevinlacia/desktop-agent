@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { History, Loader2, Search, X } from "lucide-react";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
-import { filterSessions, historySessions } from "@shared/session-groups";
+import { filterSessions, historySessions, resolveGroupForSession } from "@shared/session-groups";
 import type { SessionGroup, SessionSummary } from "@shared/protocol";
 import { cn } from "@/lib/utils";
 
@@ -47,19 +47,18 @@ export function HistoryDialog() {
 
   const historyAll = useMemo(() => historySessions(all, openedEverywhere), [all, openedEverywhere]);
   const byGroup = useMemo(() => {
-    // cwd → 分组：前缀匹配（复用 matchGroupForCwd 语义，这里内联避免 import 循环无谓开销）。
+    // 分组归属（REQ-408）：已登记组 > 归属记忆 > cwd 前缀。
+    // 只按 cwd 会把"header cwd 是 app 目录"的 WMS 会话列到 tools 标签页下。
+    const cfg = useAgentStore.getState().config;
+    const memory = cfg?.sessionGroupMemory;
+    const st = {
+      groups,
+      activeGroupId: cfg?.activeGroupId ?? null,
+      openSessions: cfg?.openSessions ?? {},
+    };
     const map = new Map<string, SessionGroup | undefined>();
     for (const s of historyAll) {
-      let best: SessionGroup | undefined;
-      let bestLen = -1;
-      for (const g of groups) {
-        const prefix = g.path.replace(/\/+$/, "");
-        if (s.cwd && (s.cwd === prefix || s.cwd.startsWith(prefix + "/")) && prefix.length > bestLen) {
-          best = g;
-          bestLen = prefix.length;
-        }
-      }
-      map.set(s.path, best);
+      map.set(s.path, resolveGroupForSession(st, s.path, s.cwd, memory));
     }
     return map;
   }, [historyAll, groups]);

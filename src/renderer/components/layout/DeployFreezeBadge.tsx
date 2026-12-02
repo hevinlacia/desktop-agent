@@ -20,23 +20,35 @@ export function DeployFreezeBadge() {
   const [state, setState] = useState<DeployFreezeState | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  /** 本机 IPC 层面的失败（典型：main 进程还是旧代码，没有 panel_deploy_freeze_* 处理器）。
+   *  必须与「Panel 不可达」分开显示，否则点击没反应时完全无从判断。 */
+  const [ipcError, setIpcError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
       const next = await agentClient.deployFreezeGet();
       setState(next);
-    } catch {
-      /* 面板不可达：保持上一次状态，别让徽标闪烁 */
+      setIpcError(null);
+    } catch (err) {
+      // 主进程没这个命令（旧 main 未重启）会走到这里：明确显示，别静默。
+      setIpcError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
   useEffect(() => {
     void reload();
+    // main 刚重启时第一次可能失败（命令尚未注册）：1.2s 后补一次
+    const retry = window.setTimeout(() => {
+      if (ipcError === null && state === null) void reload();
+    }, 1200);
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void reload();
     }, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [reload]);
+    return () => {
+      window.clearTimeout(retry);
+      window.clearInterval(timer);
+    };
+  }, [reload, ipcError, state]);
 
   const toggle = async () => {
     // 直接切换（用户口径：点一下就在开/关之间切，不要每次都弹原因输入）。
@@ -44,10 +56,19 @@ export function DeployFreezeBadge() {
     const enabled = !state?.enabled;
     setBusy(true);
     try {
-      const res = await agentClient.deployFreezeSet(enabled, enabled ? "" : "");
-      if (!res.ok) useAgentStore.getState().pushNotice(`发版冻结切换失败：${res.error ?? "未知原因"}`);
+      const res = await agentClient.deployFreezeSet(enabled, "");
+      if (!res.ok) {
+        useAgentStore.getState().pushNotice(`发版冻结切换失败（Panel）：${res.error ?? "未知原因"}`);
+      }
       await reload();
       setOpen(true);
+    } catch (err) {
+      // 最常见原因：main 进程还是旧代码（没有 panel_deploy_freeze_set）。
+      const msg = err instanceof Error ? err.message : String(err);
+      setIpcError(msg);
+      useAgentStore
+        .getState()
+        .pushNotice(`发版冻结切换失败（本机 IPC）：${msg}。若提示命令不存在，说明 main 进程未重启——重启 just dev 后重试`);
     } finally {
       setBusy(false);
     }
@@ -55,7 +76,8 @@ export function DeployFreezeBadge() {
 
   const enabled = state?.enabled === true;
   const unreachable = state !== null && !state.ok;
-  const label = unreachable ? "发版状态?" : enabled ? "发版冻结中" : "可发版";
+  const broken = ipcError !== null;
+  const label = broken ? "发版状态?" : unreachable ? "发版状态?" : enabled ? "发版冻结中" : "可发版";
 
   return (
     <div className="relative shrink-0">
@@ -64,7 +86,9 @@ export function DeployFreezeBadge() {
         data-role="deploy-freeze"
         aria-pressed={enabled}
         title={
-          unreachable
+          broken
+            ? `本机 IPC 不可用：${ipcError}\n（通常 = main 进程未重启；重启 just dev 后重试）`
+            : unreachable
             ? `读不到 Agent Panel 的发版状态（${state?.error ?? "不可达"}）`
             : enabled
               ? `发版冻结中${state?.since ? `（${state.since}）` : ""}\n${state?.reason || "无原因说明"}\n点击关闭冻结`

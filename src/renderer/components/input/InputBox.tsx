@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Clock3, Loader2, Square, X } from "lucide-react";
+import { ArrowUp, Clock3, Loader2, X } from "lucide-react";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cachedCommands } from "@/services/agentClient";
 import { addImages, imageFilesFromDataTransfer, type PendingImage } from "@/lib/images";
@@ -284,7 +284,9 @@ export function InputBox() {
             <SessionMeters />
             {running ? (
               <RoundButton label="中止" onClick={() => void abort()} tone="danger">
-                <Square size={11} className="fill-current" />
+                {/* 纯 div 方块（REQ-414）：lucide 的 Square 是描边路径（stroke 在路径外侧扩张），
+                    视觉上会偏右下 1px；这里用布局盒居中，配合 size-7 的 grid 中心精确对齐。 */}
+                <span aria-hidden className="block size-[9px] rounded-[1.5px] bg-white" />
               </RoundButton>
             ) : (
               <RoundButton label="发送" onClick={() => void submit()} disabled={!text.trim() && pendingImages.length === 0} tone="accent">

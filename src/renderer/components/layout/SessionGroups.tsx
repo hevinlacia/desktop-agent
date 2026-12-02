@@ -587,6 +587,9 @@ function GroupRow({
       >
         <span className={cn("size-1.5 shrink-0 rounded-full", active ? "bg-accent" : "bg-ink-muted/30")} />
         <span className="min-w-0 flex-1 truncate text-[11.5px]">{group.label}</span>
+        {/* 计数在状态点左侧（REQ-414）：计数位宽随数字位数变化（1 vs 15），放在右侧会把
+            绿点顶得左右不齐；挪到左边后状态点贴右边缘，各分组行垂直对齐。 */}
+        <span className="shrink-0 text-[10px] tabular-nums text-ink-muted/60 group-hover:hidden">{count}</span>
         {status && (
           <span
             data-group-status={status}
@@ -597,7 +600,6 @@ function GroupRow({
             )}
           />
         )}
-        <span className="shrink-0 text-[10px] tabular-nums text-ink-muted/60 group-hover:hidden">{count}</span>
       </button>
       {/* hover 时计数换成操作（REQ-344 ③）：重命名 inline，删除两步确认，不占额外宽度 */}
       <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">

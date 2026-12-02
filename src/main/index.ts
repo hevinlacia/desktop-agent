@@ -17,6 +17,7 @@ import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
+import { cancelCmdqTask, listCmdqTasks, readCmdqOutput } from "./cmdqClient";
 import { locateSubagentLog, readSubagentTranscript } from "./subagentLogs";
 import {
   fetchGitBlame,
@@ -319,6 +320,10 @@ function createHandlers(): CommandHandlers {
     // 项目（分组）需求池（REQ-394）：不打开网页也能看该项目的需求列表。
     panel_project_requirements: ({ path, project }) =>
       fetchProjectRequirements({ path, project, configUrl: getConfig().panelUrl }),
+    // 命令队列（REQ-402）：侧栏「队列」视图读 worker 的任务列表与输出尾部。
+    cmdq_list: () => listCmdqTasks(),
+    cmdq_output: ({ path, maxBytes }) => readCmdqOutput({ path, maxBytes }),
+    cmdq_cancel: ({ id }) => cancelCmdqTask(id),
     // 子 agent 对话（REQ-397）：subagent 子进程没有 session 文件，只能读它的 stdout JSONL。
     subagent_open: async ({ agent, startedAtMs }) => {
       const { match, approximate } = await locateSubagentLog({ agent, startedAtMs });

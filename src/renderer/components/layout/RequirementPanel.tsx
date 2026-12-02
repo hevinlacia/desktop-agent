@@ -19,11 +19,22 @@ import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { pollDue, requirementPageUrl, REQ_PANEL_POLL_MS } from "@/lib/reqPanel";
+import { CmdqPanel } from "./CmdqPanel";
 
 /** 项目模式下的状态筛选（REQ-394）：需求池动辄几百条，默认只看进行中的。 */
 const ACTIVE_FILTER = "active";
 /** 已收口状态：这些不该出现在「进行中」里。 */
-const CLOSED_STATUSES = new Set(["已合并", "已关闭", "已完成", "已发布", "发布就绪", "已修复"]);
+const CLOSED_STATUSES = new Set([
+  "已合并",
+  "已关闭",
+  "已完成",
+  "已发布",
+  "发布就绪",
+  "已修复",
+]);
+/** 右侧栏视图记忆（需求 / 队列）：跨会话保留，用户选哪个就一直看哪个（REQ-402）。 */
+const REQ_PANEL_TAB_KEY = "desktop-agent:req-panel-tab";
+
 /** 项目模式一次最多渲染多少张卡（几百条全渲染会拖慢滚动）。 */
 const PROJECT_RENDER_LIMIT = 80;
 
@@ -53,7 +64,6 @@ function FilterChip({
   );
 }
 
-
 /** 状态色：与面板的主要分组对齐（进行中 / 待确认 / 已收口），不追求逐状态精确。 */
 const STATUS_STYLE: Record<string, string> = {
   待核实: "border-amber-500/40 bg-amber-500/10 text-amber-300",
@@ -74,7 +84,10 @@ const STATUS_STYLE: Record<string, string> = {
 
 /** 状态未知时也要有颜色，别渲染成半个空壳。 */
 function statusClass(status: string): string {
-  return STATUS_STYLE[status] ?? "border-border-subtle bg-surface-sunken text-ink-muted";
+  return (
+    STATUS_STYLE[status] ??
+    "border-border-subtle bg-surface-sunken text-ink-muted"
+  );
 }
 
 function formatUpdated(ts: number | undefined): string {
@@ -104,7 +117,8 @@ export function RequirementPanel() {
   const collapsed = useAgentStore((s) => s.reqPanelCollapsed);
   const setCollapsed = useAgentStore((s) => s.setReqPanelCollapsed);
   const [bundle, setBundle] = useState<PanelRequirementBundle | null>(null);
-  const [projectBundle, setProjectBundle] = useState<PanelProjectRequirementBundle | null>(null);
+  const [projectBundle, setProjectBundle] =
+    useState<PanelProjectRequirementBundle | null>(null);
   const [loading, setLoading] = useState(false);
   const [stale, setStale] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
@@ -127,9 +141,13 @@ export function RequirementPanel() {
       if (!opts?.silent) setLoading(true);
       try {
         if (projectMode) {
-          const next = await agentClient.panelProjectRequirements({ path: scope.path });
+          const next = await agentClient.panelProjectRequirements({
+            path: scope.path,
+          });
           setProjectBundle(next);
-          setLastError(next.ok ? (next.error ?? null) : (next.error ?? "读取失败"));
+          setLastError(
+            next.ok ? (next.error ?? null) : (next.error ?? "读取失败"),
+          );
           setStale(!next.ok);
           lastFetchedRef.current = Date.now();
           return;
@@ -154,7 +172,12 @@ export function RequirementPanel() {
         if (!opts?.silent) setLoading(false);
       }
     },
-    [sessionId, setBoundRequirements, projectMode, projectMode ? scope.path : ""],
+    [
+      sessionId,
+      setBoundRequirements,
+      projectMode,
+      projectMode ? scope.path : "",
+    ],
   );
 
   // 切会话/切范围瞬间先清掉旧数据：留着会闪成上一个会话（或上一个项目）的需求。
@@ -178,7 +201,8 @@ export function RequirementPanel() {
       if (due) void reload({ silent: true });
     }, REQ_PANEL_POLL_MS);
     const onVisibility = () => {
-      if (document.visibilityState === "visible" && !collapsed) void reload({ silent: true });
+      if (document.visibilityState === "visible" && !collapsed)
+        void reload({ silent: true });
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
@@ -190,19 +214,32 @@ export function RequirementPanel() {
   const allRequirements = projectMode
     ? (projectBundle?.requirements ?? [])
     : (bundle?.requirements ?? []);
-  const hubUrl = projectMode ? (projectBundle?.hubUrl ?? "") : (bundle?.hubUrl ?? "");
+  const hubUrl = projectMode
+    ? (projectBundle?.hubUrl ?? "")
+    : (bundle?.hubUrl ?? "");
   // 状态筛选（REQ-394）：项目池默认只看进行中，避免一屏 300 条历史需求。
   const statuses = [...new Set(allRequirements.map((r) => r.status))];
   const requirements =
     projectMode && statusFilter !== "all"
       ? allRequirements.filter((r) =>
-          statusFilter === ACTIVE_FILTER ? !CLOSED_STATUSES.has(r.status) : r.status === statusFilter,
+          statusFilter === ACTIVE_FILTER
+            ? !CLOSED_STATUSES.has(r.status)
+            : r.status === statusFilter,
         )
       : allRequirements;
 
   // REQ-386：选中卡片 = 右下角展示该卡信息；默认选第一条（会话模式 bundle 已按 primary 优先排序）。
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selectedReq = requirements.find((r) => r.id === selectedId) ?? requirements[0] ?? null;
+  const selectedReq =
+    requirements.find((r) => r.id === selectedId) ?? requirements[0] ?? null;
+
+  /** 右侧栏视图：需求（会话绑定）/ 队列（cmdq 任务）（REQ-402）。 */
+  const [panelTab, setPanelTab] = useState<"req" | "queue">(() =>
+    localStorage.getItem(REQ_PANEL_TAB_KEY) === "queue" ? "queue" : "req",
+  );
+  useEffect(() => {
+    localStorage.setItem(REQ_PANEL_TAB_KEY, panelTab);
+  }, [panelTab]);
 
   if (collapsed) {
     return (
@@ -215,9 +252,14 @@ export function RequirementPanel() {
         >
           <ChevronLeft size={13} />
         </button>
-        {stale && <span className="mt-1 size-1.5 rounded-full bg-amber-400/80" title="数据已过期，展开后自动刷新" />}
+        {stale && (
+          <span
+            className="mt-1 size-1.5 rounded-full bg-amber-400/80"
+            title="数据已过期，展开后自动刷新"
+          />
+        )}
         <span className="mt-2 select-none text-[10px] leading-tight text-ink-muted/60 [writing-mode:vertical-rl]">
-          需求
+          {panelTab === "queue" ? "队列" : "需求"}
         </span>
       </div>
     );
@@ -232,7 +274,35 @@ export function RequirementPanel() {
       )}
     >
       <div className="flex items-center justify-between gap-1 px-2 py-1.5">
-        <span className="text-[11px] font-medium text-ink-muted">需求</span>
+        <div className="flex items-center gap-0.5 rounded-md border border-border-subtle bg-surface p-0.5 text-[10px]">
+          <button
+            type="button"
+            data-panel-tab="req"
+            onClick={() => setPanelTab("req")}
+            className={cn(
+              "rounded px-1.5 py-0.5 transition",
+              panelTab === "req"
+                ? "bg-accent-soft text-accent"
+                : "text-ink-muted hover:text-ink",
+            )}
+          >
+            需求
+          </button>
+          <button
+            type="button"
+            data-panel-tab="queue"
+            title="命令队列：agent 提交的长任务（构建/部署/异步派发）"
+            onClick={() => setPanelTab("queue")}
+            className={cn(
+              "rounded px-1.5 py-0.5 transition",
+              panelTab === "queue"
+                ? "bg-accent-soft text-accent"
+                : "text-ink-muted hover:text-ink",
+            )}
+          >
+            队列
+          </button>
+        </div>
         {stale && (
           <span
             title={lastError ?? "刷新失败，显示的是上次成功的数据"}
@@ -242,14 +312,20 @@ export function RequirementPanel() {
           </span>
         )}
         <span className="flex items-center gap-0.5">
-          <button
-            type="button"
-            title="刷新"
-            onClick={() => void reload()}
-            className="rounded p-1 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
-          >
-            {loading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-          </button>
+          {panelTab === "req" && (
+            <button
+              type="button"
+              title="刷新"
+              onClick={() => void reload()}
+              className="rounded p-1 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
+            >
+              {loading ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <RefreshCw size={12} />
+              )}
+            </button>
+          )}
           <button
             type="button"
             title="收起需求栏"
@@ -265,93 +341,117 @@ export function RequirementPanel() {
         项目池是「从分组行临时进来」的视图（REQ-399）：右侧栏定位是会话相关信息与操作，
         不常驻分组切换/分组 chip —— 进来后只给一条返回入口，回到本会话需求。
       */}
-      {projectMode && (
-        <div className="mb-1 flex shrink-0 items-center gap-1 px-2 text-[10px]">
-          <button
-            type="button"
-            data-req-scope="session"
-            title="回到本会话绑定的需求"
-            onClick={() => setReqScope({ kind: "session" })}
-            className="flex shrink-0 items-center gap-0.5 rounded border border-border-subtle bg-surface px-1 py-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
-          >
-            <ArrowLeft size={9} />
-            会话需求
-          </button>
-          <span className="min-w-0 truncate text-ink-muted/70">
-            项目 · {projectBundle?.project ?? scope.label}
-          </span>
-        </div>
-      )}
+      {panelTab === "queue" ? (
+        <CmdqPanel />
+      ) : (
+        <>
+          {projectMode && (
+            <div className="mb-1 flex shrink-0 items-center gap-1 px-2 text-[10px]">
+              <button
+                type="button"
+                data-req-scope="session"
+                title="回到本会话绑定的需求"
+                onClick={() => setReqScope({ kind: "session" })}
+                className="flex shrink-0 items-center gap-0.5 rounded border border-border-subtle bg-surface px-1 py-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
+              >
+                <ArrowLeft size={9} />
+                会话需求
+              </button>
+              <span className="min-w-0 truncate text-ink-muted/70">
+                项目 · {projectBundle?.project ?? scope.label}
+              </span>
+            </div>
+          )}
 
-      {/* 状态筛选（项目模式）：默认「进行中」，可切「全部」或具体状态 */}
-      {projectMode && allRequirements.length > 0 && (
-        <div className="mb-1 flex shrink-0 flex-wrap gap-1 px-2 text-[9.5px]">
-          <FilterChip active={statusFilter === ACTIVE_FILTER} onClick={() => setStatusFilter(ACTIVE_FILTER)}>
-            进行中 {allRequirements.filter((r) => !CLOSED_STATUSES.has(r.status)).length}
-          </FilterChip>
-          <FilterChip active={statusFilter === "all"} onClick={() => setStatusFilter("all")}>
-            全部 {allRequirements.length}
-          </FilterChip>
-          {statuses
-            .filter((s) => statusFilter === s)
-            .map((s) => (
-              <FilterChip key={s} active onClick={() => setStatusFilter(s)}>
-                {s}
+          {/* 状态筛选（项目模式）：默认「进行中」，可切「全部」或具体状态 */}
+          {projectMode && allRequirements.length > 0 && (
+            <div className="mb-1 flex shrink-0 flex-wrap gap-1 px-2 text-[9.5px]">
+              <FilterChip
+                active={statusFilter === ACTIVE_FILTER}
+                onClick={() => setStatusFilter(ACTIVE_FILTER)}
+              >
+                进行中{" "}
+                {
+                  allRequirements.filter((r) => !CLOSED_STATUSES.has(r.status))
+                    .length
+                }
               </FilterChip>
-            ))}
-        </div>
-      )}
+              <FilterChip
+                active={statusFilter === "all"}
+                onClick={() => setStatusFilter("all")}
+              >
+                全部 {allRequirements.length}
+              </FilterChip>
+              {statuses
+                .filter((s) => statusFilter === s)
+                .map((s) => (
+                  <FilterChip key={s} active onClick={() => setStatusFilter(s)}>
+                    {s}
+                  </FilterChip>
+                ))}
+            </div>
+          )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-2 pb-2">
-        {!projectMode && bundle && !bundle.ok && (
-          <div className="rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[11px] leading-relaxed text-ink-muted">
-            {bundle.error ?? "读取失败"}
-            {bundle.hubUrl && (
-              <div className="mt-1 truncate text-[10px] text-ink-muted/60">{bundle.hubUrl}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-2 pb-2">
+            {!projectMode && bundle && !bundle.ok && (
+              <div className="rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[11px] leading-relaxed text-ink-muted">
+                {bundle.error ?? "读取失败"}
+                {bundle.hubUrl && (
+                  <div className="mt-1 truncate text-[10px] text-ink-muted/60">
+                    {bundle.hubUrl}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {projectMode && projectBundle && !projectBundle.project && (
+              <div className="rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[11px] leading-relaxed text-ink-muted">
+                {projectBundle.error ?? "这个分组没有对应的项目"}
+                <div className="mt-1 text-[10px] text-ink-muted/60">
+                  已知项目：{projectBundle.projects.join(" · ") || "（无）"}
+                </div>
+              </div>
+            )}
+
+            {!projectMode && bundle?.ok && requirements.length === 0 && (
+              <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60">
+                当前会话没有绑定需求
+              </div>
+            )}
+
+            {projectMode &&
+              projectBundle?.ok &&
+              projectBundle.project &&
+              requirements.length === 0 && (
+                <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60">
+                  没有符合当前筛选的需求
+                </div>
+              )}
+
+            {requirements.slice(0, PROJECT_RENDER_LIMIT).map((req) => (
+              <RequirementCard
+                key={req.id}
+                req={req}
+                selected={selectedReq?.id === req.id}
+                onSelect={() => setSelectedId(req.id)}
+              />
+            ))}
+            {requirements.length > PROJECT_RENDER_LIMIT && (
+              <div className="px-1 py-1 text-[10px] text-ink-muted/50">
+                还有 {requirements.length - PROJECT_RENDER_LIMIT}{" "}
+                条，用状态筛选收敛
+              </div>
             )}
           </div>
-        )}
 
-        {projectMode && projectBundle && !projectBundle.project && (
-          <div className="rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[11px] leading-relaxed text-ink-muted">
-            {projectBundle.error ?? "这个分组没有对应的项目"}
-            <div className="mt-1 text-[10px] text-ink-muted/60">
-              已知项目：{projectBundle.projects.join(" · ") || "（无）"}
-            </div>
-          </div>
-        )}
-
-        {!projectMode && bundle?.ok && requirements.length === 0 && (
-          <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60">
-            当前会话没有绑定需求
-          </div>
-        )}
-
-        {projectMode && projectBundle?.ok && projectBundle.project && requirements.length === 0 && (
-          <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60">
-            没有符合当前筛选的需求
-          </div>
-        )}
-
-        {requirements.slice(0, PROJECT_RENDER_LIMIT).map((req) => (
-          <RequirementCard
-            key={req.id}
-            req={req}
-            selected={selectedReq?.id === req.id}
-            onSelect={() => setSelectedId(req.id)}
-          />
-        ))}
-        {requirements.length > PROJECT_RENDER_LIMIT && (
-          <div className="px-1 py-1 text-[10px] text-ink-muted/50">
-            还有 {requirements.length - PROJECT_RENDER_LIMIT} 条，用状态筛选收敛
-          </div>
-        )}
-      </div>
-
-      {/* 底部动作条（REQ-391）：针对当前选中需求；卡片内不再放按钮 */}
-      {selectedReq && <SelectedReqActions req={selectedReq} hubUrl={hubUrl} />}
-      {/* 右下角：当前选中需求的关键信息（REQ-386，目前只有 ONES 编号，后续可扩展） */}
-      {selectedReq && <SelectedReqFooter req={selectedReq} />}
+          {/* 底部动作条（REQ-391）：针对当前选中需求；卡片内不再放按钮 */}
+          {selectedReq && (
+            <SelectedReqActions req={selectedReq} hubUrl={hubUrl} />
+          )}
+          {/* 右下角：当前选中需求的关键信息（REQ-386，目前只有 ONES 编号，后续可扩展） */}
+          {selectedReq && <SelectedReqFooter req={selectedReq} />}
+        </>
+      )}
       {hubUrl && (
         <div className="truncate border-t border-border-subtle px-2 py-1 text-[10px] text-ink-muted/50">
           {hubUrl.replace(/^https?:\/\//, "")}
@@ -361,7 +461,11 @@ export function RequirementPanel() {
         <button
           type="button"
           title={`当前会话 id：${sessionId}\n点击复制`}
-          onClick={() => void navigator.clipboard?.writeText(sessionId).catch(() => undefined)}
+          onClick={() =>
+            void navigator.clipboard
+              ?.writeText(sessionId)
+              .catch(() => undefined)
+          }
           className="flex w-full items-center gap-1 truncate border-t border-border-subtle px-2 py-1 text-left font-mono text-[10px] text-ink-muted/50 transition hover:bg-surface-raised hover:text-ink-muted"
         >
           <span className="shrink-0 text-ink-muted/40">session</span>
@@ -404,18 +508,28 @@ function RequirementCard({
           {req.id}
         </span>
       </div>
-      <div className="mt-1 line-clamp-3 text-[11px] leading-snug text-ink" title={req.title}>
+      <div
+        className="mt-1 line-clamp-3 text-[11px] leading-snug text-ink"
+        title={req.title}
+      >
         {req.title || "(无标题)"}
       </div>
       {/* REQ-391：卡片只展示三要素（所属项目 · 状态 · 上次活跃），动作按钮统一移到侧栏底部 */}
       <div className="mt-1 flex items-center gap-1.5 text-[10px] leading-none text-ink-muted/60">
-        <span className={cn("shrink-0 rounded border px-1 py-px text-[9.5px] leading-none", statusClass(req.status))}>
+        <span
+          className={cn(
+            "shrink-0 rounded border px-1 py-px text-[9.5px] leading-none",
+            statusClass(req.status),
+          )}
+        >
           {req.status}
         </span>
         <span className="shrink-0 text-ink-muted/30">·</span>
         <span className="min-w-0 truncate">{req.project || "未标注项目"}</span>
         <span className="shrink-0 text-ink-muted/30">·</span>
-        <span className="shrink-0 tabular-nums">{formatUpdated(req.updatedAt)}</span>
+        <span className="shrink-0 tabular-nums">
+          {formatUpdated(req.updatedAt)}
+        </span>
       </div>
     </>
   );
@@ -427,7 +541,11 @@ function RequirementCard({
       role="button"
       tabIndex={0}
       aria-pressed={selected}
-      title={selected ? `已选中 ${req.id}（右下角展示该需求信息）` : `选中 ${req.id}（右下角展示该需求信息）`}
+      title={
+        selected
+          ? `已选中 ${req.id}（右下角展示该需求信息）`
+          : `选中 ${req.id}（右下角展示该需求信息）`
+      }
       onClick={onSelect}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -462,13 +580,20 @@ export type { PanelRequirement };
  * 侧栏底部动作条（REQ-391）：差异 / 审查 / 上线 / 跳转，全部针对**当前选中**的需求。
  * 卡片里不再重复放按钮，侧栏底部一行到底，列表区更干净。
  */
-function SelectedReqActions({ req, hubUrl }: { req: PanelRequirement; hubUrl: string }) {
+function SelectedReqActions({
+  req,
+  hubUrl,
+}: {
+  req: PanelRequirement;
+  hubUrl: string;
+}) {
   const reqView = useAgentStore((s) => s.reqView);
   const toggleReqView = useAgentStore((s) => s.toggleReqView);
   const open = (kind: "diff" | "review" | "release") =>
     reqView?.reqId === req.id && reqView.kind === kind;
   const url = requirementPageUrl(hubUrl, req.id);
-  const btn = "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-raised hover:text-ink";
+  const btn =
+    "flex items-center gap-0.5 rounded px-1 py-0.5 transition hover:bg-surface-raised hover:text-ink";
   const on = "bg-accent-soft text-accent";
   return (
     <div className="flex items-center justify-between gap-1 border-t border-border-subtle px-2 py-1 text-[10px] text-ink-muted/70">
@@ -549,7 +674,11 @@ function SelectedReqFooter({ req }: { req: PanelRequirement }) {
       <span className="shrink-0 text-ink-muted/60">ONES</span>
       <span
         role="button"
-        title={copied ? "已复制" : `点击复制 ONES 编号 ${label}${taskTitle ? ` · ${taskTitle}` : ""}`}
+        title={
+          copied
+            ? "已复制"
+            : `点击复制 ONES 编号 ${label}${taskTitle ? ` · ${taskTitle}` : ""}`
+        }
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -565,7 +694,9 @@ function SelectedReqFooter({ req }: { req: PanelRequirement }) {
       >
         {copied ? "已复制" : label}
       </span>
-      {taskTitle && <span className="min-w-0 truncate text-ink-muted/50">{taskTitle}</span>}
+      {taskTitle && (
+        <span className="min-w-0 truncate text-ink-muted/50">{taskTitle}</span>
+      )}
     </div>
   );
 }
@@ -580,7 +711,10 @@ function deriveOnesLabel(ones?: string | null): string {
 }
 
 /** 从 ONES 原文里取任务标题（首行去掉编号与链接后剩下的部分）。 */
-function deriveOnesTitle(ones: string | null | undefined, label: string): string {
+function deriveOnesTitle(
+  ones: string | null | undefined,
+  label: string,
+): string {
   if (!ones) return "";
   const firstLine = ones.split("\n")[0] ?? "";
   return firstLine

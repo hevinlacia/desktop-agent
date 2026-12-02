@@ -406,6 +406,36 @@ export interface PanelReleaseBundle {
   error?: string;
 }
 
+/** 命令队列任务（REQ-402）：worker `/api/cmdq/list` 的裁剪结果。 */
+export interface CmdqTaskInfo {
+  id: string;
+  command: string;
+  /** queued / running / done / failed / timeout / cancelled。 */
+  state: string;
+  tag?: string | null;
+  note?: string | null;
+  /** 提交它的会话（wake 目标）。 */
+  sessionId?: string | null;
+  outputFile?: string | null;
+  exitCode?: number | null;
+  queuedAtMs?: number;
+  startedAtMs?: number | null;
+  finishedAtMs?: number | null;
+  deadlineSec?: number;
+  deadlineAtMs?: number;
+  pid?: number | null;
+  now?: boolean;
+  interrupt?: boolean;
+}
+
+export interface CmdqListResult {
+  ok: boolean;
+  /** 正在跑的任务 id。 */
+  running: string[];
+  tasks: CmdqTaskInfo[];
+  error?: string;
+}
+
 /** 子 agent 对话视图（REQ-397）：工具调用 → 子进程 stdout 日志 → 可读条目。 */
 export interface SubagentViewBundle {
   ok: boolean;

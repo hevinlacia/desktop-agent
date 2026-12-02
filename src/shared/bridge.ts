@@ -84,6 +84,9 @@ export const COMMANDS = [
   "panel_requirements",
   "panel_project_requirements",
   "subagent_open",
+  "cmdq_list",
+  "cmdq_output",
+  "cmdq_cancel",
   "panel_requirement_diff",
   "panel_git_blame",
   "panel_requirement_diff_generate",
@@ -136,6 +139,13 @@ export interface CommandIO {
   config_set: { args: { config: AppConfig }; result: AppConfig };
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panel_requirements: { args: { sessionId: string | null }; result: PanelRequirementBundle };
+  /** 命令队列（REQ-402）：worker 的任务列表 / 输出尾部 / 取消。 */
+  cmdq_list: { args: null; result: import("./protocol").CmdqListResult };
+  cmdq_output: {
+    args: { path: string; maxBytes?: number };
+    result: { ok: boolean; text: string; truncated: boolean; error?: string };
+  };
+  cmdq_cancel: { args: { id: string }; result: { ok: boolean; error?: string } };
   /** 子 agent 对话（REQ-397）：按工具调用开始时间 locate 它的 stdout.jsonl 并还原成条目。 */
   subagent_open: {
     args: { agent?: string | null; startedAtMs: number };

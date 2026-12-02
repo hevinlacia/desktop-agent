@@ -90,6 +90,10 @@ export const agentClient = {
   navigateToMessage: (entryId: string) => call("agent_navigate_to_message", { entryId }),
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
+  /** 命令队列（REQ-402）。 */
+  cmdqList: () => call("cmdq_list", null),
+  cmdqOutput: (path: string, maxBytes?: number) => call("cmdq_output", { path, maxBytes }),
+  cmdqCancel: (id: string) => call("cmdq_cancel", { id }),
   /** 子 agent 对话（REQ-397）。 */
   subagentOpen: (opts: { agent?: string | null; startedAtMs: number }) => call("subagent_open", opts),
   /** 项目（分组）需求池（REQ-394）。 */

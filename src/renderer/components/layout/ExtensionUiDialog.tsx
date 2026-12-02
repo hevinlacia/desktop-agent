@@ -16,11 +16,42 @@ import { cn } from "@/lib/utils";
  */
 export function ExtensionUiDialog() {
   const request = useAgentStore((s) => s.extensionUi);
+  const deferredId = useAgentStore((s) => s.uiDeferredId);
   const respond = useAgentStore((s) => s.respondUi);
   const dismiss = useAgentStore((s) => s.dismissUi);
+  // 「稍后回答」（REQ-422）：收起来但不作答 —— agent 继续等，用户可以先干别的活。
+  if (request && request.kind !== "notify" && deferredId === request.id) return <DeferredBadge />;
   // key 跟着请求 id 走：换对话框时重置输入与过滤状态。
   return (
     <DialogCard key={request?.id ?? "none"} request={request} respond={respond} dismiss={dismiss} />
+  );
+}
+
+/**
+ * 被「稍后回答」收起后的浮条（REQ-422）。
+ *
+ * 位置在对话区底部，不遮挡内容：用户能继续看代码、打字、切会话；点一下回到对话框。
+ * 宿主侧问题还在等（promise 未结算），所以这里必须显眼但克制。
+ */
+function DeferredBadge() {
+  const request = useAgentStore((s) => s.extensionUi);
+  const reveal = useAgentStore((s) => s.revealUi);
+  if (!request || request.kind === "notify") return null;
+  const title = "title" in request && request.title ? request.title : "有一个问题待回答";
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-2 z-30 flex justify-center px-3">
+      <button
+        type="button"
+        data-role="ui-deferred"
+        onClick={reveal}
+        title={title}
+        className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-300 shadow-lg backdrop-blur transition hover:bg-sky-500/20"
+      >
+        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-sky-400" />
+        <span className="min-w-0 truncate">待回答：{title}</span>
+        <span className="shrink-0 text-sky-200/70">打开</span>
+      </button>
+    </div>
   );
 }
 
@@ -33,6 +64,7 @@ function DialogCard({
   respond: ReturnType<typeof useAgentStore.getState>["respondUi"];
   dismiss: ReturnType<typeof useAgentStore.getState>["dismissUi"];
 }) {
+  const deferUi = useAgentStore((s) => s.deferUi);
   const [text, setText] = useState("");
   const [filter, setFilter] = useState("");
 
@@ -49,7 +81,9 @@ function DialogCard({
     <div
       data-role="ui-dialog"
       data-kind={request.kind}
-      className="absolute inset-0 z-40 grid place-items-center bg-black/25 backdrop-blur-[1px]"
+      // REQ-422：遮罩只在**对话列**内（组件挂在对话列里），侧栏与标题栏保持可点 ——
+      // 用户可以先切到别的会话干活，问题留着，回来再答。淡一点的底色避免看起来像整窗锁死。
+      className="absolute inset-0 z-40 grid place-items-center bg-black/10 backdrop-blur-[1px]"
     >
       <div className="flex w-[min(420px,88%)] flex-col rounded-xl border border-border-subtle bg-surface-raised p-3.5 shadow-2xl">
         <div className="text-[13px] font-medium text-ink">
@@ -137,7 +171,18 @@ function DialogCard({
           />
         )}
 
-        <div className="mt-3 flex justify-end gap-1.5">
+        <div className="mt-3 flex items-center justify-end gap-1.5">
+          {request.kind !== "select" || options.length > 0 ? (
+            <button
+              type="button"
+              data-role="ui-defer"
+              title="先收起，问题仍然挂着；可以切到别的会话干活，回来再回答"
+              onClick={deferUi}
+              className="mr-auto rounded-md border border-border-subtle px-2.5 py-1 text-[11.5px] text-ink-muted transition hover:bg-surface-sunken"
+            >
+              稍后回答
+            </button>
+          ) : null}
           <button
             type="button"
             data-role="ui-cancel"

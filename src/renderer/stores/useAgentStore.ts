@@ -74,7 +74,10 @@ interface AgentStore {
   /** 正在拉更早的消息。 */
   loadingOlder: boolean;
   /** 池内各会话的运行状态（key = sessionFile，内存会话退化为 sessionId）：侧栏状态点用。 */
-  sessionStatuses: Record<string, { running: boolean; permission: boolean }>;
+  sessionStatuses: Record<
+    string,
+    { running: boolean; permission: boolean; pendingKind?: "question" | "permission" | null }
+  >;
   stats: SessionStats | null;
   lastUsage: Usage | null;
 
@@ -100,6 +103,11 @@ interface AgentStore {
   /** 写当前会话的草稿（输入框 onChange 调）。 */
   setDraft: (text: string) => void;
   extensionUi: ExtensionUiRequest | null;
+  /**
+   * 被用户「稍后回答」暂缓的对话框 id（REQ-422）：问题仍挂在宿主里（agent 继续等），
+   * 只是本地先收起来，好在同一会话里继续看代码/打字；切走再回来会重新弹出。
+   */
+  uiDeferredId: string | null;
   /**
    * 当前会话绑定的 Agent Panel 需求（主需求在前）。
    * 绑定后即使 pi 还没给会话命名，标题也能显示需求：绑需求是用户最关心的身份信息。
@@ -155,6 +163,10 @@ interface AgentStore {
   refreshStats: () => Promise<void>;
   respondUi: (confirmed: boolean, value?: string) => Promise<void>;
   dismissUi: () => void;
+  /** 稍后回答（REQ-422）：只本地收起，问题仍 pending 在宿主，agent 继续等。 */
+  deferUi: () => void;
+  /** 重新展开被暂缓的对话框。 */
+  revealUi: () => void;
   setBootError: (msg: string | null) => void;
   /** 需求栏拉到绑定结果后同步给标题栏/侧栏（只用于展示兜底标题）。 */
   setBoundRequirements: (sessionId: string | null, list: PanelRequirement[]) => void;
@@ -291,6 +303,7 @@ function resetLiveBuffer() {
 }
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
+  uiDeferredId: null,
   reqView: null,
   reqScope: { kind: "session" },
   subagentView: null,
@@ -420,13 +433,16 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       // 渲染层对不上精确路径时用 basename 对齐，后台会话的点不因键形式差异丢失。
       const statusKey = event.sessionFile ?? event.sessionId;
       const statusBase = statusKey.split("/").pop();
+      const entry = {
+        running: event.running,
+        permission: event.waitingPermission,
+        pendingKind: event.pendingKind ?? null,
+      };
       set((s) => ({
         sessionStatuses: {
           ...s.sessionStatuses,
-          [statusKey]: { running: event.running, permission: event.waitingPermission },
-          ...(statusBase && statusBase !== statusKey
-            ? { [statusBase]: { running: event.running, permission: event.waitingPermission } }
-            : {}),
+          [statusKey]: entry,
+          ...(statusBase && statusBase !== statusKey ? { [statusBase]: entry } : {}),
         },
       }));
       return;
@@ -630,7 +646,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           }));
           break;
         }
-        set({ extensionUi: incoming });
+        set({ extensionUi: incoming, uiDeferredId: null });
         break;
       }
 
@@ -957,10 +973,22 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   dismissUi() {
     const req = get().extensionUi;
     if (!req) return;
-    set({ extensionUi: null });
+    set({ extensionUi: null, uiDeferredId: null });
     void agentClient
       .respondExtensionUi({ kind: "cancelled", id: req.id })
       .catch(() => undefined);
+  },
+
+  deferUi() {
+    const req = get().extensionUi;
+    if (!req) return;
+    // 注意：**不发响应**。宿主那边 promise 还挂着、agent 继续等；这里只是本地收起来，
+    // 让用户能切到别的会话干活，或在同一会话里继续看代码。
+    set({ uiDeferredId: req.id });
+  },
+
+  revealUi() {
+    set({ uiDeferredId: null });
   },
 
   setDraft(text) {
@@ -1259,7 +1287,9 @@ function hydrate(state: SessionState): Partial<AgentStore> {
       ]),
     ),
     // 对话框跟着会话走：切回有待答对话框（如后台会话的权限确认）时重现，否则清空。
+    // REQ-422：切回来就把「稍后回答」的暂缓清掉 —— 用户是主动回到这个会话来作答的。
     extensionUi: state.pendingUi ?? null,
+    uiDeferredId: null,
   };
 }
 

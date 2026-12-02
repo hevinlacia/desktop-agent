@@ -249,7 +249,12 @@ export function historyPage<T>(sorted: T[], visible: number, pageSize = HISTORY_
 }
 
 /** 行级运行状态（与 useAgentStore.sessionStatuses 同形）。 */
-export type SessionRunState = { running: boolean; permission: boolean };
+export type SessionRunState = {
+  running: boolean;
+  permission: boolean;
+  /** 待答对话框类型（REQ-422）：question = 向用户提问，permission = 危险操作授权。 */
+  pendingKind?: "question" | "permission" | null;
+};
 
 /**
  * 分组聚合状态（REQ-360）：组内任一会话等待授权 → "permission"；
@@ -259,13 +264,18 @@ export type SessionRunState = { running: boolean; permission: boolean };
 export function groupRunState(
   paths: string[],
   statuses: Record<string, SessionRunState>,
-): "permission" | "running" | null {
+): "question" | "permission" | "running" | null {
+  // 优先级（REQ-422）：提问 > 授权 > 运行中。提问是唯一「用户不答就卡死」的状态，
+  // 组行用蓝色点把它顶到最前面，用户扫一眼侧栏就知道该去哪个组。
   let running = false;
+  let permission = false;
   for (const p of paths) {
     const s = statuses[p];
     if (!s) continue;
-    if (s.permission) return "permission";
+    if (s.pendingKind === "question") return "question";
+    if (s.permission) permission = true;
     if (s.running) running = true;
   }
+  if (permission) return "permission";
   return running ? "running" : null;
 }

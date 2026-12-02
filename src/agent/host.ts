@@ -6,6 +6,14 @@
  * - 扩展的 UI 请求（确认、选择、输入、通知）通过 `ExtensionUIContext` 转发给主进程，
  *   等渲染进程作答后再 resolve，扩展代码本身无感知。
  */
+/** 待答对话框归类（REQ-422）：confirm 优先算「要授权」，其余都算「要回答」。 */
+function pendingDialogsKind(
+  pendings: Array<{ kind: string }>,
+): "question" | "permission" | null {
+  if (pendings.length === 0) return null;
+  return pendings.some((d) => d.kind === "confirm") ? "permission" : "question";
+}
+
 /**
  * 「自定义回答」选项的约定文案（REQ-412）。扩展在 options 末尾追加这一项；
  * 桌面宿主 `select()` 把它摘出来 → 渲染层内联输入框，其余选项保持点选。
@@ -188,12 +196,19 @@ export class AgentHost {
       [...this.pool.values()].find((e) => e.runtime.session.sessionId === sessionId)?.runtime ??
       (this.runtime.session.sessionId === sessionId ? this.runtime : undefined);
     const running = rt ? rt.session.isStreaming || rt.session.isCompacting : false;
-    const waitingPermission = [...this.pendingDialogs.values()].some((d) => d.sessionId === sessionId);
+    // 待答对话框按类型区分（REQ-422）：confirm = 危险操作授权，其余（select/input/editor，
+    // 含 ask_user 提问）= 问题。侧栏用不同颜色标记，用户能一眼分出「要授权」和「要回答」。
+    const pendings = [...this.pendingDialogs.values()].filter((d) => d.sessionId === sessionId);
+    const waitingPermission = pendings.length > 0;
+    const pendingKind = pendingDialogsKind(pendings);
     const key = sessionFile ?? sessionId;
-    const sig = JSON.stringify({ running, waitingPermission });
+    const sig = JSON.stringify({ running, waitingPermission, pendingKind });
     if (this.statusCache.get(key) === sig) return;
     this.statusCache.set(key, sig);
-    this.send({ kind: "event", event: { type: "sessionStatus", sessionId, sessionFile, running, waitingPermission } });
+    this.send({
+      kind: "event",
+      event: { type: "sessionStatus", sessionId, sessionFile, running, waitingPermission, pendingKind },
+    });
   }
   /**
    * 重发所有会话的运行状态（REQ-413）。

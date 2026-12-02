@@ -42,6 +42,14 @@ export function SessionGroups() {
   // 前台会话的运行状态在 store 里有权威值（runStarted/runSettled 维护），不依赖 host 广播
   // （REQ-361 补丁）：广播链路任何抖动（host 未重启/键失配/时序）都不该让当前会话的组点熄灭。
   const running = useAgentStore((s) => s.running);
+  // 当前会话待答对话框（REQ-422）：提问时模型并不 streaming，只能从 UI 请求判断。
+  const extensionUi = useAgentStore((s) => s.extensionUi);
+  const currentPendingUi = extensionUi && extensionUi.kind !== "notify" ? extensionUi : null;
+  const currentPendingKind: "question" | "permission" | null = currentPendingUi
+    ? currentPendingUi.kind === "confirm"
+      ? "permission"
+      : "question"
+    : null;
   const boundRequirements = useAgentStore((s) => s.boundRequirements);
   const boundRequirementsFor = useAgentStore((s) => s.boundRequirementsFor);
   const sessionId = useAgentStore((s) => s.sessionId);
@@ -385,9 +393,18 @@ export function SessionGroups() {
               active={g.id === state.activeGroupId}
               count={(state.openSessions[g.id] ?? []).length}
               status={(() => {
+                // 当前会话的状态也要合并（REQ-422）：旧实现硬编码 `permission:false` 覆盖，
+                // 会把「等你回答问题」的点抹掉（提问时模型不 streaming，`running` 兜底也不生效）。
                 const merged =
                   currentFile && running
-                    ? { ...effectiveStatuses, [currentFile]: { running: true, permission: false } }
+                    ? {
+                        ...effectiveStatuses,
+                        [currentFile]: {
+                          running: true,
+                          permission: effectiveStatuses[currentFile]?.permission ?? false,
+                          pendingKind: effectiveStatuses[currentFile]?.pendingKind ?? currentPendingKind,
+                        },
+                      }
                     : effectiveStatuses;
                 const s = groupRunState(state.openSessions[g.id] ?? [], merged);
                 if (s) return s;
@@ -434,7 +451,17 @@ export function SessionGroups() {
               key={path}
               label={name}
               active={path === (pendingSessionFile ?? currentFile)}
-              status={path === currentFile && running ? { running: true, permission: false } : effectiveStatuses[path]}
+              status={
+                path === currentFile
+                  ? {
+                      // running/兜底只补「运行中」，不能覆盖 permission/pendingKind（REQ-422）
+                      running: running || (effectiveStatuses[path]?.running ?? false),
+                      permission:
+                        (effectiveStatuses[path]?.permission ?? false) || !!currentPendingUi,
+                      pendingKind: effectiveStatuses[path]?.pendingKind ?? currentPendingKind,
+                    }
+                  : effectiveStatuses[path]
+              }
               onOpen={() => void openInApp(path)}
               onClose={() => void closeInApp(path)}
             />
@@ -529,8 +556,8 @@ function GroupRow({
   count: number;
   /** 分组是会话的容器，至少保留一个：删最后一个要禁止（REQ-344 ③）。 */
   canDelete: boolean;
-  /** 组内聚合状态（REQ-360）：permission > running > 无。 */
-  status: "permission" | "running" | null;
+  /** 组内聚合状态（REQ-360/422）：question > permission > running > 无。 */
+  status: "question" | "permission" | "running" | null;
   onPick: () => void;
   onRename: (label: string) => void;
   onDelete: () => void;
@@ -593,10 +620,20 @@ function GroupRow({
         {status && (
           <span
             data-group-status={status}
-            title={status === "permission" ? "分组内有会话等待授权" : "分组内有会话运行中"}
+            title={
+              status === "question"
+                ? "分组内有会话等你回答问题"
+                : status === "permission"
+                  ? "分组内有会话等待授权"
+                  : "分组内有会话运行中"
+            }
             className={cn(
               "size-1.5 shrink-0 rounded-full",
-              status === "permission" ? "bg-amber-400" : "animate-pulse bg-emerald-400",
+              status === "question"
+                ? "animate-pulse bg-sky-400"
+                : status === "permission"
+                  ? "bg-amber-400"
+                  : "animate-pulse bg-emerald-400",
             )}
           />
         )}
@@ -673,15 +710,31 @@ function SessionRow({
   subtitle?: string;
   active?: boolean;
   /** 池内实时状态：运行中绿点、申请权限黄点（REQ-346 修复轮四）。 */
-  status?: { running: boolean; permission: boolean };
+  status?: { running: boolean; permission: boolean; pendingKind?: "question" | "permission" | null };
   onOpen: () => void;
   onClose?: () => void;
 }) {
   return (
     <div
       data-session-row
-      data-status={status?.running ? "running" : status?.permission ? "permission" : undefined}
-      title={status?.permission ? "等待权限/输入" : status?.running ? "运行中" : undefined}
+      data-status={
+        status?.pendingKind === "question"
+          ? "question"
+          : status?.permission
+            ? "permission"
+            : status?.running
+              ? "running"
+              : undefined
+      }
+      title={
+        status?.pendingKind === "question"
+          ? "等你回答问题（切过去即可作答）"
+          : status?.permission
+            ? "等待权限/输入"
+            : status?.running
+              ? "运行中"
+              : undefined
+      }
       className={cn(
         "group mb-0.5 flex items-center gap-1 rounded-md px-2 py-1 transition",
         active ? "bg-accent-soft" : "hover:bg-surface-raised",
@@ -694,7 +747,15 @@ function SessionRow({
         </span>
         {subtitle && <span className="shrink-0 text-[9.5px] text-ink-muted/50">{subtitle}</span>}
       </button>
-      {status?.permission && (
+      {/* 提问（REQ-422）：蓝色脉冲点，与「要授权」的琥珀点区分开 —— 一眼看出哪个会话在等我回答 */}
+      {status?.pendingKind === "question" && (
+        <span
+          data-role="session-question-dot"
+          className="size-1.5 shrink-0 animate-pulse rounded-full bg-sky-400"
+          title="等你回答问题"
+        />
+      )}
+      {status?.permission && status?.pendingKind !== "question" && (
         <span className="size-1.5 shrink-0 rounded-full bg-amber-400" title="申请权限/等待输入" />
       )}
       {status?.running && !status?.permission && (

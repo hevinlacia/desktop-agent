@@ -50,7 +50,19 @@ export type AgentEvent =
    * 池内任意会话的运行状态变化（REQ-346 修复轮四）：后台会话的事件不转发，
    * 只广播轻量状态，侧栏用它画运行中/申请权限的圆点。在 sessionId 过滤之前处理。
    */
-  | { type: "sessionStatus"; sessionId: string; sessionFile: string | null; running: boolean; waitingPermission: boolean };
+  | {
+      type: "sessionStatus";
+      sessionId: string;
+      sessionFile: string | null;
+      running: boolean;
+      waitingPermission: boolean;
+      /**
+       * 待答对话框的类型（REQ-422）：`permission` = 危险操作确认（confirm），
+       * `question` = 向用户提问（select/input/editor，含 ask_user）。侧栏据此用不同颜色标记，
+       * 用户一眼能看出「哪个会话在等我回答问题」。
+       */
+      pendingKind?: "question" | "permission" | null;
+    };
 
 /**
  * 对联合类型逐分支 Omit。直接 `Omit<联合, K>` 会把各分支揉成一个对象、丢掉判别字段。

@@ -85,12 +85,14 @@ export default function App() {
           {historyView && <HistoryDialog />}
           {/* REQ-397：子 agent 对话覆盖主区（只读），Esc/「返回主对话」关闭，宿主会话不切 */}
           {subagentView && <SubagentView />}
+          {/* REQ-422：扩展对话框（含 ask_user 提问）挂在对话列内 —— 遮罩只盖对话区，
+              侧栏/标题栏照常可点，用户可以先切会话干活、回来再答 */}
+          <ExtensionUiDialog />
         </div>
         {/* 右侧需求信息栏 */}
         <RequirementPanel />
       </div>
 
-      <ExtensionUiDialog />
     </div>
   );
 }

@@ -46,7 +46,11 @@ function DialogCard({
     showFilter && needle ? options.filter((opt) => opt.toLowerCase().includes(needle)) : options;
 
   return (
-    <div className="absolute inset-0 z-40 grid place-items-center bg-black/25 backdrop-blur-[1px]">
+    <div
+      data-role="ui-dialog"
+      data-kind={request.kind}
+      className="absolute inset-0 z-40 grid place-items-center bg-black/25 backdrop-blur-[1px]"
+    >
       <div className="flex w-[min(420px,88%)] flex-col rounded-xl border border-border-subtle bg-surface-raised p-3.5 shadow-2xl">
         <div className="text-[13px] font-medium text-ink">
           {"title" in request ? request.title : "确认"}
@@ -78,6 +82,7 @@ function DialogCard({
                 <button
                   key={opt}
                   type="button"
+                  data-role="ui-option"
                   onClick={() => void respond(true, opt)}
                   className="w-full shrink-0 rounded-md border border-border-subtle px-2.5 py-1.5 text-left text-[12px] transition hover:border-accent/50 hover:bg-accent-soft/60"
                 >
@@ -94,6 +99,7 @@ function DialogCard({
         {(request.kind === "input" || request.kind === "editor") && (
           <textarea
             autoFocus
+            data-role="ui-input"
             value={request.kind === "editor" && !text ? (request.prefill ?? "") : text}
             onChange={(e) => setText(e.target.value)}
             placeholder={`${request.kind === "input" ? (request.placeholder ?? "") : ""}`}
@@ -105,6 +111,7 @@ function DialogCard({
         <div className="mt-3 flex justify-end gap-1.5">
           <button
             type="button"
+            data-role="ui-cancel"
             onClick={dismiss}
             className="rounded-md border border-border-subtle px-2.5 py-1 text-[11.5px] text-ink-muted transition hover:bg-surface-sunken"
           >

@@ -262,6 +262,7 @@ export function InputBox() {
               }
             }}
             rows={1}
+            data-role="composer-input"
             placeholder={running ? "运行中…回车排队，本轮结束后发送" : pendingImages.length > 0 ? "补充说明后回车发送…" : "问点什么，可粘贴图片，或 / 触发命令"}
             className="selectable max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none placeholder:text-ink-muted/60"
             spellCheck={false}

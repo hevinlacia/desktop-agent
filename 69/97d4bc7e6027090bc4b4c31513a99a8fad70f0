@@ -1,0 +1,35 @@
+src/shared/protocol.ts
+  86d1d31dcc41b023 409-431
+src/shared/bridge.ts
+  86d1d31dcc41b023 90,150-154,157-158
+src/main/subagentLogs.ts
+  86d1d31dcc41b023 16,161-259
+src/main/index.ts
+  86d1d31dcc41b023 21,327,329-338
+src/renderer/services/agentClient.ts
+  86d1d31dcc41b023 97-98,100-101
+src/renderer/components/layout/CmdqPanel.tsx
+  86d1d31dcc41b023 14,49-50,62-65,71,93-95,109,136-143,191-202,204-239
+src/renderer/stores/useAgentStore.ts
+  86d1d31dcc41b023 177,179,198-206,988-989,1003-1007
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "6997d4bc7e6027090bc4b4c31513a99a8fad70f0",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 240,
+      "total_deletions": 15,
+      "accepted_lines": 302,
+      "overriden_lines": 2
+    }
+  }
+}

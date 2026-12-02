@@ -39,14 +39,12 @@ export function DeployFreezeBadge() {
   }, [reload]);
 
   const toggle = async () => {
+    // 直接切换（用户口径：点一下就在开/关之间切，不要每次都弹原因输入）。
+    // 原因留空即可；要写说明去 Panel 设置页（会显示在 tooltip 与浮层里）。
     const enabled = !state?.enabled;
-    const reason = enabled
-      ? window.prompt("发版冻结原因（如「今天发版，UAT 回归中」）", state?.reason || "") ?? null
-      : "";
-    if (enabled && reason === null) return; // 用户取消
     setBusy(true);
     try {
-      const res = await agentClient.deployFreezeSet(enabled, reason ?? "");
+      const res = await agentClient.deployFreezeSet(enabled, enabled ? "" : "");
       if (!res.ok) useAgentStore.getState().pushNotice(`发版冻结切换失败：${res.error ?? "未知原因"}`);
       await reload();
       setOpen(true);

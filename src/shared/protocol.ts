@@ -477,6 +477,10 @@ export interface RequirementStatusFlowState {
   statuses: string[];
   /** 目标状态 → 未通过的阻断门禁文案（空数组 = 无阻断）。 */
   blockedBy: Record<string, string[]>;
+  /** 实际采用的状态机（REQ-425）：panel / issue / sub / wms，用于 tooltip 说明。 */
+  machine?: string;
+  /** 选这个状态机的依据（如「category=面板改进 → 面板轻流程」）。 */
+  machineReason?: string;
   error?: string;
 }
 

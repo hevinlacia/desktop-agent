@@ -17,6 +17,7 @@ import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
+import { resolveStatusMachine } from "@shared/statusMachine";
 import { fetchDeployFreeze, setDeployFreeze } from "./panel-client";
 import { cancelCmdqTask, listCmdqTasks, readCmdqOutput } from "./cmdqClient";
 import { listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTranscript } from "./subagentLogs";
@@ -26,6 +27,8 @@ import {
   fetchRequirementDiff,
   fetchRequirementReleaseBundle,
   fetchRequirementReviewBundle,
+  fetchProjectStateMachines,
+  fetchRequirementBrief,
   fetchRequirementStatusFlow,
   fetchSessionRequirements,
   generateRequirementDiff,
@@ -330,7 +333,20 @@ function createHandlers(): CommandHandlers {
     cmdq_cancel: ({ id }) => cancelCmdqTask(id),
     // 需求状态切换（REQ-415）：卡片状态胶囊点开弹窗 → 读状态流 / 写状态（via=ui，等价人在 Panel 上点）。
     panel_req_status_flow: async ({ reqId }) => {
-      const flow = await fetchRequirementStatusFlow({ reqId, configUrl: getConfig().panelUrl });
+      const configUrl = getConfig().panelUrl;
+      // 状态列表不能直接用 status-flow 的 statuses（REQ-425）：它不认项目状态机/面板轻流程，
+      // 会给「面板改进」需求列出 WMS 全流程。这里按 Panel 同源规则解析机器 + 项目机器配置。
+      const [flow, detail, machines] = await Promise.all([
+        fetchRequirementStatusFlow({ reqId, configUrl }),
+        fetchRequirementBrief({ reqId, configUrl }),
+        fetchProjectStateMachines({ configUrl }),
+      ]);
+      const resolved = resolveStatusMachine({
+        category: detail.category,
+        project: detail.project,
+        isSubReq: detail.isSubReq,
+        projectMachines: machines,
+      });
       // 把 transitions 归约成「目标状态 → 阻断门禁」：渲染层只关心"能不能改、为什么不能"。
       const blockedBy: Record<string, string[]> = {};
       for (const tr of flow.transitions) {
@@ -344,8 +360,10 @@ function createHandlers(): CommandHandlers {
         currentStatus: flow.currentStatus,
         suspended: flow.suspended,
         resumeStatus: flow.resumeStatus,
-        statuses: flow.statuses,
+        statuses: resolved.statuses,
         blockedBy,
+        machine: resolved.id,
+        machineReason: resolved.reason,
         error: flow.error,
       };
     },

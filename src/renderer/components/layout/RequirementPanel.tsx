@@ -677,7 +677,17 @@ function ReqStatusPicker({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-baseline justify-between gap-2">
-          <span className="truncate text-[12.5px] font-medium text-ink">{reqId} 状态</span>
+          <span
+            className="truncate text-[12.5px] font-medium text-ink"
+            title={flow?.machineReason ?? undefined}
+          >
+            {reqId} 状态
+            {flow?.machine ? (
+              <span className="ml-1 rounded border border-border-subtle px-1 py-px text-[9px] align-middle text-ink-muted/70">
+                {flow.machine}
+              </span>
+            ) : null}
+          </span>
           <span className="shrink-0 text-[10.5px] text-ink-muted">当前：{current}</span>
         </div>
         {loading && (

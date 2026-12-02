@@ -241,6 +241,59 @@ export interface DeployFreezeState {
   error?: string;
 }
 
+/** 需求的三个判定字段（REQ-425）：选状态机只需要它们，不值得为此拉整个需求详情。 */
+export async function fetchRequirementBrief(opts: {
+  reqId: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<{ category?: string | null; project?: string | null; isSubReq?: boolean }> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  for (const hubUrl of candidateHubUrls(opts.configUrl)) {
+    try {
+      const payload = await fetchJson(
+        `${hubUrl}/api/requirement?id=${encodeURIComponent(opts.reqId)}`,
+        timeoutMs,
+      );
+      const req = isRecord(payload) && isRecord(payload.requirement) ? payload.requirement : {};
+      return {
+        category: typeof req.category === "string" ? req.category : null,
+        project: typeof req.project === "string" ? req.project : null,
+        isSubReq: req.isSubReq === true,
+      };
+    } catch {
+      /* 换下一个候选 hub */
+    }
+  }
+  return {};
+}
+
+/** Panel 配置里的「项目 → 状态机类型」映射（REQ-425，缺省为空 = 全部 WMS 流程）。 */
+export async function fetchProjectStateMachines(opts: {
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<Record<string, string>> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  for (const hubUrl of candidateHubUrls(opts.configUrl)) {
+    try {
+      const payload = await fetchJson(`${hubUrl}/api/config`, timeoutMs);
+      const cfg = isRecord(payload) ? payload : {};
+      const raw = isRecord(cfg.projectStateMachines) ? cfg.projectStateMachines : {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === "string") out[k] = v;
+      }
+      return out;
+    } catch {
+      /* 换下一个候选 hub */
+    }
+  }
+  return {};
+}
+
 /** 状态流里的一条门禁（Panel 侧 /api/requirement/status-flow）。 */
 export interface StatusFlowGate {
   label: string;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, Loader2, RefreshCw, Users } from "lucide-react";
 import type { ThemedToken } from "shiki";
 import { agentClient, type PanelDiffBundle } from "@/services/agentClient";
@@ -12,6 +12,7 @@ import {
 } from "@/lib/diff";
 import { highlightUnits, inferDiffLanguage, type HighlightUnit } from "@/lib/diff-highlight";
 import { cn } from "@/lib/utils";
+import { readDiffViewMemory, resolveRestoreTarget, writeDiffViewMemory } from "@/lib/diffViewMemory";
 
 interface BlameInfo {
   author: string;
@@ -32,6 +33,21 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
   const [error, setError] = useState<string | null>(null);
   const [repoName, setRepoName] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  /** 右侧差异区的滚动容器：位置记忆靠它读/写 scrollTop（REQ-406）。 */
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  /** 待恢复的滚动位置（内容渲染完才能设，渲染前设会被 0 覆盖）。 */
+  const pendingScrollRef = useRef(0);
+  /** 滚动保存节流：scroll 事件很密，别每次都写 localStorage。 */
+  const saveTimerRef = useRef<number | null>(null);
+
+  const rememberScroll = useCallback(() => {
+    if (saveTimerRef.current !== null) return;
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      const top = scrollRef.current?.scrollTop ?? 0;
+      writeDiffViewMemory(reqId, { scrollTop: top });
+    }, 400);
+  }, [reqId]);
 
   const load = async (round?: number) => {
     setLoading(true);
@@ -40,10 +56,11 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
       const next = await agentClient.requirementDiff(reqId, round);
       setBundle(next);
       if (!next.ok && next.error) setError(next.error);
-      // 默认选中第一个有文件的仓库与文件。
-      const firstRepo = next.repos.find((r) => r.files.length > 0) ?? next.repos[0];
-      setRepoName(firstRepo?.repoName ?? null);
-      setSelected(firstRepo?.files[0]?.path ?? null);
+      // 位置记忆（REQ-406）：回到上次看的仓库/文件/滚动位置，文件不在了才回落到第一个。
+      const restored = resolveRestoreTarget(readDiffViewMemory(reqId), next.repos);
+      setRepoName(restored.repoName);
+      setSelected(restored.filePath);
+      pendingScrollRef.current = restored.scrollTop;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -56,15 +73,18 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
     // reqId 变化才重新拉（轮次切换走 load(round)）。
   }, [reqId]);
 
+
   const generate = async () => {
     setGenerating(true);
     setError(null);
     try {
       const next = await agentClient.generateRequirementDiff(reqId, bundle?.round ?? 1);
       setBundle(next);
-      const firstRepo = next.repos.find((r) => r.files.length > 0) ?? next.repos[0];
-      setRepoName(firstRepo?.repoName ?? null);
-      setSelected(firstRepo?.files[0]?.path ?? null);
+      // 重新生成（新快照）同样尽量保持在原文件上
+      const restored = resolveRestoreTarget(readDiffViewMemory(reqId), next.repos);
+      setRepoName(restored.repoName);
+      setSelected(restored.filePath);
+      pendingScrollRef.current = restored.scrollTop;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -78,6 +98,26 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
     [repo, selected],
   );
   const lang = useMemo(() => (selected ? inferDiffLanguage(selected) : undefined), [selected]);
+  // 内容落 DOM 后再恢复滚动位置（渲染前设置会被 layout 重置为 0）。
+  useEffect(() => {
+    const top = pendingScrollRef.current;
+    if (!top) return;
+    const frame = requestAnimationFrame(() => {
+      if (scrollRef.current) scrollRef.current.scrollTop = top;
+      pendingScrollRef.current = 0;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [lines]);
+
+  // 选择变化（换文件）= 新位置：记下来，并把滚动位置归零（换文件后停在上次的滚动位置没有意义）。
+  useEffect(() => {
+    if (!selected) return;
+    writeDiffViewMemory(reqId, {
+      ...(repoName ? { repo: repoName } : {}),
+      file: selected,
+    });
+    pendingScrollRef.current = 0;
+  }, [reqId, repoName, selected]);
 
   // 语法高亮（REQ-380，同 web 端方案）：连续可高亮行整体分词（跨行注释/字符串状态正确），
   // hunk 行打断单元；token 结果异步回填，未就绪/失败按纯文本渲染。
@@ -193,6 +233,7 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
         <button
           type="button"
           onClick={onClose}
+          data-role="diff-close"
           className="shrink-0 rounded px-1.5 text-[11px] text-ink-muted transition hover:bg-surface-sunken"
         >
           关闭
@@ -264,8 +305,13 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
             </div>
           </div>
 
-          {/* 差异内容 */}
-          <div className="min-w-0 flex-1 overflow-auto scroll-thin bg-surface">
+          {/* 差异内容（ref/onScroll = 位置记忆，REQ-406） */}
+          <div
+            ref={scrollRef}
+            onScroll={rememberScroll}
+            data-role="diff-scroll"
+            className="min-w-0 flex-1 overflow-auto scroll-thin bg-surface"
+          >
             {repo?.error && (
               <div className="border-b border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[10.5px] text-amber-600 dark:text-amber-400">
                 {repo.repoName}：{repo.error}

@@ -90,12 +90,10 @@ export function Sidebar() {
       <SessionGroups />
 
       <div className="border-t border-border-subtle px-2 py-1.5">
+            {/* 上下文占用只在输入框指标区显示（REQ-395）：侧栏这格只留消息计数。 */}
             {stats && (
               <div className="mb-1 flex items-center justify-between text-[10px] text-ink-muted/70">
                 <span>{stats.totalMessages} 条消息</span>
-                <span className="tabular-nums">
-                  {(stats.contextUsage?.percent ?? 0).toFixed(0)}% ctx
-                </span>
               </div>
             )}
             <button

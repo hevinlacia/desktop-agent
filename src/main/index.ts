@@ -18,7 +18,7 @@ import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from 
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
 import { cancelCmdqTask, listCmdqTasks, readCmdqOutput } from "./cmdqClient";
-import { locateSubagentLog, readSubagentTranscript } from "./subagentLogs";
+import { listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTranscript } from "./subagentLogs";
 import {
   fetchGitBlame,
   fetchProjectRequirements,
@@ -324,9 +324,18 @@ function createHandlers(): CommandHandlers {
     cmdq_list: () => listCmdqTasks(),
     cmdq_output: ({ path, maxBytes }) => readCmdqOutput({ path, maxBytes }),
     cmdq_cancel: ({ id }) => cancelCmdqTask(id),
-    // 子 agent 对话（REQ-397）：subagent 子进程没有 session 文件，只能读它的 stdout JSONL。
-    subagent_open: async ({ agent, startedAtMs }) => {
-      const { match, approximate } = await locateSubagentLog({ agent, startedAtMs });
+    // 子 agent 运行列表（REQ-403）：队列视图里与 cmdq 任务并列。
+    subagent_runs: (args) => listSubagentRuns(args ?? undefined),
+    // 子 agent 对话（REQ-397/403）：subagent 子进程没有 session 文件，只能读它的 stdout JSONL。
+    subagent_open: async ({ agent, startedAtMs, logPath }) => {
+      if (logPath) {
+        // 队列行点进来：路径已知，直接读（不猜时间锚）
+        return await readSubagentRun(logPath);
+      }
+      const { match, approximate } = await locateSubagentLog({
+        agent,
+        startedAtMs: startedAtMs ?? Date.now(),
+      });
       if (!match) {
         return {
           ok: false,

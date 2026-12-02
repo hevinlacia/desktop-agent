@@ -94,8 +94,11 @@ export const agentClient = {
   cmdqList: () => call("cmdq_list", null),
   cmdqOutput: (path: string, maxBytes?: number) => call("cmdq_output", { path, maxBytes }),
   cmdqCancel: (id: string) => call("cmdq_cancel", { id }),
+  /** 子 agent 运行列表（REQ-403）。 */
+  subagentRuns: (opts?: { hours?: number; limit?: number }) => call("subagent_runs", opts ?? null),
   /** 子 agent 对话（REQ-397）。 */
-  subagentOpen: (opts: { agent?: string | null; startedAtMs: number }) => call("subagent_open", opts),
+  subagentOpen: (opts: { agent?: string | null; startedAtMs?: number; logPath?: string | null }) =>
+    call("subagent_open", opts),
   /** 项目（分组）需求池（REQ-394）。 */
   panelProjectRequirements: (opts: { path?: string | null; project?: string | null }) =>
     call("panel_project_requirements", opts),

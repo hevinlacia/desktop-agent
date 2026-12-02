@@ -174,7 +174,9 @@ interface AgentStore {
   subagentView: {
     toolCallId: string;
     agent: string;
+    /** 时间锚；用 logPath 直连时为 0。 */
     startedAtMs: number;
+    logPath?: string;
     /** 运行中每 2s 重读日志，体现"边跑边看"。 */
     running: boolean;
     bundle: import("@shared/protocol").SubagentViewBundle | null;
@@ -193,7 +195,15 @@ interface AgentStore {
   /** 分组行「需求」按钮：看这个分组目录所属项目的需求池（不切组，不重启 Agent）。 */
   openGroupRequirements: (path: string, label: string) => void;
   /** 打开子 agent 对话视图（REQ-397）；running=该工具是否还在跑。 */
-  openSubagentView: (opts: { toolCallId: string; agent: string; startedAtMs: number; running: boolean }) => Promise<void>;
+  openSubagentView: (opts: {
+    toolCallId: string;
+    agent: string;
+    /** 时间锚（工具卡片用）；有 logPath 时可以省略。 */
+    startedAtMs?: number;
+    running: boolean;
+    /** 已知日志路径（队列行用），跳过时间锚定位。 */
+    logPath?: string;
+  }) => Promise<void>;
   /** 重读子 agent 日志（运行中轮询用）。 */
   refreshSubagentView: () => Promise<void>;
   closeSubagentView: () => void;
@@ -975,7 +985,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       subagentView: {
         toolCallId: opts.toolCallId,
         agent: opts.agent,
-        startedAtMs: opts.startedAtMs,
+        startedAtMs: opts.startedAtMs ?? 0,
+        ...(opts.logPath ? { logPath: opts.logPath } : {}),
         running: opts.running,
         bundle: null,
         loading: true,
@@ -989,10 +1000,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     const view = get().subagentView;
     if (!view) return;
     try {
-      const bundle = await agentClient.subagentOpen({
-        agent: view.agent,
-        startedAtMs: view.startedAtMs,
-      });
+      const bundle = await agentClient.subagentOpen(
+        view.logPath
+          ? { logPath: view.logPath }
+          : { agent: view.agent, startedAtMs: view.startedAtMs },
+      );
       // 期间用户可能已经关掉/换了一个视图：只更新仍然是这一条的那些字段
       if (get().subagentView?.toolCallId !== view.toolCallId) return;
       set((s) =>

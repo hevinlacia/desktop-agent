@@ -406,6 +406,29 @@ export interface PanelReleaseBundle {
   error?: string;
 }
 
+/**
+ * 子 agent 运行条目（REQ-403）：来自 `~/.pi/agent/subagent-logs/<day>/*.meta.json`。
+ *
+ * subagent 是扩展自己 spawn 的子进程，不经过 cmdq；但它是「后台在跑的一次工作」，
+ * 所以和队列任务并列展示在侧栏队列视图里，点开就是它的完整对话（REQ-397 的视图）。
+ */
+export interface SubagentRunInfo {
+  /** 日志基名（`<stamp>-<pid>-<agent>-<rand>`），用作稳定 id。 */
+  id: string;
+  agent: string;
+  model?: string;
+  task: string;
+  cwd?: string;
+  startedAtMs: number;
+  /** 由日志尾部是否出现 agent_end/agent_settled 推断。 */
+  state: "running" | "done" | "stalled";
+  stdoutPath: string;
+  /** 日志文件大小，用来判断"还在写"。 */
+  sizeBytes?: number;
+  /** 结束时刻（运行中为空）：用日志文件 mtime 近似（meta 里没有 endedAt）。 */
+  finishedAtMs?: number;
+}
+
 /** 命令队列任务（REQ-402）：worker `/api/cmdq/list` 的裁剪结果。 */
 export interface CmdqTaskInfo {
   id: string;

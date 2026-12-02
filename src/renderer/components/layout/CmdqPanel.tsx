@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Loader2, RefreshCw, Square, Terminal } from "lucide-react";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
-import type { CmdqListResult, CmdqTaskInfo } from "@shared/protocol";
+import type { CmdqListResult, CmdqTaskInfo, SubagentRunInfo } from "@shared/protocol";
 import { cn } from "@/lib/utils";
 
 /** 轮询间隔：队列是"看进展"的场景，3s 够用且开销小。 */
@@ -46,6 +46,8 @@ function formatDuration(ms: number): string {
 export function CmdqPanel() {
   const sessionId = useAgentStore((s) => s.sessionId);
   const [bundle, setBundle] = useState<CmdqListResult | null>(null);
+  /** 子 agent 运行（REQ-403）：subagent 不经过 cmdq，但同样是"后台在跑的工作"。 */
+  const [runs, setRuns] = useState<SubagentRunInfo[]>([]);
   const [loading, setLoading] = useState(false);
   // 默认「全部」：队列是"这台机器上 agent 提交了什么在跑"的看板，
   // 默认只筛本会话的话，多数时候打开是一片空白（别的会话/历史任务才是主体）。
@@ -57,12 +59,16 @@ export function CmdqPanel() {
   const reload = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
     try {
-      const next = await agentClient.cmdqList();
+      const [next, runList] = await Promise.all([
+        agentClient.cmdqList(),
+        agentClient.subagentRuns({ hours: 24, limit: 20 }).catch(() => ({ ok: false, runs: [] })),
+      ]);
       // 失败时保留上一次成功结果（worker 短暂重启不该把看板清空）
       if (next.ok || !bundleRef.current?.ok) {
         bundleRef.current = next;
         setBundle(next);
       }
+      if (runList.ok) setRuns(runList.runs);
     } catch {
       /* 保持旧数据 */
     } finally {
@@ -84,6 +90,9 @@ export function CmdqPanel() {
   const active = visible.filter((t) => t.state === "running" || t.state === "queued");
   const finished = visible.filter((t) => t.state !== "running" && t.state !== "queued");
   const runningCount = all.filter((t) => t.state === "running" || t.state === "queued").length;
+  // subagent 日志里没有 sessionId（扩展只写 agent/task/cwd），所以两种筛选下都展示，
+  // 用 cwd 标注来源目录，避免被误认为"别的项目"。
+  const subagentRuns = runs;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -97,7 +106,7 @@ export function CmdqPanel() {
         {runningCount > 0 && (
           <span className="ml-auto flex items-center gap-1 text-ink-muted/70">
             <Loader2 size={9} className="animate-spin" />
-            {runningCount} 在跑
+            {runningCount + subagentRuns.filter((r) => r.state === "running").length} 在跑
           </span>
         )}
         <button
@@ -122,6 +131,14 @@ export function CmdqPanel() {
           <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60">
             {filter === "session" ? "本会话没有提交过队列任务" : "队列里没有任务"}
           </div>
+        )}
+
+        {subagentRuns.length > 0 && (
+          <Section label={`子 agent ${subagentRuns.length}`}>
+            {subagentRuns.map((run) => (
+              <SubagentRow key={run.id} run={run} />
+            ))}
+          </Section>
         )}
 
         {active.length > 0 && (
@@ -169,6 +186,57 @@ export function CmdqPanel() {
       setCancelBusy(null);
     }
   }
+}
+
+/**
+ * 子 agent 运行行（REQ-403）：点开 = 它的完整对话（REQ-397 的视图，按 logPath 直连）。
+ * 这是"多 subagent 异步派发"的可观测入口：谁在跑、跑多久、点了能看内容。
+ */
+function SubagentRow({ run }: { run: SubagentRunInfo }) {
+  const openSubagentView = useAgentStore((s) => s.openSubagentView);
+  const style =
+    run.state === "running"
+      ? { dot: "bg-sky-400 animate-pulse", text: "text-sky-300", label: "运行中" }
+      : run.state === "done"
+        ? { dot: "bg-emerald-400", text: "text-emerald-300", label: "完成" }
+        : { dot: "bg-zinc-400", text: "text-ink-muted/70", label: "中断" };
+  const elapsed = formatDuration((run.finishedAtMs ?? Date.now()) - run.startedAtMs);
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      data-subagent-run={run.state}
+      data-subagent-log={run.stdoutPath}
+      title={`${run.agent}\n${run.task.slice(0, 400)}`}
+      onClick={() =>
+        void openSubagentView({
+          toolCallId: run.id,
+          agent: run.agent,
+          startedAtMs: run.startedAtMs,
+          running: run.state === "running",
+          logPath: run.stdoutPath,
+        })
+      }
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        void openSubagentView({
+          toolCallId: run.id,
+          agent: run.agent,
+          startedAtMs: run.startedAtMs,
+          running: run.state === "running",
+          logPath: run.stdoutPath,
+        });
+      }}
+      className="mb-0.5 flex cursor-pointer items-center gap-1.5 rounded border border-border-subtle bg-surface px-1.5 py-1 text-[11px] transition hover:bg-surface-raised"
+    >
+      <span className={cn("size-1.5 shrink-0 rounded-full", style.dot)} />
+      <span className="shrink-0 text-accent">{run.agent}</span>
+      <span className="min-w-0 flex-1 truncate text-ink-muted">{firstLine(run.task)}</span>
+      <span className={cn("shrink-0 text-[10px]", style.text)}>{style.label}</span>
+      <span className="shrink-0 text-[9.5px] tabular-nums text-ink-muted/60">{elapsed}</span>
+    </div>
+  );
 }
 
 function Section({ label, children }: { label: string; children: React.ReactNode }) {

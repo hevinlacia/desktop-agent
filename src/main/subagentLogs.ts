@@ -13,6 +13,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseSubagentTranscript, type SubagentTranscript } from "../shared/subagent";
+import type { SubagentRunInfo } from "../shared/protocol";
 
 /** 匹配窗口：工具事件时间戳与 meta.startedAt 的允许偏差（扩展紧邻 spawn 写 meta，通常 <1s）。 */
 const MATCH_WINDOW_MS = 15_000;
@@ -156,4 +157,104 @@ export async function locateSubagentLog(opts: {
     return { match: newest[0]!, approximate: true };
   }
   return { match: null, approximate: false };
+}
+
+/** 判定一次运行是否已结束：日志尾部出现 agent_end/agent_settled 即结束。 */
+function settledFromTail(tail: string): boolean {
+  return /"type"\s*:\s*"agent_(end|settled)"/.test(tail);
+}
+
+/** 读文件尾若干字节（日志可能几十 MB，不能整读）。 */
+async function readTail(file: string, bytes: number): Promise<{ text: string; size: number } | null> {
+  try {
+    const stat = await fs.stat(file);
+    const start = Math.max(0, stat.size - bytes);
+    const handle = await fs.open(file, "r");
+    try {
+      const buffer = Buffer.alloc(stat.size - start);
+      await handle.read(buffer, 0, buffer.length, start);
+      return { text: buffer.toString("utf8"), size: stat.size };
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 列子 agent 运行（REQ-403）：队列视图里与 cmdq 任务并列展示。
+ *
+ * 数据源是扩展落盘的 `*.meta.json`（agent/task/model/cwd/startedAt）+ 同名 stdout 日志。
+ * 状态只能推断：尾部出现 `agent_end`/`agent_settled` = 结束；否则看文件是否还在长。
+ */
+export async function listSubagentRuns(opts?: {
+  hours?: number;
+  limit?: number;
+}): Promise<{ ok: boolean; runs: SubagentRunInfo[]; error?: string }> {
+  const hours = Math.min(Math.max(opts?.hours ?? 24, 1), 24 * 14);
+  const limit = Math.min(Math.max(opts?.limit ?? 20, 1), 100);
+  const now = Date.now();
+  const root = subagentLogRoot();
+  const runs: SubagentRunInfo[] = [];
+  for (const day of dayDirs(now)) {
+    for (const metaPath of await metaFilesIn(path.join(root, day))) {
+      const meta = await readMeta(metaPath);
+      if (!meta?.startedAt) continue;
+      const startedAtMs = Date.parse(meta.startedAt);
+      if (!Number.isFinite(startedAtMs)) continue;
+      if (now - startedAtMs > hours * 3_600_000) continue;
+      const base = metaPath.replace(/\.meta\.json$/, "");
+      const stdoutPath = `${base}.stdout.jsonl`;
+      const tail = await readTail(stdoutPath, 8192);
+      const settled = tail ? settledFromTail(tail.text) : false;
+      // 8KB 尾部里没有 settle 标记时：文件 2 分钟内还在写 = 运行中，否则视为中断（进程被杀/崩溃）。
+      const freshWrite = tail ? now - (await statMtimeMs(stdoutPath)) < 120_000 : false;
+      const state: SubagentRunInfo["state"] = settled ? "done" : freshWrite ? "running" : "stalled";
+      runs.push({
+        id: path.basename(base),
+        agent: meta.agent ?? "subagent",
+        ...(meta.model ? { model: meta.model } : {}),
+        task: meta.task ?? "",
+        ...(meta.cwd ? { cwd: meta.cwd } : {}),
+        startedAtMs,
+        state,
+        stdoutPath,
+        ...(tail ? { sizeBytes: tail.size } : {}),
+        ...(settled ? { finishedAtMs: await statMtimeMs(stdoutPath) } : {}),
+      });
+    }
+  }
+  runs.sort((a, b) => b.startedAtMs - a.startedAtMs);
+  return { ok: true, runs: runs.slice(0, limit) };
+}
+
+async function statMtimeMs(file: string): Promise<number> {
+  try {
+    return (await fs.stat(file)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/** 直接按日志路径读一次（队列行点进来时用，跳过时间锚定位）。 */
+export async function readSubagentRun(stdoutPath: string): Promise<{
+  ok: boolean;
+  logPath: string;
+  meta: SubagentLogMeta | null;
+  approximate: boolean;
+  transcript: SubagentTranscript;
+  error?: string;
+}> {
+  const metaPath = stdoutPath.replace(/\.stdout\.jsonl$/, ".meta.json");
+  const meta = await readMeta(metaPath);
+  const read = await readSubagentTranscript(stdoutPath);
+  return {
+    ok: read.ok,
+    logPath: stdoutPath,
+    meta,
+    approximate: false,
+    transcript: read.transcript,
+    ...(read.error ? { error: read.error } : {}),
+  };
 }

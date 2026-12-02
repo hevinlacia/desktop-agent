@@ -87,6 +87,7 @@ export const COMMANDS = [
   "cmdq_list",
   "cmdq_output",
   "cmdq_cancel",
+  "subagent_runs",
   "panel_requirement_diff",
   "panel_git_blame",
   "panel_requirement_diff_generate",
@@ -146,9 +147,15 @@ export interface CommandIO {
     result: { ok: boolean; text: string; truncated: boolean; error?: string };
   };
   cmdq_cancel: { args: { id: string }; result: { ok: boolean; error?: string } };
+  /** 子 agent 运行列表（REQ-403）：队列视图里与 cmdq 任务并列展示。 */
+  subagent_runs: {
+    args: { hours?: number; limit?: number } | null;
+    result: { ok: boolean; runs: import("./protocol").SubagentRunInfo[]; error?: string };
+  };
   /** 子 agent 对话（REQ-397）：按工具调用开始时间 locate 它的 stdout.jsonl 并还原成条目。 */
   subagent_open: {
-    args: { agent?: string | null; startedAtMs: number };
+    /** logPath 直连（队列行点进来）；否则按 agent + startedAtMs 定位（工具卡片）。 */
+    args: { agent?: string | null; startedAtMs?: number; logPath?: string | null };
     result: SubagentViewBundle;
   };
   /** 项目（分组）需求池（REQ-394）：path=分组目录，或显式 project。 */

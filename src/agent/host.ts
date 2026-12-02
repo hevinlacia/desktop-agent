@@ -195,6 +195,27 @@ export class AgentHost {
     this.statusCache.set(key, sig);
     this.send({ kind: "event", event: { type: "sessionStatus", sessionId, sessionFile, running, waitingPermission } });
   }
+  /**
+   * 重发所有会话的运行状态（REQ-413）。
+   *
+   * `emitStatusValues` 按 key+签名去重，避免每次事件都广播；但渲染层是**无状态**的：
+   * HMR / 窗口 reload / 崩溃恢复之后 `sessionStatuses` 从空开始，而宿主认为「状态没变、
+   * 不用再发」→ 已经在后台跑着的会话就永远点不亮（用户看到「在运行但没有绿点」）。
+   * 因此渲染层每次 (重新) 拉 agent_state 时，宿主清一次去重缓存并全量重发。
+   */
+  broadcastSessionStatuses(): void {
+    this.statusCache.clear();
+    const seen = new Set<string>();
+    this.emitStatusValues(this.runtime.session.sessionId, this.runtime.session.sessionFile ?? null);
+    seen.add(this.runtime.session.sessionId);
+    for (const { runtime } of this.pool.values()) {
+      const id = runtime.session.sessionId;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      this.emitStatusValues(id, runtime.session.sessionFile ?? null);
+    }
+  }
+
   /** 上一次 rebind 时的会话 id：用来发现「不经过渲染进程的会话替换」（如扩展调 ctx.switchSession）。 */
   private lastSessionId: string | null = null;
 
@@ -514,6 +535,8 @@ export class AgentHost {
   }
 
   private state(): SessionState {
+    // 快照即「渲染层刚连上/刚 reload」的信号：把状态去重缓存清掉重发（REQ-413）。
+    this.broadcastSessionStatuses();
     const s = this.session;
     const mapped = this.mappedMessages();
     return {

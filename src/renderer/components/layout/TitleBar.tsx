@@ -9,7 +9,7 @@ import {
   type LinkInfo,
   type SessionSummary,
 } from "@/services/agentClient";
-import { cn, formatTokens } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { historySessions } from "@shared/session-groups";
 import { requirementLabel, usableRequirement } from "@/lib/sessionLabel";
 
@@ -26,11 +26,9 @@ export function TitleBar() {
   // 归属校验：切换瞬间 store 里还可能是上个会话的需求，用它就会闪成别人的标题。
   const fallbackReq = usableRequirement(boundRequirements, boundRequirementsFor, sessionId);
   const title = sessionName ?? (fallbackReq ? requirementLabel(fallbackReq) : null);
-  const stats = useAgentStore((s) => s.stats);
   // 入口统一（REQ-344 ②）：标题栏也走分组语义的新建，空分组首次新建才会在正确的目录重启。
   const createSession = useAgentStore((s) => s.createSessionInActiveGroup);
 
-  const pct = stats?.contextUsage?.percent ?? null;
   const [maximized, setMaximized] = useState(false);
   const [link, setLink] = useState<LinkInfo | null>(null);
 
@@ -79,18 +77,6 @@ export function TitleBar() {
           </>
         )}
       </div>
-
-      {pct !== null && (
-        <div
-          className={cn(
-            "shrink-0 rounded px-1.5 py-0.5 text-[10px] tabular-nums",
-            pct > 80 ? "bg-danger/10 text-danger" : "text-ink-muted/70",
-          )}
-          title={`上下文 ${formatTokens(stats?.contextUsage?.tokens ?? 0)} / ${formatTokens(stats?.contextUsage?.contextWindow ?? 0)}`}
-        >
-          {pct.toFixed(0)}%
-        </div>
-      )}
 
       <div className="flex shrink-0 items-center gap-0.5">
         <BarButton label="新建会话" onClick={() => void createSession()}>

@@ -9,6 +9,7 @@
  */
 import { create } from "zustand";
 import { rememberSessionNames } from "@/lib/sessionLabel";
+import { streamMeter } from "@/lib/throughput";
 import type {
   AgentEvent,
   AppConfig,
@@ -380,6 +381,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     switch (event.type) {
       case "runStarted":
         resetLiveBuffer();
+        streamMeter.reset();
         set({ running: true, live: [] });
         break;
 
@@ -407,11 +409,14 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         break;
 
       case "textDelta":
+        // REQ-392：顺带喂流式吞吐采样（模块级采样器，不进 state，避免每个 delta 都重渲染）。
+        streamMeter.note(event.delta);
         bufferLiveDelta("text", event.contentIndex, event.delta);
         scheduleLiveFlush();
         break;
 
       case "thinkingDelta":
+        streamMeter.note(event.delta);
         bufferLiveDelta("thinking", event.contentIndex, event.delta);
         scheduleLiveFlush();
         break;

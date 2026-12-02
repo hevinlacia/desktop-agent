@@ -6,6 +6,7 @@ import { addImages, imageFilesFromDataTransfer, type PendingImage } from "@/lib/
 import type { SlashCommand, WireImage } from "@shared/protocol";
 import { CommandSuggestions } from "./CommandSuggestions";
 import { ModelPicker } from "@/components/layout/ModelPicker";
+import { SessionMeters } from "./SessionMeters";
 import { cn } from "@/lib/utils";
 
 /** 命令列表的缓存有效期：扩展和 skill 可能在运行中变化，但不必每次按键都问。 */
@@ -277,7 +278,9 @@ export function InputBox() {
               </span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-2">
+            {/* 会话指标（REQ-392）：上下文占用 % + 流式 tok/s，视线范围内的成本感知 */}
+            <SessionMeters />
             {running ? (
               <RoundButton label="中止" onClick={() => void abort()} tone="danger">
                 <Square size={11} className="fill-current" />

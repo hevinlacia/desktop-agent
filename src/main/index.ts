@@ -17,7 +17,7 @@ import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
-import { findSubagentLogs, readSubagentTranscript } from "./subagentLogs";
+import { locateSubagentLog, readSubagentTranscript } from "./subagentLogs";
 import {
   fetchGitBlame,
   fetchProjectRequirements,
@@ -321,22 +321,23 @@ function createHandlers(): CommandHandlers {
       fetchProjectRequirements({ path, project, configUrl: getConfig().panelUrl }),
     // 子 agent 对话（REQ-397）：subagent 子进程没有 session 文件，只能读它的 stdout JSONL。
     subagent_open: async ({ agent, startedAtMs }) => {
-      const matches = await findSubagentLogs({ agent, startedAtMs });
-      const first = matches[0];
-      if (!first) {
+      const { match, approximate } = await locateSubagentLog({ agent, startedAtMs });
+      if (!match) {
         return {
           ok: false,
           logPath: null,
           meta: null,
+          approximate: false,
           transcript: { entries: [], finished: false, turns: 0, toolCalls: 0 },
-          error: "没找到这次派发的日志（subagent-logs 里没有时间匹配的记录）",
+          error: "没找到这次派发的日志（subagent-logs 里没有可匹配的记录）",
         };
       }
-      const read = await readSubagentTranscript(first.stdoutPath);
+      const read = await readSubagentTranscript(match.stdoutPath);
       return {
         ok: read.ok,
         logPath: read.path,
-        meta: first.meta,
+        meta: match.meta,
+        approximate,
         transcript: read.transcript,
         ...(read.error ? { error: read.error } : {}),
       };

@@ -16,6 +16,11 @@ import { parseSubagentTranscript, type SubagentTranscript } from "../shared/suba
 
 /** 匹配窗口：工具事件时间戳与 meta.startedAt 的允许偏差（扩展紧邻 spawn 写 meta，通常 <1s）。 */
 const MATCH_WINDOW_MS = 15_000;
+/**
+ * 兜底窗口（REQ-401）：历史卡片用的是消息时间戳而不是真实执行时间，偏差可能到分钟级
+ * （消息落盘 → 工具开始 → 扩展写 meta）。命中后 UI 会标明"近似匹配"。
+ */
+const FALLBACK_WINDOW_MS = 10 * 60_000;
 
 export interface SubagentLogMeta {
   agent?: string;
@@ -80,6 +85,8 @@ export async function findSubagentLogs(opts: {
   agent?: string | null;
   startedAtMs: number;
   windowMs?: number;
+  /** 只按 agent 名取最新一条（时间锚不可靠时的最后兜底）。 */
+  newestOnly?: boolean;
 }): Promise<SubagentLogMatch[]> {
   const windowMs = opts.windowMs ?? MATCH_WINDOW_MS;
   const root = subagentLogRoot();
@@ -92,7 +99,7 @@ export async function findSubagentLogs(opts: {
       const started = meta.startedAt ? Date.parse(meta.startedAt) : Number.NaN;
       if (!Number.isFinite(started)) continue;
       const deltaMs = Math.abs(started - opts.startedAtMs);
-      if (deltaMs > windowMs) continue;
+      if (!opts.newestOnly && deltaMs > windowMs) continue;
       const base = metaPath.replace(/\.meta\.json$/, "");
       matches.push({
         stdoutPath: `${base}.stdout.jsonl`,
@@ -126,4 +133,27 @@ export async function readSubagentTranscript(
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+/**
+ * 三级定位（REQ-401）：精确窗口 → 宽松窗口 → 同 agent 最新一条。
+ *
+ * 为什么需要三级：卡片的时间锚有两种来源——真实 `toolExecStart.startedAt`（准），
+ * 或消息时间戳（历史/hydrate 丢快照时的兜底，可能差几分钟）。同一会话里可能派发过
+ * 多次同名 agent，所以只能"从准到宽"逐级退，并让 UI 知道这次是不是近似匹配。
+ */
+export async function locateSubagentLog(opts: {
+  agent?: string | null;
+  startedAtMs: number;
+}): Promise<{ match: SubagentLogMatch | null; approximate: boolean }> {
+  const exact = await findSubagentLogs(opts);
+  if (exact.length > 0) return { match: exact[0]!, approximate: false };
+  const loose = await findSubagentLogs({ ...opts, windowMs: FALLBACK_WINDOW_MS });
+  if (loose.length > 0) return { match: loose[0]!, approximate: true };
+  const newest = await findSubagentLogs({ ...opts, newestOnly: true });
+  if (newest.length > 0) {
+    newest.sort((a, b) => Date.parse(b.meta.startedAt ?? "") - Date.parse(a.meta.startedAt ?? ""));
+    return { match: newest[0]!, approximate: true };
+  }
+  return { match: null, approximate: false };
 }

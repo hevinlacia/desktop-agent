@@ -555,6 +555,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
                 args: prev?.args ?? null,
                 phase: event.isError ? "error" : "done",
                 output: event.content,
+                // startedAt 必须继承（REQ-401）：之前这里重建对象时丢了它，
+                // 于是「跑完」的卡片拿不到执行时间——依赖时间锚的功能（子 agent 日志定位）会失效。
+                ...(prev?.startedAt !== undefined ? { startedAt: prev.startedAt } : {}),
                 ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
               } satisfies ToolExecution,
             },

@@ -65,6 +65,14 @@ export function SubagentView() {
           {bundle?.meta?.model && (
             <span className="truncate text-ink-muted/60">· {bundle.meta.model}</span>
           )}
+          {bundle?.approximate && (
+            <span
+              title="这条卡片的时间锚不可靠（历史消息/hydrate 丢快照），按最近一次同名派发匹配；同 agent 多次派发时可能不是这一次"
+              className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1 py-[1px] text-[9.5px] leading-none text-amber-300"
+            >
+              近似匹配
+            </span>
+          )}
           {running && !finished && (
             <span className="flex shrink-0 items-center gap-1 rounded-full border border-border-subtle bg-surface-sunken px-1.5 py-[1px] text-[10px] text-ink-muted">
               <Loader2 size={9} className="animate-spin" />

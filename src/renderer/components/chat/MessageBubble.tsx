@@ -94,7 +94,7 @@ export function MessageBubble({ message, toolExec, rewindFromNewest, rewindDisab
             <Sparkles size={12} />
           </Avatar>
           <div className="min-w-0 flex-1 pt-0.5">
-            <Blocks blocks={message.blocks} toolExec={toolExec} />
+            <Blocks blocks={message.blocks} toolExec={toolExec} messageTs={message.timestamp} />
             {message.errorMessage && (
               <div className="mt-1.5 flex items-start gap-1.5 rounded-md border border-danger/40 bg-danger/5 px-2 py-1.5 text-[11.5px] text-danger">
                 <AlertTriangle size={12} className="mt-0.5 shrink-0" />
@@ -161,10 +161,12 @@ interface BlocksProps {
   blocks: ContentBlock[];
   toolExec: Record<string, ToolExecution>;
   streaming?: boolean;
+  /** 所属消息时间戳：历史卡片没有 toolExec 快照时用它兜底定位子 agent 日志（REQ-401）。 */
+  messageTs?: number;
 }
 
 /** 内容块渲染：文本走 Markdown，思考/工具各自成卡。 */
-export function Blocks({ blocks, toolExec, streaming }: BlocksProps) {
+export function Blocks({ blocks, toolExec, streaming, messageTs }: BlocksProps) {
   return (
     <>
       {blocks.map((block, i) => {
@@ -193,6 +195,7 @@ export function Blocks({ blocks, toolExec, streaming }: BlocksProps) {
             toolName={block.toolName}
             args={block.args}
             execution={toolExec[block.toolCallId]}
+            messageTs={messageTs}
           />
         );
       })}

@@ -20,6 +20,8 @@ interface ToolCallCardProps {
   toolName: string;
   args: unknown;
   execution?: ToolExecution | undefined;
+  /** 所属消息的时间戳：历史卡片没有 toolExec 快照时，用它兜底定位子 agent 日志（REQ-401）。 */
+  messageTs?: number;
 }
 
 const ICONS: Record<string, typeof Terminal> = {
@@ -32,17 +34,20 @@ const ICONS: Record<string, typeof Terminal> = {
   glob: Search,
 };
 
-export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCallCardProps) {
+export function ToolCallCard({ toolCallId, toolName, args, execution, messageTs }: ToolCallCardProps) {
   const [open, setOpen] = useState(false);
   // 复制完整命令（REQ-359）：头部命令预览被截断且不可选中，一键复制是最可靠路径。
   const [copied, setCopied] = useState(false);
   const Icon = toolName === "subagent" ? Bot : (ICONS[toolName] ?? Wrench);
   const phase = execution?.phase ?? "pending";
   const openSubagentView = useAgentStore((s) => s.openSubagentView);
-  // 子 agent 派发（REQ-397）：能定位到它的日志就给「查看对话」入口——
-  // 子进程是 --no-session 起的，没有会话可切，只能读它的 stdout 日志。
+  // 子 agent 派发（REQ-397/401）：subagent 卡片**一律**给「查看对话」入口——
+  // 子进程是 --no-session 起的，没有会话可切，只能读它的 stdout 日志；
+  // 而日志在磁盘上长期存在，所以历史会话里的旧卡片也应该能回看。
+  // 定位需要时间锚：优先真实执行时间，退化为消息时间戳（切会话/hydrate 后丢快照也能用）。
   const subagentName = subagentAgentOf(args);
-  const canViewSubagent = toolName === "subagent" && execution?.startedAt !== undefined;
+  const subagentStartedAt = execution?.startedAt ?? messageTs ?? Date.now();
+  const canViewSubagent = toolName === "subagent";
   const summary = summarizeArgs(args);
   const copyText = pickCopyText(args);
 
@@ -105,7 +110,7 @@ export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCall
                 void openSubagentView({
                   toolCallId,
                   agent: subagentName ?? "",
-                  startedAtMs: execution?.startedAt ?? Date.now(),
+                  startedAtMs: subagentStartedAt,
                   running: phase === "running",
                 });
               }}

@@ -422,6 +422,8 @@ export interface SubagentViewBundle {
     status?: string;
   } | null;
   transcript: import("./subagent").SubagentTranscript;
+  /** 时间锚不可靠、按宽松窗口/最新一条匹配出来的（UI 要提示「近似匹配」）。 */
+  approximate?: boolean;
   error?: string;
 }
 

@@ -556,7 +556,14 @@ function GroupRow({
         active ? "bg-accent-soft text-accent" : "text-ink hover:bg-surface-raised",
       )}
     >
-      <button type="button" onClick={onPick} title={group.path} className="flex min-w-0 flex-1 items-center gap-1.5">
+      {/* text-left（REQ-393）：button 的 UA 默认 text-align:center，标签是 flex-1 撑满的，
+          不显式左对齐会让分组名看起来居中（会话行早就有 text-left，分组行漏了）。 */}
+      <button
+        type="button"
+        onClick={onPick}
+        title={group.path}
+        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+      >
         <span className={cn("size-1.5 shrink-0 rounded-full", active ? "bg-accent" : "bg-ink-muted/30")} />
         <span className="min-w-0 flex-1 truncate text-[11.5px]">{group.label}</span>
         {status && (

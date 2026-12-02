@@ -21,6 +21,14 @@ import { matchProjectForPath } from "../shared/projectMatch";
 
 /** 单次请求超时：右侧栏是辅助信息，绝不能拖慢界面。 */
 const REQUEST_TIMEOUT_MS = 4000;
+/**
+ * `/api/requirement/status-flow` 的独立超时（REQ-417 修复轮）。
+ * 这个端点在 Panel 侧要遍历状态历史 + 逐个评估门禁，实测 6–15s（本机直连也一样），
+ * 用通用 4s 超时会稳定 abort → 弹窗只显示「读不到状态流」+ 一个「挂起」。
+ */
+const STATUS_FLOW_TIMEOUT_MS = 30_000;
+/** 状态流缓存 TTL：同一需求短时间内反复开关弹窗不该每次都等 6-15s。 */
+const STATUS_FLOW_TTL_MS = 60_000;
 
 /** 真内网直连入口：仅当本机接口物理落在容器同网段（真内网）时启用。
  * tailscale 假内网（IP 可达但实际走隧道）一律走 edge 域名，不直连容器。 */
@@ -263,6 +271,13 @@ export interface RequirementStatusFlow {
  * 读需求的状态流（REQ-415）：全量状态序列 + 当前位置 + 每个流转的门禁状态。
  * 桌面端状态切换弹窗用它渲染可选项与「门禁未通过」标记，避免盲改。
  */
+const statusFlowCache = new Map<string, { at: number; flow: RequirementStatusFlow }>();
+
+/** 状态变更后清掉该需求的缓存（下次打开弹窗必须拿新位置）。 */
+export function invalidateRequirementStatusFlow(reqId: string): void {
+  statusFlowCache.delete(reqId);
+}
+
 export async function fetchRequirementStatusFlow(opts: {
   reqId: string;
   configUrl: string;
@@ -270,7 +285,9 @@ export async function fetchRequirementStatusFlow(opts: {
   timeoutMs?: number;
 }): Promise<RequirementStatusFlow> {
   const fetchJson = opts.fetchJson ?? defaultFetchJson;
-  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? STATUS_FLOW_TIMEOUT_MS;
+  const cached = statusFlowCache.get(opts.reqId);
+  if (cached && Date.now() - cached.at < STATUS_FLOW_TTL_MS) return cached.flow;
   const candidates = candidateHubUrls(opts.configUrl);
   const empty = {
     ok: false,
@@ -308,7 +325,7 @@ export async function fetchRequirementStatusFlow(opts: {
             return { from: String(tr.from ?? ""), to: String(tr.to ?? ""), gates };
           })
         : [];
-      return {
+      const flow: RequirementStatusFlow = {
         ...empty,
         ok: true,
         hubUrl,
@@ -318,6 +335,8 @@ export async function fetchRequirementStatusFlow(opts: {
         statuses,
         transitions,
       };
+      statusFlowCache.set(opts.reqId, { at: Date.now(), flow });
+      return flow;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
     }

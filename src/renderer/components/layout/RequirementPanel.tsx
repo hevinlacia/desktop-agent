@@ -622,21 +622,29 @@ function ReqStatusPicker({
   const [flow, setFlow] = useState<RequirementStatusFlowState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** 状态流在 Panel 侧要算门禁（实测 6–15s）：没有加载态时用户只会看到一个「挂起」以为坏了。 */
+  const [loading, setLoading] = useState(true);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     let alive = true;
+    setLoading(true);
     void agentClient
       .requirementStatusFlow(reqId)
       .then((next) => {
-        if (alive) setFlow(next);
+        if (!alive) return;
+        setFlow(next);
+        setLoading(false);
       })
       .catch((e) => {
-        if (alive) setError(e instanceof Error ? e.message : String(e));
+        if (!alive) return;
+        setError(e instanceof Error ? e.message : String(e));
+        setLoading(false);
       });
     return () => {
       alive = false;
     };
-  }, [reqId]);
+  }, [reqId, reloadTick]);
 
   const apply = async (next: string) => {
     if (next === current || busy) return;
@@ -672,9 +680,25 @@ function ReqStatusPicker({
           <span className="truncate text-[12.5px] font-medium text-ink">{reqId} 状态</span>
           <span className="shrink-0 text-[10.5px] text-ink-muted">当前：{current}</span>
         </div>
-        {flow?.ok === false && (
+        {loading && (
+          <div className="mt-1.5 flex items-center gap-1.5 rounded border border-border-subtle bg-surface px-2 py-1 text-[10.5px] text-ink-muted">
+            <Loader2 size={11} className="animate-spin" />
+            读取状态流…（Panel 侧要算门禁，通常 5–15s）
+          </div>
+        )}
+        {!loading && flow?.ok === false && (
           <div className="mt-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-300">
-            读不到状态流：{flow.error ?? "Panel 不可达"}（仍可直接改，服务端会校验）
+            读不到状态流：{flow.error ?? "Panel 不可达"}
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setReloadTick((n) => n + 1);
+              }}
+              className="ml-1 underline transition hover:text-amber-200"
+            >
+              重试
+            </button>
           </div>
         )}
         <div className="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto scroll-thin">
@@ -690,6 +714,9 @@ function ReqStatusPicker({
             >
               <span className="min-w-0 flex-1 truncate">恢复到「{flow.resumeStatus}」</span>
             </button>
+          )}
+          {loading && options.length === 0 && (
+            <div className="px-1 py-2 text-[10.5px] text-ink-muted/60">等状态流返回中…</div>
           )}
           {options.map((s) => {
             const blocked = flow?.blockedBy?.[s] ?? [];

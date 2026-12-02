@@ -29,6 +29,7 @@ import {
   fetchRequirementStatusFlow,
   fetchSessionRequirements,
   generateRequirementDiff,
+  invalidateRequirementStatusFlow,
   setRequirementStatus,
 } from "./panel-client";
 import {
@@ -348,8 +349,11 @@ function createHandlers(): CommandHandlers {
         error: flow.error,
       };
     },
-    panel_req_set_status: ({ reqId, status, note }) =>
-      setRequirementStatus({ reqId, status, note, configUrl: getConfig().panelUrl }),
+    panel_req_set_status: async ({ reqId, status, note }) => {
+      const res = await setRequirementStatus({ reqId, status, note, configUrl: getConfig().panelUrl });
+      if (res.ok) invalidateRequirementStatusFlow(reqId);
+      return res;
+    },
     // 发版冻结（REQ-410）：标题栏读/切 Panel 的发版状态。
     panel_deploy_freeze_get: () => fetchDeployFreeze({ configUrl: getConfig().panelUrl }),
     panel_deploy_freeze_set: ({ enabled, reason }) =>

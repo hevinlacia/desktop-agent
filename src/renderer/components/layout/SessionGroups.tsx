@@ -80,6 +80,25 @@ export function SessionGroups() {
 
   // 广播键按 basename 对齐到行 path（REQ-361 补丁二）：store 已双键写入，这里再把
   // 「广播绝对路径键」的条目映射到 basename 相同的行 path，查状态时形式差异免疫。
+  /**
+   * 分组行计数（REQ-424）：显示「打开数/全部数」。
+   * 全部数 = 该分组目录（含子目录）下扫描到的所有会话（含历史）—— 一眼看出这个目录
+   * 积压了多少对话、当前打开了其中几个。注意：必须在任何 early return 之前调用（hooks 顺序）。
+   */
+  const totalByGroup = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const g of state?.groups ?? []) {
+      const prefix = g.path.replace(/\/+$/, "");
+      out.set(
+        g.id,
+        allSessions.filter(
+          (s) => s.cwd === prefix || (prefix !== "" && s.cwd?.startsWith(`${prefix}/`)),
+        ).length,
+      );
+    }
+    return out;
+  }, [state?.groups, allSessions]);
+
   const effectiveStatuses = useMemo(() => {
     if (!state) return sessionStatuses;
     const byBase = new Map<string, string>();
@@ -291,6 +310,7 @@ export function SessionGroups() {
   const activeGroupPath = state.groups.find((g) => g.id === state.activeGroupId)?.path;
   const historyAll = historySessions(allSessions, openedEverywhere, activeGroupPath);
 
+
   // 搜索（REQ-344 ①）：打开列表用展示名匹配；历史列表先过滤再分页，
   // 搜索态不分页（一次给全，头部显命中数、隐藏「加载更多」）。
   const searching = query.trim().length > 0;
@@ -392,6 +412,7 @@ export function SessionGroups() {
               group={g}
               active={g.id === state.activeGroupId}
               count={(state.openSessions[g.id] ?? []).length}
+              total={Math.max(totalByGroup.get(g.id) ?? 0, (state.openSessions[g.id] ?? []).length)}
               status={(() => {
                 // 当前会话的状态也要合并（REQ-422）：旧实现硬编码 `permission:false` 覆盖，
                 // 会把「等你回答问题」的点抹掉（提问时模型不 streaming，`running` 兜底也不生效）。
@@ -545,6 +566,7 @@ function GroupRow({
   group,
   active,
   count,
+  total,
   canDelete,
   status,
   onPick,
@@ -554,6 +576,8 @@ function GroupRow({
   group: SessionGroup;
   active: boolean;
   count: number;
+  /** 该目录下全部会话数（含历史），与 count 组成「打开/全部」（REQ-424）。 */
+  total: number;
   /** 分组是会话的容器，至少保留一个：删最后一个要禁止（REQ-344 ③）。 */
   canDelete: boolean;
   /** 组内聚合状态（REQ-360/422）：question > permission > running > 无。 */
@@ -616,7 +640,13 @@ function GroupRow({
         <span className="min-w-0 flex-1 truncate text-[11.5px]">{group.label}</span>
         {/* 计数在状态点左侧（REQ-414）：计数位宽随数字位数变化（1 vs 15），放在右侧会把
             绿点顶得左右不齐；挪到左边后状态点贴右边缘，各分组行垂直对齐。 */}
-        <span className="shrink-0 text-[10px] tabular-nums text-ink-muted/60 group-hover:hidden">{count}</span>
+        <span
+          title={`打开 ${count} 个 / 该目录共 ${total} 个对话`}
+          className="shrink-0 text-[10px] tabular-nums text-ink-muted/60 group-hover:hidden"
+        >
+          {count}
+          <span className="text-ink-muted/30">/{total}</span>
+        </span>
         {status && (
           <span
             data-group-status={status}

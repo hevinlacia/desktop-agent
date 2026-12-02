@@ -793,7 +793,10 @@ export class AgentHost {
         origin(),
       );
     const notify = (message: string, level: "info" | "warning" | "error" = "info") => {
-      this.emit({ type: "extensionUi", request: { kind: "notify", id: "", message, level } });
+      // 归属必须打到发起方会话（REQ-396）：池里的**后台会话**也会产生扩展提示
+      // （最典型是 auto-title 在 agent_end 里异步出标题），不打 origin 就会被标成
+      // 当前会话 → 渲染层当成自己的一条通知插进对话（「已自动命名：别的话题」串台）。
+      this.emit({ type: "extensionUi", request: { kind: "notify", id: "", message, level } }, origin().id);
     };
 
     const base = {

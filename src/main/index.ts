@@ -17,6 +17,7 @@ import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
+import { findSubagentLogs, readSubagentTranscript } from "./subagentLogs";
 import {
   fetchGitBlame,
   fetchProjectRequirements,
@@ -318,6 +319,28 @@ function createHandlers(): CommandHandlers {
     // 项目（分组）需求池（REQ-394）：不打开网页也能看该项目的需求列表。
     panel_project_requirements: ({ path, project }) =>
       fetchProjectRequirements({ path, project, configUrl: getConfig().panelUrl }),
+    // 子 agent 对话（REQ-397）：subagent 子进程没有 session 文件，只能读它的 stdout JSONL。
+    subagent_open: async ({ agent, startedAtMs }) => {
+      const matches = await findSubagentLogs({ agent, startedAtMs });
+      const first = matches[0];
+      if (!first) {
+        return {
+          ok: false,
+          logPath: null,
+          meta: null,
+          transcript: { entries: [], finished: false, turns: 0, toolCalls: 0 },
+          error: "没找到这次派发的日志（subagent-logs 里没有时间匹配的记录）",
+        };
+      }
+      const read = await readSubagentTranscript(first.stdoutPath);
+      return {
+        ok: read.ok,
+        logPath: read.path,
+        meta: first.meta,
+        transcript: read.transcript,
+        ...(read.error ? { error: read.error } : {}),
+      };
+    },
     // 代码差异：默认只读 Panel 已物化的快照；生成是用户显式点击的动作。
     panel_requirement_diff: ({ reqId, round }) =>
       fetchRequirementDiff({ reqId, round, configUrl: getConfig().panelUrl }),

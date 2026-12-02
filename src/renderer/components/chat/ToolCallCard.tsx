@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
   Check,
   ChevronRight,
   Copy,
@@ -12,7 +13,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { cn, pickCopyText, summarizeArgs } from "@/lib/utils";
-import type { ToolExecution } from "@/stores/useAgentStore";
+import { useAgentStore, type ToolExecution } from "@/stores/useAgentStore";
 
 interface ToolCallCardProps {
   toolCallId: string;
@@ -35,8 +36,13 @@ export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCall
   const [open, setOpen] = useState(false);
   // 复制完整命令（REQ-359）：头部命令预览被截断且不可选中，一键复制是最可靠路径。
   const [copied, setCopied] = useState(false);
-  const Icon = ICONS[toolName] ?? Wrench;
+  const Icon = toolName === "subagent" ? Bot : (ICONS[toolName] ?? Wrench);
   const phase = execution?.phase ?? "pending";
+  const openSubagentView = useAgentStore((s) => s.openSubagentView);
+  // 子 agent 派发（REQ-397）：能定位到它的日志就给「查看对话」入口——
+  // 子进程是 --no-session 起的，没有会话可切，只能读它的 stdout 日志。
+  const subagentName = subagentAgentOf(args);
+  const canViewSubagent = toolName === "subagent" && execution?.startedAt !== undefined;
   const summary = summarizeArgs(args);
   const copyText = pickCopyText(args);
 
@@ -87,6 +93,27 @@ export function ToolCallCard({ toolCallId, toolName, args, execution }: ToolCall
           {phase === "error" && <AlertTriangle size={11} className="text-danger" />}
           {execution?.durationMs !== undefined && (
             <span className="tabular-nums">{formatDuration(execution.durationMs)}</span>
+          )}
+          {canViewSubagent && (
+            <button
+              type="button"
+              title={`查看这个子 agent 的完整对话（可返回主对话）`}
+              data-role="subagent-view"
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                void openSubagentView({
+                  toolCallId,
+                  agent: subagentName ?? "",
+                  startedAtMs: execution?.startedAt ?? Date.now(),
+                  running: phase === "running",
+                });
+              }}
+              className="flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-ink-muted transition hover:bg-surface-raised hover:text-accent"
+            >
+              <Bot size={11} />
+              对话
+            </button>
           )}
           {copyText && (
             <button
@@ -183,4 +210,26 @@ export function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   if (total < 60) return `${total}s`;
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/**
+ * 从 subagent 工具入参里取子 agent 名（REQ-397）：单发用 `agent`，
+ * 并行/链式取第一个 task 的 agent——它们共用一个 stdout 日志目录，
+ * 名字只用来在定位日志时收窄候选。
+ */
+function subagentAgentOf(args: unknown): string | null {
+  if (typeof args !== "object" || args === null) return null;
+  const rec = args as Record<string, unknown>;
+  if (typeof rec.agent === "string" && rec.agent.trim()) return rec.agent.trim();
+  for (const key of ["tasks", "chain"] as const) {
+    const list = rec[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === "object" && item !== null) {
+        const name = (item as Record<string, unknown>).agent;
+        if (typeof name === "string" && name.trim()) return name.trim();
+      }
+    }
+  }
+  return null;
 }

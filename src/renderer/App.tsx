@@ -5,6 +5,7 @@ import { BootErrorBar } from "@/components/layout/BootErrorBar";
 import { DiffDialog } from "@/components/layout/DiffDialog";
 import { RequirementReviewDialog, RequirementReleaseDialog } from "@/components/layout/RequirementInfoDialogs";
 import { HistoryDialog } from "@/components/layout/HistoryDialog";
+import { SubagentView } from "@/components/chat/SubagentView";
 import { ExtensionUiDialog } from "@/components/layout/ExtensionUiDialog";
 import { RequirementPanel } from "@/components/layout/RequirementPanel";
 import { TitleBar } from "@/components/layout/TitleBar";
@@ -23,6 +24,7 @@ export default function App() {
   const setBootError = useAgentStore((s) => s.setBootError);
   const reqView = useAgentStore((s) => s.reqView);
   const historyView = useAgentStore((s) => s.historyView);
+  const subagentView = useAgentStore((s) => s.subagentView);
   const closeReqView = useAgentStore((s) => s.closeReqView);
   const restoreAfterRestart = useAgentStore((s) => s.restoreAfterRestart);
   const send = useAgentStore((s) => s.send);
@@ -81,6 +83,8 @@ export default function App() {
           ))}
           {/* REQ-375：历史会话选择器覆盖主对话区（跨分组浏览 + 按所属分组恢复） */}
           {historyView && <HistoryDialog />}
+          {/* REQ-397：子 agent 对话覆盖主区（只读），Esc/「返回主对话」关闭，宿主会话不切 */}
+          {subagentView && <SubagentView />}
         </div>
         {/* 右侧需求信息栏 */}
         <RequirementPanel />

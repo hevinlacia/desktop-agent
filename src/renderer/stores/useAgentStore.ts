@@ -167,6 +167,20 @@ interface AgentStore {
   reqScope: { kind: "session" } | { kind: "project"; path: string; label: string };
   /** 需求栏折叠状态（提到 store：分组行按钮要能把它展开）。 */
   reqPanelCollapsed: boolean;
+  /**
+   * 子 agent 对话视图（REQ-397）：点工具卡的「子 agent 对话」后覆盖主区展示，
+   * Esc / 返回主对话即关闭——宿主会话本身不切换。
+   */
+  subagentView: {
+    toolCallId: string;
+    agent: string;
+    startedAtMs: number;
+    /** 运行中每 2s 重读日志，体现"边跑边看"。 */
+    running: boolean;
+    bundle: import("@shared/protocol").SubagentViewBundle | null;
+    loading: boolean;
+    error: string | null;
+  } | null;
   /** 历史会话选择器（REQ-375）：主区覆盖视图开关。 */
   historyView: boolean;
   /** 每会话视图记忆（REQ-382）：key=sessionFile，切回会话恢复它上次的覆盖视图状态。 */
@@ -178,6 +192,11 @@ interface AgentStore {
   setReqPanelCollapsed: (collapsed: boolean) => void;
   /** 分组行「需求」按钮：看这个分组目录所属项目的需求池（不切组，不重启 Agent）。 */
   openGroupRequirements: (path: string, label: string) => void;
+  /** 打开子 agent 对话视图（REQ-397）；running=该工具是否还在跑。 */
+  openSubagentView: (opts: { toolCallId: string; agent: string; startedAtMs: number; running: boolean }) => Promise<void>;
+  /** 重读子 agent 日志（运行中轮询用）。 */
+  refreshSubagentView: () => Promise<void>;
+  closeSubagentView: () => void;
   closeReqView: () => void;
   /** 往对话流推一条界面提示（info 级）。 */
   pushNotice: (text: string) => void;
@@ -263,6 +282,7 @@ function resetLiveBuffer() {
 export const useAgentStore = create<AgentStore>((set, get) => ({
   reqView: null,
   reqScope: { kind: "session" },
+  subagentView: null,
   // localStorage 在 vitest（node 环境）里不存在：读失败就当未折叠（默认展开）。
   reqPanelCollapsed: readCollapsedPref(),
   historyView: false,
@@ -945,6 +965,63 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     } catch {
       // 无 localStorage（测试环境）时忽略：折叠状态只在当前内存生效。
     }
+  },
+
+  async openSubagentView(opts) {
+    set({
+      subagentView: {
+        toolCallId: opts.toolCallId,
+        agent: opts.agent,
+        startedAtMs: opts.startedAtMs,
+        running: opts.running,
+        bundle: null,
+        loading: true,
+        error: null,
+      },
+    });
+    await get().refreshSubagentView();
+  },
+
+  async refreshSubagentView() {
+    const view = get().subagentView;
+    if (!view) return;
+    try {
+      const bundle = await agentClient.subagentOpen({
+        agent: view.agent,
+        startedAtMs: view.startedAtMs,
+      });
+      // 期间用户可能已经关掉/换了一个视图：只更新仍然是这一条的那些字段
+      if (get().subagentView?.toolCallId !== view.toolCallId) return;
+      set((s) =>
+        s.subagentView
+          ? {
+              subagentView: {
+                ...s.subagentView,
+                bundle,
+                loading: false,
+                error: bundle.ok ? null : (bundle.error ?? "读取失败"),
+              },
+            }
+          : {},
+      );
+    } catch (e) {
+      if (get().subagentView?.toolCallId !== view.toolCallId) return;
+      set((s) =>
+        s.subagentView
+          ? {
+              subagentView: {
+                ...s.subagentView,
+                loading: false,
+                error: e instanceof Error ? e.message : String(e),
+              },
+            }
+          : {},
+      );
+    }
+  },
+
+  closeSubagentView() {
+    set({ subagentView: null });
   },
 
   openGroupRequirements(path, label) {

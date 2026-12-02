@@ -9,6 +9,7 @@ import type {
   PanelReleaseBundle,
   PanelRequirementBundle,
   PanelProjectRequirementBundle,
+  SubagentViewBundle,
   PanelReviewBundle,
   PromptOutcome,
   SessionState,
@@ -82,6 +83,7 @@ export const COMMANDS = [
   "link_info",
   "panel_requirements",
   "panel_project_requirements",
+  "subagent_open",
   "panel_requirement_diff",
   "panel_git_blame",
   "panel_requirement_diff_generate",
@@ -134,6 +136,11 @@ export interface CommandIO {
   config_set: { args: { config: AppConfig }; result: AppConfig };
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panel_requirements: { args: { sessionId: string | null }; result: PanelRequirementBundle };
+  /** 子 agent 对话（REQ-397）：按工具调用开始时间 locate 它的 stdout.jsonl 并还原成条目。 */
+  subagent_open: {
+    args: { agent?: string | null; startedAtMs: number };
+    result: SubagentViewBundle;
+  };
   /** 项目（分组）需求池（REQ-394）：path=分组目录，或显式 project。 */
   panel_project_requirements: {
     args: { path?: string | null; project?: string | null };

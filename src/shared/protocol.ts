@@ -406,6 +406,25 @@ export interface PanelReleaseBundle {
   error?: string;
 }
 
+/** 子 agent 对话视图（REQ-397）：工具调用 → 子进程 stdout 日志 → 可读条目。 */
+export interface SubagentViewBundle {
+  ok: boolean;
+  /** 命中/尝试的 stdout.jsonl 绝对路径。 */
+  logPath: string | null;
+  /** meta.json 里的关键信息（agent/model/cwd/task/startedAt/status）。 */
+  meta: {
+    agent?: string;
+    model?: string;
+    cwd?: string;
+    task?: string;
+    startedAt?: string;
+    endedAt?: string;
+    status?: string;
+  } | null;
+  transcript: import("./subagent").SubagentTranscript;
+  error?: string;
+}
+
 /** 项目（分组）需求池（REQ-394）：右侧栏在「项目」模式下用它渲染整组需求。 */
 export interface PanelProjectRequirementBundle {
   ok: boolean;

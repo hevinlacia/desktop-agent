@@ -26,8 +26,10 @@ import {
   fetchRequirementDiff,
   fetchRequirementReleaseBundle,
   fetchRequirementReviewBundle,
+  fetchRequirementStatusFlow,
   fetchSessionRequirements,
   generateRequirementDiff,
+  setRequirementStatus,
 } from "./panel-client";
 import {
   applyWindowSize,
@@ -325,6 +327,29 @@ function createHandlers(): CommandHandlers {
     cmdq_list: () => listCmdqTasks(),
     cmdq_output: ({ path, maxBytes }) => readCmdqOutput({ path, maxBytes }),
     cmdq_cancel: ({ id }) => cancelCmdqTask(id),
+    // 需求状态切换（REQ-415）：卡片状态胶囊点开弹窗 → 读状态流 / 写状态（via=ui，等价人在 Panel 上点）。
+    panel_req_status_flow: async ({ reqId }) => {
+      const flow = await fetchRequirementStatusFlow({ reqId, configUrl: getConfig().panelUrl });
+      // 把 transitions 归约成「目标状态 → 阻断门禁」：渲染层只关心"能不能改、为什么不能"。
+      const blockedBy: Record<string, string[]> = {};
+      for (const tr of flow.transitions) {
+        const failed = tr.gates.filter((g) => g.blocking && g.state === "failed");
+        if (failed.length > 0) blockedBy[tr.to] = failed.map((g) => g.label || g.reason || "门禁未通过");
+      }
+      return {
+        ok: flow.ok,
+        hubUrl: flow.hubUrl,
+        reqId: flow.reqId,
+        currentStatus: flow.currentStatus,
+        suspended: flow.suspended,
+        resumeStatus: flow.resumeStatus,
+        statuses: flow.statuses,
+        blockedBy,
+        error: flow.error,
+      };
+    },
+    panel_req_set_status: ({ reqId, status, note }) =>
+      setRequirementStatus({ reqId, status, note, configUrl: getConfig().panelUrl }),
     // 发版冻结（REQ-410）：标题栏读/切 Panel 的发版状态。
     panel_deploy_freeze_get: () => fetchDeployFreeze({ configUrl: getConfig().panelUrl }),
     panel_deploy_freeze_set: ({ enabled, reason }) =>

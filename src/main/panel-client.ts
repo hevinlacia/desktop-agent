@@ -233,6 +233,155 @@ export interface DeployFreezeState {
   error?: string;
 }
 
+/** 状态流里的一条门禁（Panel 侧 /api/requirement/status-flow）。 */
+export interface StatusFlowGate {
+  label: string;
+  state: string; // passed | failed | unverified
+  blocking: boolean;
+  reason?: string;
+}
+
+export interface StatusFlowTransition {
+  from: string;
+  to: string;
+  gates: StatusFlowGate[];
+}
+
+export interface RequirementStatusFlow {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  currentStatus: string;
+  suspended: boolean;
+  resumeStatus: string | null;
+  statuses: string[];
+  transitions: StatusFlowTransition[];
+  error?: string;
+}
+
+/**
+ * 读需求的状态流（REQ-415）：全量状态序列 + 当前位置 + 每个流转的门禁状态。
+ * 桌面端状态切换弹窗用它渲染可选项与「门禁未通过」标记，避免盲改。
+ */
+export async function fetchRequirementStatusFlow(opts: {
+  reqId: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<RequirementStatusFlow> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  const empty = {
+    ok: false,
+    hubUrl: candidates[0] ?? "",
+    reqId: opts.reqId,
+    currentStatus: "",
+    suspended: false,
+    resumeStatus: null,
+    statuses: [] as string[],
+    transitions: [] as StatusFlowTransition[],
+  };
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const payload = await fetchJson(
+        `${hubUrl}/api/requirement/status-flow?id=${encodeURIComponent(opts.reqId)}`,
+        timeoutMs,
+      );
+      const d = isRecord(payload) ? payload : {};
+      const statuses = Array.isArray(d.statuses) ? d.statuses.map((s) => String(s)) : [];
+      const transitions: StatusFlowTransition[] = Array.isArray(d.transitions)
+        ? d.transitions.map((raw) => {
+            const tr = isRecord(raw) ? raw : {};
+            const gates = Array.isArray(tr.gates)
+              ? tr.gates.map((g) => {
+                  const gate = isRecord(g) ? g : {};
+                  return {
+                    label: typeof gate.label === "string" ? gate.label : String(gate.id ?? "门禁"),
+                    state: typeof gate.state === "string" ? gate.state : "unverified",
+                    blocking: gate.blocking === true,
+                    reason: typeof gate.reason === "string" ? gate.reason : undefined,
+                  } satisfies StatusFlowGate;
+                })
+              : [];
+            return { from: String(tr.from ?? ""), to: String(tr.to ?? ""), gates };
+          })
+        : [];
+      return {
+        ...empty,
+        ok: true,
+        hubUrl,
+        currentStatus: typeof d.currentStatus === "string" ? d.currentStatus : "",
+        suspended: d.suspended === true,
+        resumeStatus: typeof d.resumeStatus === "string" ? d.resumeStatus : null,
+        statuses,
+        transitions,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ...empty, error: lastError };
+}
+
+/**
+ * 改需求状态（POST /api/requirement/status）。
+ *
+ * `via: "ui"` 是 Panel 网页端「人在界面上改」的语义（跳过 agent 门禁强校验）——
+ * 桌面端点状态等价于人在 Panel 上点，所以带上它；服务端仍会校验状态机合法性与需求组锁定。
+ */
+export async function setRequirementStatus(opts: {
+  reqId: string;
+  status: string;
+  note?: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; hubUrl: string; error?: string }> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  void fetchJson;
+  const candidates = candidateHubUrls(opts.configUrl);
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(`${hubUrl}/api/requirement/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            reqId: opts.reqId,
+            status: opts.status,
+            ...(opts.note ? { note: opts.note } : {}),
+            via: "ui",
+          }),
+          signal: controller.signal,
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          let detail = text.slice(0, 400);
+          try {
+            const parsed = JSON.parse(text) as { error?: string; message?: string };
+            detail = parsed.error || parsed.message || detail;
+          } catch {
+            /* 非 JSON：保留原文 */
+          }
+          throw new Error(`HTTP ${res.status}：${detail}`);
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+      return { ok: true, hubUrl };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: candidates[0] ?? "", error: lastError };
+}
+
 /** 读 Panel 的发版冻结状态（`/api/config` 的 deployFreeze）。 */
 export async function fetchDeployFreeze(opts: {
   configUrl: string;

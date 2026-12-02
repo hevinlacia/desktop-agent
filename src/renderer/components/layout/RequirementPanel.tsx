@@ -14,6 +14,7 @@ import type {
   PanelProjectRequirementBundle,
   PanelRequirement,
   PanelRequirementBundle,
+  RequirementStatusFlowState,
 } from "@shared/protocol";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
@@ -233,6 +234,12 @@ export function RequirementPanel() {
   const selectedReq =
     requirements.find((r) => r.id === selectedId) ?? requirements[0] ?? null;
 
+  /**
+   * 状态切换弹窗（REQ-415）：`{reqId, current}` 非空即打开。
+   * 数据（可选状态 + 阻断门禁）由弹窗自己拉 /api/requirement/status-flow。
+   */
+  const [statusPicker, setStatusPicker] = useState<{ reqId: string; current: string } | null>(null);
+
   /** 右侧栏视图：需求（会话绑定）/ 队列（cmdq 任务）（REQ-402）。 */
   const [panelTab, setPanelTab] = useState<"req" | "queue">(() =>
     localStorage.getItem(REQ_PANEL_TAB_KEY) === "queue" ? "queue" : "req",
@@ -434,6 +441,7 @@ export function RequirementPanel() {
                 req={req}
                 selected={selectedReq?.id === req.id}
                 onSelect={() => setSelectedId(req.id)}
+                onPickStatus={() => setStatusPicker({ reqId: req.id, current: req.status })}
               />
             ))}
             {requirements.length > PROJECT_RENDER_LIMIT && (
@@ -444,6 +452,20 @@ export function RequirementPanel() {
             )}
           </div>
 
+          {statusPicker && (
+            <ReqStatusPicker
+              reqId={statusPicker.reqId}
+              current={statusPicker.current}
+              onClose={() => setStatusPicker(null)}
+              onChanged={(next) => {
+                setStatusPicker(null);
+                void reload({ silent: true });
+                useAgentStore
+                  .getState()
+                  .pushNotice(`${statusPicker.reqId} 状态已改为「${next}」`);
+              }}
+            />
+          )}
           {/* 底部动作条（REQ-391）：针对当前选中需求；卡片内不再放按钮 */}
           {selectedReq && (
             <SelectedReqActions req={selectedReq} hubUrl={hubUrl} />
@@ -485,10 +507,13 @@ function RequirementCard({
   req,
   selected,
   onSelect,
+  onPickStatus,
 }: {
   req: PanelRequirement;
   selected: boolean;
   onSelect: () => void;
+  /** 点状态胶囊 → 打开状态切换弹窗（REQ-415）：不必再开 Panel 网页改状态。 */
+  onPickStatus: () => void;
 }) {
   // REQ-391：动作按钮已移到侧栏底部（针对选中需求），卡片本身只负责选中与三要素展示。
 
@@ -516,14 +541,23 @@ function RequirementCard({
       </div>
       {/* REQ-391：卡片只展示三要素（所属项目 · 状态 · 上次活跃），动作按钮统一移到侧栏底部 */}
       <div className="mt-1 flex items-center gap-1.5 text-[10px] leading-none text-ink-muted/60">
-        <span
+        <button
+          type="button"
+          data-role="req-status"
+          title={`状态：${req.status}（点击切换，不用开 Panel）`}
+          onClick={(e) => {
+            // 卡片整体是「选中」热区：这里必须拦住冒泡，否则点状态会顺带选中卡片。
+            e.preventDefault();
+            e.stopPropagation();
+            onPickStatus();
+          }}
           className={cn(
-            "shrink-0 rounded border px-1 py-px text-[9.5px] leading-none",
+            "shrink-0 rounded border px-1 py-px text-[9.5px] leading-none transition hover:brightness-125",
             statusClass(req.status),
           )}
         >
           {req.status}
-        </span>
+        </button>
         <span className="shrink-0 text-ink-muted/30">·</span>
         <span className="min-w-0 truncate">{req.project || "未标注项目"}</span>
         <span className="shrink-0 text-ink-muted/30">·</span>
@@ -561,6 +595,149 @@ function RequirementCard({
       )}
     >
       {body}
+    </div>
+  );
+}
+
+/**
+ * 需求状态切换弹窗（REQ-415）。
+ *
+ * 为什么要它：卡片上的状态胶囊原来只是展示，改状态得开 Panel 网页 → 与「web 操作尽量搬进
+ * desktop agent」的迭代方向相反。现在点胶囊即可切换。
+ *
+ * 语义与 Panel 网页端一致：`via=ui`（人在界面上改，跳过 agent 门禁强校验）。但仍把
+ * status-flow 里的阻断门禁显示出来（⚠ + 原因），避免"手滑把没自检过的需求推到测试中"。
+ */
+function ReqStatusPicker({
+  reqId,
+  current,
+  onClose,
+  onChanged,
+}: {
+  reqId: string;
+  current: string;
+  onClose: () => void;
+  onChanged: (next: string) => void;
+}) {
+  const [flow, setFlow] = useState<RequirementStatusFlowState | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void agentClient
+      .requirementStatusFlow(reqId)
+      .then((next) => {
+        if (alive) setFlow(next);
+      })
+      .catch((e) => {
+        if (alive) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [reqId]);
+
+  const apply = async (next: string) => {
+    if (next === current || busy) return;
+    setBusy(next);
+    setError(null);
+    try {
+      const res = await agentClient.setRequirementStatus(reqId, next);
+      if (res.ok) onChanged(next);
+      else setError(res.error ?? "切换失败");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const statuses = flow?.statuses ?? [];
+  // 挂起是流水外状态：不在 statuses 序列里，单独补一项（挂起中则补「恢复」提示）。
+  const extra = !statuses.includes("挂起") ? ["挂起"] : [];
+  const options = [...statuses, ...extra];
+
+  return (
+    <div
+      data-role="req-status-dialog"
+      className="absolute inset-0 z-40 grid place-items-center bg-black/25 backdrop-blur-[1px]"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[80%] w-[min(320px,88%)] flex-col rounded-xl border border-border-subtle bg-surface-raised p-3 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="truncate text-[12.5px] font-medium text-ink">{reqId} 状态</span>
+          <span className="shrink-0 text-[10.5px] text-ink-muted">当前：{current}</span>
+        </div>
+        {flow?.ok === false && (
+          <div className="mt-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-300">
+            读不到状态流：{flow.error ?? "Panel 不可达"}（仍可直接改，服务端会校验）
+          </div>
+        )}
+        <div className="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto scroll-thin">
+          {/* 挂起中的需求：Panel 会派生"挂起前状态"，一键恢复比在列表里找更快 */}
+          {flow?.suspended && flow.resumeStatus && (
+            <button
+              type="button"
+              data-role="req-status-option"
+              data-status={flow.resumeStatus}
+              disabled={busy !== null}
+              onClick={() => void apply(flow.resumeStatus as string)}
+              className="flex w-full items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2 py-1.5 text-left text-[11.5px] text-sky-300 transition hover:brightness-110"
+            >
+              <span className="min-w-0 flex-1 truncate">恢复到「{flow.resumeStatus}」</span>
+            </button>
+          )}
+          {options.map((s) => {
+            const blocked = flow?.blockedBy?.[s] ?? [];
+            const isCurrent = s === current;
+            return (
+              <button
+                key={s}
+                type="button"
+                data-role="req-status-option"
+                data-status={s}
+                disabled={isCurrent || busy !== null}
+                title={blocked.length > 0 ? `门禁未通过：${blocked.join("、")}（仍可改，跳过校验）` : undefined}
+                onClick={() => void apply(s)}
+                className={cn(
+                  "flex w-full items-center gap-1.5 rounded-md border px-2 py-1.5 text-left text-[11.5px] transition",
+                  isCurrent
+                    ? "cursor-default border-accent/50 bg-accent-soft text-accent"
+                    : "border-border-subtle hover:border-accent/40 hover:bg-surface-sunken",
+                  busy === s && "opacity-60",
+                )}
+              >
+                <span className="min-w-0 flex-1 truncate">{s}</span>
+                {blocked.length > 0 && !isCurrent && (
+                  <span className="shrink-0 text-[10px] text-amber-400" title={`门禁未通过：${blocked.join("、")}`}>
+                    ⚠ {blocked.length}
+                  </span>
+                )}
+                {isCurrent && <span className="shrink-0 text-[10px] text-accent">当前</span>}
+                {busy === s && <Loader2 size={11} className="shrink-0 animate-spin text-ink-muted" />}
+              </button>
+            );
+          })}
+        </div>
+        {error && (
+          <div className="mt-2 rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[10.5px] leading-relaxed text-red-300">
+            {error}
+          </div>
+        )}
+        <div className="mt-2 flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md border border-border-subtle px-2.5 py-1 text-[11px] text-ink-muted transition hover:bg-surface-sunken"
+          >
+            取消
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

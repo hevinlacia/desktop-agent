@@ -91,6 +91,10 @@ export const agentClient = {
   navigateToMessage: (entryId: string) => call("agent_navigate_to_message", { entryId }),
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
+  /** 需求状态切换（REQ-415）：读状态流（含阻断门禁）/ 写状态。 */
+  requirementStatusFlow: (reqId: string) => call("panel_req_status_flow", { reqId }),
+  setRequirementStatus: (reqId: string, status: string, note?: string) =>
+    call("panel_req_set_status", { reqId, status, note }),
   /** 发版冻结（REQ-410）。 */
   deployFreezeGet: () => call("panel_deploy_freeze_get", null),
   deployFreezeSet: (enabled: boolean, reason?: string) =>

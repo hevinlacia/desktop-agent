@@ -451,6 +451,29 @@ export interface SubagentRunInfo {
 }
 
 /** 发版冻结状态（REQ-410）：Panel `/api/config` 的 deployFreeze。 */
+/**
+ * 需求状态切换弹窗用的数据（REQ-415）：状态流顺序 + 当前状态 + 每个目标状态的阻断门禁摘要。
+ * 在 main 侧把 Panel 的 transitions 归约成「到某个状态有哪些 blocking 且 failed 的门禁」。
+ */
+export interface RequirementStatusFlowState {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  currentStatus: string;
+  suspended: boolean;
+  resumeStatus: string | null;
+  statuses: string[];
+  /** 目标状态 → 未通过的阻断门禁文案（空数组 = 无阻断）。 */
+  blockedBy: Record<string, string[]>;
+  error?: string;
+}
+
+export interface RequirementStatusSetResult {
+  ok: boolean;
+  hubUrl: string;
+  error?: string;
+}
+
 export interface DeployFreezeState {
   ok: boolean;
   hubUrl: string;

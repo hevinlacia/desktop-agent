@@ -80,24 +80,7 @@ export function SessionGroups() {
 
   // 广播键按 basename 对齐到行 path（REQ-361 补丁二）：store 已双键写入，这里再把
   // 「广播绝对路径键」的条目映射到 basename 相同的行 path，查状态时形式差异免疫。
-  /**
-   * 分组行计数（REQ-424）：显示「打开数/全部数」。
-   * 全部数 = 该分组目录（含子目录）下扫描到的所有会话（含历史）—— 一眼看出这个目录
-   * 积压了多少对话、当前打开了其中几个。注意：必须在任何 early return 之前调用（hooks 顺序）。
-   */
-  const totalByGroup = useMemo(() => {
-    const out = new Map<string, number>();
-    for (const g of state?.groups ?? []) {
-      const prefix = g.path.replace(/\/+$/, "");
-      out.set(
-        g.id,
-        allSessions.filter(
-          (s) => s.cwd === prefix || (prefix !== "" && s.cwd?.startsWith(`${prefix}/`)),
-        ).length,
-      );
-    }
-    return out;
-  }, [state?.groups, allSessions]);
+
 
   const effectiveStatuses = useMemo(() => {
     if (!state) return sessionStatuses;
@@ -117,6 +100,29 @@ export function SessionGroups() {
     }
     return out;
   }, [sessionStatuses, state]);
+
+  const activeByGroup = useMemo(() => {
+    const out = new Map<string, number>();
+    if (!state) return out;
+    /** 单个会话是否活跃：后台靠 host 广播，当前会话还要叠加 store 的权威值（REQ-361/422）。 */
+    const isActive = (path: string) => {
+      const st = effectiveStatuses[path];
+      const isCurrent = path === currentFile;
+      const run = (st?.running ?? false) || (isCurrent && running);
+      const waiting = (st?.permission ?? false) || (isCurrent && currentPendingKind !== null);
+      return run || waiting;
+    };
+    for (const g of state.groups) {
+      const paths = state.openSessions[g.id] ?? [];
+      let n = paths.filter(isActive).length;
+      // 孤儿会话兜底：重启恢复可能产生「未登记进组清单」的当前会话（REQ-361 同款），
+      // 它若活跃也要算进所属分组的活跃数。
+      const counted = currentFile ? paths.includes(currentFile) : false;
+      if (g.id === state.activeGroupId && !counted && (running || currentPendingKind !== null)) n += 1;
+      out.set(g.id, n);
+    }
+    return out;
+  }, [state, effectiveStatuses, running, currentPendingKind, currentFile]);
 
   const group = state ? activeGroup(state) : undefined;
   const openPaths = state && group ? (state.openSessions[group.id] ?? []) : [];
@@ -412,7 +418,7 @@ export function SessionGroups() {
               group={g}
               active={g.id === state.activeGroupId}
               count={(state.openSessions[g.id] ?? []).length}
-              total={Math.max(totalByGroup.get(g.id) ?? 0, (state.openSessions[g.id] ?? []).length)}
+              activeCount={activeByGroup.get(g.id) ?? 0}
               status={(() => {
                 // 当前会话的状态也要合并（REQ-422）：旧实现硬编码 `permission:false` 覆盖，
                 // 会把「等你回答问题」的点抹掉（提问时模型不 streaming，`running` 兜底也不生效）。
@@ -566,7 +572,7 @@ function GroupRow({
   group,
   active,
   count,
-  total,
+  activeCount,
   canDelete,
   status,
   onPick,
@@ -576,8 +582,8 @@ function GroupRow({
   group: SessionGroup;
   active: boolean;
   count: number;
-  /** 该目录下全部会话数（含历史），与 count 组成「打开/全部」（REQ-424）。 */
-  total: number;
+  /** 活跃会话数（运行中 / 等授权 / 等回答）；与 count 组成「活跃/分组内会话数」（REQ-424）。 */
+  activeCount: number;
   /** 分组是会话的容器，至少保留一个：删最后一个要禁止（REQ-344 ③）。 */
   canDelete: boolean;
   /** 组内聚合状态（REQ-360/422）：question > permission > running > 无。 */
@@ -641,11 +647,11 @@ function GroupRow({
         {/* 计数在状态点左侧（REQ-414）：计数位宽随数字位数变化（1 vs 15），放在右侧会把
             绿点顶得左右不齐；挪到左边后状态点贴右边缘，各分组行垂直对齐。 */}
         <span
-          title={`打开 ${count} 个 / 该目录共 ${total} 个对话`}
-          className="shrink-0 text-[10px] tabular-nums text-ink-muted/60 group-hover:hidden"
+          title={`活跃 ${activeCount} 个（运行中/等授权/等回答）· 该分组共 ${count} 个会话`}
+          className="shrink-0 text-[10px] tabular-nums group-hover:hidden"
         >
-          {count}
-          <span className="text-ink-muted/30">/{total}</span>
+          <span className={activeCount > 0 ? "text-emerald-400/90" : "text-ink-muted/40"}>{activeCount}</span>
+          <span className="text-ink-muted/30">/{count}</span>
         </span>
         {status && (
           <span

@@ -443,7 +443,7 @@ export class AgentHost {
         await this.session.abort();
         return null;
       case "newSession": {
-        const result = await this.newSession();
+        const result = await this.newSession({ cwd: req.cwd });
         if (result.cancelled) throw new Error("新会话被扩展取消");
         // 契约（REQ-344 ②）：直接回新会话文件，登记不靠事后扫盘/猜时序。
         return { sessionFile: this.session.sessionFile ?? null };
@@ -736,12 +736,21 @@ export class AgentHost {
    *   桌面端本来就是多 runtime 会话池（后台会话照常运行/上报状态），所以"新开会话"没理由
    *   必须牺牲正在跑的那条。
    */
-  private async newSession(opts?: Parameters<AgentSessionRuntime["newSession"]>[0]) {
+  private async newSession(
+    opts?: Parameters<AgentSessionRuntime["newSession"]>[0] & { cwd?: string },
+  ) {
     const busy = this.session.isStreaming || this.session.isCompacting;
-    if (busy) {
-      const spawned = await this.spawnDetachedSession();
+    // 目标目录（REQ-409）：调用方指定了分组路径就必须用它建会话。
+    // 只靠 runtime.newSession 会继承当前 runtime 的 cwd——切分组已不再重启 Agent，
+    // 于是"在 WMS 组新建的会话"会带着上个分组的 cwd（实测：一堆 WMS 会话 cwd 是 desktop-agent 目录，
+    // 恢复历史会话时按 cwd 归组就落到 tools）。
+    const desiredCwd = opts?.cwd?.trim() ? opts.cwd : null;
+    const currentCwd = this.session.sessionManager.getCwd();
+    const needOtherCwd = Boolean(desiredCwd) && desiredCwd !== currentCwd;
+    if (busy || needOtherCwd) {
+      const spawned = await this.spawnDetachedSession(desiredCwd ?? (busy ? currentCwd : null));
       if (spawned) return { cancelled: false };
-      // 起不来（极端情况）就退回原路径：宁可打断，也别什么都不发生。
+      // 起不来（极端情况）就退回原路径：宁可打断/用旧目录，也别什么都不发生。
     }
     const result = await this.runtime.newSession(opts);
     if (!result.cancelled) {
@@ -756,9 +765,9 @@ export class AgentHost {
    * 另起一个 runtime 跑新会话，原会话留在池里继续（REQ-407）。
    * 返回 false 表示这条路没走通（调用方回落到 runtime.newSession）。
    */
-  private async spawnDetachedSession(): Promise<boolean> {
+  private async spawnDetachedSession(cwdOverride?: string | null): Promise<boolean> {
     try {
-      const cwd = this.session.sessionManager.getCwd();
+      const cwd = cwdOverride ?? this.session.sessionManager.getCwd();
       const sm = this.pi.SessionManager.create(cwd);
       const rt = await this.pi.createAgentSessionRuntime(this.createRuntime, {
         cwd: sm.getCwd(),
@@ -775,7 +784,8 @@ export class AgentHost {
       this.evictIfNeeded();
       this.invalidateSessionsCache();
       await this.applyConfiguredDefaultModel();
-      this.log("info", `新会话另起 runtime（原会话继续运行）：${file ?? "(内存会话)"}`);
+      const why = this.session.isStreaming || this.session.isCompacting ? "原会话继续运行" : "cwd 与当前会话不同";
+      this.log("info", `新会话另起 runtime（cwd=${cwd}，${why}）：${file ?? "(内存会话)"}`);
       return true;
     } catch (err) {
       this.log("warn", `另起 runtime 新建会话失败，回落到替换当前 runtime：${errorMessage(err)}`);

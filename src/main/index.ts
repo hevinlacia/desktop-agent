@@ -285,7 +285,7 @@ function createHandlers(): CommandHandlers {
     agent_state: () => agent.state(),
     agent_send: ({ text, streamingBehavior, images }) => agent.prompt(text, streamingBehavior, images),
     agent_abort: () => agent.abort(),
-    agent_new_session: () => agent.newSession(),
+    agent_new_session: (args) => agent.newSession(args?.cwd),
     agent_switch_session: ({ sessionPath }) => agent.switchSession(sessionPath),
     agent_set_pool_config: ({ poolSize, idleSuspendMs }) => agent.setPoolConfig(poolSize, idleSuspendMs),
     agent_earlier_messages: ({ fromEnd, count }) => agent.earlierMessages(fromEnd, count),

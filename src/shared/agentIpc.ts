@@ -37,7 +37,11 @@ export type AgentRequest =
   | { id: number; cmd: "state" }
   | { id: number; cmd: "prompt"; text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[] }
   | { id: number; cmd: "abort" }
-  | { id: number; cmd: "newSession" }
+  /**
+   * 新建会话。`cwd` 显式指定新会话的工作目录（= 所属分组路径，REQ-409）。
+   * 不传则沿用当前 runtime 的 cwd（老行为，仅测试/兼容用）。
+   */
+  | { id: number; cmd: "newSession"; cwd?: string }
   | { id: number; cmd: "switchSession"; sessionPath: string }
   | { id: number; cmd: "sessions" }
   /** 跨所有工作目录的会话（历史会话用：历史不绑定 cwd）。 */

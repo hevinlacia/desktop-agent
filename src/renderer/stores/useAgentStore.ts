@@ -140,7 +140,8 @@ interface AgentStore {
   /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发（REQ-364）。 */
   sendCore: (text: string, images: WireImage[] | undefined, steerWhileRunning?: boolean) => Promise<void>;
   abort: () => Promise<void>;
-  newSession: () => Promise<void>;
+  /** 新建会话；cwd = 该会话所属分组路径（REQ-409，保证会话 cwd 与分组一致）。 */
+  newSession: (cwd?: string) => Promise<void>;
   /**
    * 切换会话。
    * @param knownName 列表里已知的会话名：先乐观顶上，省掉「标题还停在旧会话名」的那一瞬。
@@ -798,10 +799,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
-  async newSession() {
+  async newSession(cwd?: string) {
     set({ ...EMPTY, running: false, compacting: false, boundRequirements: [], boundRequirementsFor: null });
     // 契约（REQ-344 ②）：宿主 newSession 直接返回新会话文件，登记不再依赖事后猜时序。
-    const info = await agentClient.newSession();
+    // cwd（REQ-409）：新建会话的工作目录 = 所属分组路径，由调用方传入（宿主自己猜不到分组）。
+    const info = await agentClient.newSession(cwd);
     const state = await agentClient.state();
     set(hydrate(state));
     const file = info.sessionFile ?? state.sessionFile;
@@ -1081,33 +1083,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         cfg.cwd,
       );
       const group = st.groups.find((g) => g.id === st.activeGroupId);
-      const opened = group ? (st.openSessions[group.id] ?? []) : [];
-      if (group && opened.length === 0 && group.path !== cfg.cwd) {
-        // pi 的 newSession 用当前 runtime cwd，所以空分组首次新建必须以该目录启动。
-        set({ sessionBusy: "restart" });
-        try {
-          await get().saveConfig({
-            ...cfg,
-            groups: st.groups,
-            activeGroupId: st.activeGroupId,
-            openSessions: st.openSessions,
-            cwd: group.path,
-          });
-        } catch (e) {
-          set({ sessionBusy: null });
-          throw e;
-        }
-        // saveConfig 返回后 Agent 异步重启，reset→restoreAfterRestart 接手置 "resume" 并清空。
-        // reset 事件万一丢了提示会挂死：看门犬兆底清空（测试环境无 window，直接清）。
-        if (typeof window !== "undefined") {
-          window.setTimeout(() => {
-            if (get().sessionBusy === "restart") set({ sessionBusy: null });
-          }, 20_000);
-        } else {
-          set({ sessionBusy: null });
-        }
-        return; // 重启后 restoreAfterRestart 会新建 + 登记
+      // 新会话 cwd = 分组路径（REQ-409）：宿主用它建会话，不再依赖"当前 runtime 的 cwd"，
+      // 因此不需要为了 cwd 重启 Agent（重启会打断其它会话）。只有老宿主才走下面的兜底。
+      if (group) {
+        set({ sessionBusy: null });
+        await get().newSession(group.path);
+        await get().registerCurrentSession();
+        return;
       }
+      // 没有分组（老配置/首次启动）：沿用当前 runtime 的 cwd。
       await get().newSession();
       await get().registerCurrentSession();
     } catch (e) {

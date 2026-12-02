@@ -259,8 +259,9 @@ export class AgentProcess {
     return this.send<void>((id) => ({ id, cmd: "abort" }));
   }
 
-  newSession() {
-    return this.send<NewSessionResult>((id) => ({ id, cmd: "newSession" }));
+  /** cwd（REQ-409）：新会话工作目录 = 所属分组路径，由渲染层传入。 */
+  newSession(cwd?: string) {
+    return this.send<NewSessionResult>((id) => ({ id, cmd: "newSession", ...(cwd ? { cwd } : {}) }));
   }
 
   /** 调整会话常驻池参数（设置页保存后推送，不重启 Agent）。 */

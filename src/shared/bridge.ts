@@ -104,7 +104,8 @@ export interface CommandIO {
     result: PromptOutcome;
   };
   agent_abort: { args: null; result: void };
-  agent_new_session: { args: null; result: NewSessionResult };
+  /** cwd（REQ-409）：新会话工作目录 = 所属分组路径。 */
+  agent_new_session: { args: { cwd?: string } | null; result: NewSessionResult };
   agent_switch_session: { args: { sessionPath: string }; result: void };
   agent_stats: { args: null; result: SessionStats };
   agent_set_model: { args: { provider: string; modelId: string; persist?: boolean }; result: void };

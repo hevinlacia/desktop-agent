@@ -69,7 +69,8 @@ export const agentClient = {
   send: (text: string, opts?: { streamingBehavior?: "steer" | "followUp"; images?: WireImage[] }): Promise<PromptOutcome> =>
     call("agent_send", { text, streamingBehavior: opts?.streamingBehavior, images: opts?.images }),
   abort: () => call("agent_abort"),
-  newSession: () => call("agent_new_session"),
+  /** 新建会话；传 cwd = 所属分组路径（REQ-409），不传沿用当前 runtime cwd。 */
+  newSession: (cwd?: string) => call("agent_new_session", cwd ? { cwd } : undefined),
   switchSession: (sessionPath: string) => call("agent_switch_session", { sessionPath }),
   stats: () => call("agent_stats"),
   setModel: (provider: string, modelId: string, persist?: boolean) => call("agent_set_model", { provider, modelId, persist }),

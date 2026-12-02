@@ -108,7 +108,18 @@ export type ChatMessage =
   | { role: "notice"; text: string; timestamp: number; level?: "info" | "error" };
 
 export type ExtensionUiRequest =
-  | { kind: "select"; id: string; title: string; options: string[]; timeout?: number }
+  /**
+   * `customLabel`（REQ-412）：宿主把「自定义回答」那一项从 options 里摘出来，改由渲染层
+   * 用内联输入框承载（一步作答）。不设 = 普通选择器。扩展侧只认约定文案，宿主负责翻译。
+   */
+  | {
+      kind: "select";
+      id: string;
+      title: string;
+      options: string[];
+      timeout?: number;
+      customLabel?: string;
+    }
   | { kind: "confirm"; id: string; title: string; message: string; timeout?: number }
   | { kind: "input"; id: string; title: string; placeholder?: string }
   | { kind: "editor"; id: string; title: string; prefill?: string }

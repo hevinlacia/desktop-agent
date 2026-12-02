@@ -93,6 +93,35 @@ function DialogCard({
                 <div className="px-2.5 py-2 text-[12px] text-ink-muted">没有匹配的选项</div>
               )}
             </div>
+            {/* 自定义回答（REQ-412）：宿主已把扩展的「其他/自定义」项摘出来放在 customLabel，
+                这里用内联输入框承接，和选项一样一步作答；空着等于没选，不会误答空串。 */}
+            {request.customLabel && (
+              <div className="mt-2 flex items-center gap-1.5">
+                <input
+                  data-role="ui-custom"
+                  autoFocus={!showFilter}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                    const answer = text.trim();
+                    if (answer) void respond(true, answer);
+                  }}
+                  placeholder="也可以直接打字作答（回车提交）"
+                  title={request.customLabel}
+                  className="selectable min-w-0 flex-1 rounded-md border border-border-subtle bg-surface px-2 py-1 text-[12px] outline-none focus:border-accent/60"
+                />
+                <button
+                  type="button"
+                  data-role="ui-custom-send"
+                  disabled={!text.trim()}
+                  onClick={() => void respond(true, text.trim())}
+                  className="shrink-0 rounded-md bg-accent px-2.5 py-1 text-[11.5px] text-white transition hover:opacity-90 disabled:opacity-40"
+                >
+                  提交
+                </button>
+              </div>
+            )}
           </>
         )}
 
@@ -117,7 +146,7 @@ function DialogCard({
           >
             取消
           </button>
-          {request.kind !== "select" && (
+          {(request.kind === "input" || request.kind === "editor") && (
             <button
               type="button"
               onClick={() => void respond(true, text)}

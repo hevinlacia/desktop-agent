@@ -6,6 +6,13 @@
  * - 扩展的 UI 请求（确认、选择、输入、通知）通过 `ExtensionUIContext` 转发给主进程，
  *   等渲染进程作答后再 resolve，扩展代码本身无感知。
  */
+/**
+ * 「自定义回答」选项的约定文案（REQ-412）。扩展在 options 末尾追加这一项；
+ * 桌面宿主 `select()` 把它摘出来 → 渲染层内联输入框，其余选项保持点选。
+ * 只匹配前缀，扩展后面可以写自己的措辞。
+ */
+const CUSTOM_ANSWER_PATTERN = /^(?:✏️?\s*)?(?:其他|自定义)[（(].*[)）]$/;
+
 import fs from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -822,13 +829,25 @@ export class AgentHost {
   // ---- 扩展 UI ----------------------------------------------------------
 
   private createUiContext(origin: () => { id: string; file: string | null }): ExtensionUIContext {
-    const select = (title: string, options: string[], opts?: DialogOptions) =>
-      this.ask(
-        { kind: "select", title, options, timeout: opts?.timeout },
+    // 「自定义回答」入口（REQ-412）：扩展按约定把这一项追加到 options 末尾。
+    // TUI 里它就是普通可点项；桌面端由宿主摘出来交给渲染层的**内联输入框**，一步作答。
+    const select = (title: string, options: string[], opts?: DialogOptions) => {
+      const customIndex = options.findIndex((o) => CUSTOM_ANSWER_PATTERN.test(o));
+      const customLabel = customIndex >= 0 ? options[customIndex] : undefined;
+      const preset = customIndex >= 0 ? options.filter((_, i) => i !== customIndex) : options;
+      return this.ask(
+        {
+          kind: "select",
+          title,
+          options: preset,
+          timeout: opts?.timeout,
+          ...(customLabel ? { customLabel } : {}),
+        },
         opts,
         (r) => (r?.kind === "select" ? r.value : undefined),
         origin(),
       );
+    };
     const confirm = (title: string, message: string, opts?: DialogOptions) =>
       this.ask(
         { kind: "confirm", title, message, timeout: opts?.timeout },

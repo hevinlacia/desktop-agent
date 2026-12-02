@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
@@ -25,12 +26,6 @@ const ACTIVE_FILTER = "active";
 const CLOSED_STATUSES = new Set(["已合并", "已关闭", "已完成", "已发布", "发布就绪", "已修复"]);
 /** 项目模式一次最多渲染多少张卡（几百条全渲染会拖慢滚动）。 */
 const PROJECT_RENDER_LIMIT = 80;
-
-/** 目录最后一段做标签（`…/云仓/WMS` → `WMS`）。 */
-function pathLabel(path: string): string {
-  const seg = path.split(/[\\/]+/).filter(Boolean);
-  return seg[seg.length - 1] ?? path;
-}
 
 /** 状态筛选小胶囊（REQ-394）。 */
 function FilterChip({
@@ -58,38 +53,6 @@ function FilterChip({
   );
 }
 
-/** 分组快捷选择（REQ-394）：只换需求池的查看范围，不切实际分组、不重启 Agent。 */
-function GroupChips({
-  currentPath,
-  onPick,
-}: {
-  currentPath: string;
-  onPick: (path: string, label: string) => void;
-}) {
-  const groups = useAgentStore((s) => s.config?.groups ?? []);
-  if (groups.length === 0) return null;
-  return (
-    <>
-      {groups.map((g) => (
-        <button
-          key={g.id}
-          type="button"
-          title={g.path}
-          data-req-group={g.path}
-          onClick={() => onPick(g.path, g.label)}
-          className={cn(
-            "max-w-full truncate rounded border px-1 py-0.5 text-[9.5px] leading-none transition",
-            g.path === currentPath
-              ? "border-accent/40 bg-accent-soft text-accent"
-              : "border-border-subtle bg-surface text-ink-muted hover:text-ink",
-          )}
-        >
-          {g.label}
-        </button>
-      ))}
-    </>
-  );
-}
 
 /** 状态色：与面板的主要分组对齐（进行中 / 待确认 / 已收口），不追求逐状态精确。 */
 const STATUS_STYLE: Record<string, string> = {
@@ -298,45 +261,25 @@ export function RequirementPanel() {
         </span>
       </div>
 
-      {/* 范围切换（REQ-394）：会话 = 当前会话绑定的需求；分组 = 该目录所属项目的需求池 */}
-      <div className="mb-1 flex shrink-0 items-center gap-1 px-2">
-        <div className="flex flex-1 rounded-md border border-border-subtle bg-surface p-0.5 text-[10px]">
+      {/*
+        项目池是「从分组行临时进来」的视图（REQ-399）：右侧栏定位是会话相关信息与操作，
+        不常驻分组切换/分组 chip —— 进来后只给一条返回入口，回到本会话需求。
+      */}
+      {projectMode && (
+        <div className="mb-1 flex shrink-0 items-center gap-1 px-2 text-[10px]">
           <button
             type="button"
             data-req-scope="session"
+            title="回到本会话绑定的需求"
             onClick={() => setReqScope({ kind: "session" })}
-            className={cn(
-              "flex-1 rounded px-1 py-0.5 transition",
-              !projectMode ? "bg-accent-soft text-accent" : "text-ink-muted hover:text-ink",
-            )}
+            className="flex shrink-0 items-center gap-0.5 rounded border border-border-subtle bg-surface px-1 py-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
           >
-            会话
+            <ArrowLeft size={9} />
+            会话需求
           </button>
-          <button
-            type="button"
-            data-req-scope="project"
-            title={projectMode ? `分组目录：${scope.path}` : "按分组（项目）看整个需求池"}
-            onClick={() =>
-              setReqScope(
-                projectMode
-                  ? scope
-                  : { kind: "project", path: useAgentStore.getState().cwd, label: pathLabel(useAgentStore.getState().cwd) },
-              )
-            }
-            className={cn(
-              "min-w-0 flex-1 truncate rounded px-1 py-0.5 transition",
-              projectMode ? "bg-accent-soft text-accent" : "text-ink-muted hover:text-ink",
-            )}
-          >
-            {projectMode ? (projectBundle?.project ?? scope.label) : "分组"}
-          </button>
-        </div>
-      </div>
-
-      {/* 分组切换（项目模式）：直接点分组名，不切实际分组、不重启 Agent */}
-      {projectMode && (
-        <div className="mb-1 flex shrink-0 flex-wrap gap-1 px-2">
-          <GroupChips currentPath={scope.path} onPick={(path, label) => setReqScope({ kind: "project", path, label })} />
+          <span className="min-w-0 truncate text-ink-muted/70">
+            项目 · {projectBundle?.project ?? scope.label}
+          </span>
         </div>
       )}
 

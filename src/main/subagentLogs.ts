@@ -31,6 +31,10 @@ export interface SubagentLogMeta {
   startedAt?: string;
   endedAt?: string;
   status?: string;
+  /** 派发途径：`cmdq` = 交给命令队列异步跑（它的对话在 cmdq outputFile 里，不在本地 stdout）。 */
+  dispatch?: string;
+  cmdqTaskId?: string;
+  outputFile?: string;
 }
 
 export interface SubagentLogMatch {
@@ -201,6 +205,8 @@ export async function listSubagentRuns(opts?: {
     for (const metaPath of await metaFilesIn(path.join(root, day))) {
       const meta = await readMeta(metaPath);
       if (!meta?.startedAt) continue;
+      // 队列派发的运行归「队列」视图（REQ-404）：这里跳过，否则会被误判成"中断"（本地没有 stdout）。
+      if (meta.dispatch === "cmdq") continue;
       const startedAtMs = Date.parse(meta.startedAt);
       if (!Number.isFinite(startedAtMs)) continue;
       if (now - startedAtMs > hours * 3_600_000) continue;

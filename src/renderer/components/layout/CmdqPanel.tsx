@@ -8,7 +8,7 @@
  * 数据：主进程代理本机 cmdq worker（:7332）的 `/api/cmdq/list`；输出按需读文件尾部。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, Loader2, RefreshCw, Square, Terminal } from "lucide-react";
+import { Bot, ChevronRight, Loader2, RefreshCw, Square, Terminal } from "lucide-react";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import type { CmdqListResult, CmdqTaskInfo, SubagentRunInfo } from "@shared/protocol";
@@ -292,6 +292,10 @@ function TaskRow({
   const endedAt = task.finishedAtMs ?? Date.now();
   const elapsed = formatDuration((task.state === "running" ? Date.now() : endedAt) - startedAt);
   const isActive = task.state === "running" || task.state === "queued";
+  // 队列里的子 agent 派发（REQ-404：扩展用 tag=`subagent:<agent>` 提交）：
+  // 输出文件就是子 agent 的完整事件流，可直接用对话视图打开。
+  const subagentAgent = task.tag?.startsWith("subagent:") ? task.tag.slice("subagent:".length) : null;
+  const openSubagentView = useAgentStore((s) => s.openSubagentView);
   const title = task.tag || firstLine(task.command) || task.id;
 
   return (
@@ -312,7 +316,15 @@ function TaskRow({
         <ChevronRight size={10} className={cn("shrink-0 text-ink-muted transition-transform", open && "rotate-90")} />
         <span className={cn("size-1.5 shrink-0 rounded-full", style.dot)} />
         <span className="min-w-0 flex-1 truncate" title={`${title}\n${task.command}`}>
-          {title}
+          {subagentAgent ? (
+            <>
+              <Bot size={10} className="mr-1 inline shrink-0 text-accent" />
+              <span className="text-ink">{subagentAgent}</span>
+              <span className="ml-1 text-ink-muted/70">{firstLine(task.command).includes("rpc-start") ? "子 agent 任务" : ""}</span>
+            </>
+          ) : (
+            title
+          )}
         </span>
         <span className={cn("shrink-0 text-[10px]", style.text)}>{style.label}</span>
         {task.exitCode !== null && task.exitCode !== undefined && !isActive && (
@@ -321,6 +333,27 @@ function TaskRow({
           </span>
         )}
         <span className="shrink-0 text-[9.5px] tabular-nums text-ink-muted/60">{elapsed}</span>
+        {subagentAgent && task.outputFile && (
+          <button
+            type="button"
+            data-cmdq-subagent-view={task.id}
+            title="查看这个子 agent 的完整对话"
+            onClick={(e) => {
+              e.stopPropagation();
+              void openSubagentView({
+                toolCallId: task.id,
+                agent: subagentAgent,
+                startedAtMs: task.queuedAtMs ?? Date.now(),
+                running: isActive,
+                logPath: task.outputFile ?? undefined,
+              });
+            }}
+            className="flex shrink-0 items-center gap-0.5 rounded border border-border-subtle px-1 py-0.5 text-[9.5px] text-accent transition hover:bg-accent-soft"
+          >
+            <Bot size={9} />
+            对话
+          </button>
+        )}
       </div>
 
       {open && (

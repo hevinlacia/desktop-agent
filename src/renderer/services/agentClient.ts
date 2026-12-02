@@ -90,6 +90,9 @@ export const agentClient = {
   navigateToMessage: (entryId: string) => call("agent_navigate_to_message", { entryId }),
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
+  /** 项目（分组）需求池（REQ-394）。 */
+  panelProjectRequirements: (opts: { path?: string | null; project?: string | null }) =>
+    call("panel_project_requirements", opts),
   /** 当前 Agent 连接形态（本机 / 远程）。 */
   linkInfo: () => call("link_info"),
   /** 需求代码差异（读 Panel 已物化快照，只读）。 */

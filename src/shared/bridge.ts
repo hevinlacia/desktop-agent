@@ -8,6 +8,7 @@ import type {
   PanelDiffBundle,
   PanelReleaseBundle,
   PanelRequirementBundle,
+  PanelProjectRequirementBundle,
   PanelReviewBundle,
   PromptOutcome,
   SessionState,
@@ -80,6 +81,7 @@ export const COMMANDS = [
   "config_set",
   "link_info",
   "panel_requirements",
+  "panel_project_requirements",
   "panel_requirement_diff",
   "panel_git_blame",
   "panel_requirement_diff_generate",
@@ -132,6 +134,11 @@ export interface CommandIO {
   config_set: { args: { config: AppConfig }; result: AppConfig };
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panel_requirements: { args: { sessionId: string | null }; result: PanelRequirementBundle };
+  /** 项目（分组）需求池（REQ-394）：path=分组目录，或显式 project。 */
+  panel_project_requirements: {
+    args: { path?: string | null; project?: string | null };
+    result: PanelProjectRequirementBundle;
+  };
   /** 读需求的代码差异（Panel 已物化的快照，只读）。 */
   panel_requirement_diff: { args: { reqId: string; round?: number }; result: PanelDiffBundle };
   /** 行级 blame（REQ-381）：hub 侧 git blame，第四列显示 author·date。 */

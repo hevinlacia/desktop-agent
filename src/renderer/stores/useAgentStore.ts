@@ -159,12 +159,25 @@ interface AgentStore {
   setBoundRequirements: (sessionId: string | null, list: PanelRequirement[]) => void;
   /** 需求面板视图（REQ-366/371）：差异/审查/上线注意事项，挂在主对话区的覆盖层；null=关闭。 */
   reqView: { reqId: string; title: string; kind: "diff" | "review" | "release" } | null;
+  /**
+   * 右侧需求栏的数据范围（REQ-394）：
+   * - `session`：当前会话绑定的需求（原有行为）
+   * - `project`：某个分组目录对应的**整个项目需求池**（不打开网页也能看）
+   */
+  reqScope: { kind: "session" } | { kind: "project"; path: string; label: string };
+  /** 需求栏折叠状态（提到 store：分组行按钮要能把它展开）。 */
+  reqPanelCollapsed: boolean;
   /** 历史会话选择器（REQ-375）：主区覆盖视图开关。 */
   historyView: boolean;
   /** 每会话视图记忆（REQ-382）：key=sessionFile，切回会话恢复它上次的覆盖视图状态。 */
   viewMemory: Record<string, { reqView: AgentStore["reqView"]; historyView: boolean }>;
   /** 同需求同视图再点=关闭（toggle），其他切换；对话流不卸载，滚动位置保留。 */
   toggleReqView: (reqId: string, title: string, kind: "diff" | "review" | "release") => void;
+  /** 切需求栏范围；切到项目模式时顺带展开面板（REQ-394）。 */
+  setReqScope: (scope: { kind: "session" } | { kind: "project"; path: string; label: string }) => void;
+  setReqPanelCollapsed: (collapsed: boolean) => void;
+  /** 分组行「需求」按钮：看这个分组目录所属项目的需求池（不切组，不重启 Agent）。 */
+  openGroupRequirements: (path: string, label: string) => void;
   closeReqView: () => void;
   /** 往对话流推一条界面提示（info 级）。 */
   pushNotice: (text: string) => void;
@@ -203,6 +216,15 @@ const EMPTY: Pick<
   lastUserImages: null,
 };
 
+/** 读取需求栏折叠偏好（无 localStorage 环境返回 false）。 */
+function readCollapsedPref(): boolean {
+  try {
+    return globalThis.localStorage?.getItem("desktop-agent:req-panel-collapsed") === "1";
+  } catch {
+    return false;
+  }
+}
+
 function upsertLive(live: LiveBlock[], next: LiveBlock): LiveBlock[] {
   const idx = live.findIndex(
     (b) =>
@@ -240,6 +262,9 @@ function resetLiveBuffer() {
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
   reqView: null,
+  reqScope: { kind: "session" },
+  // localStorage 在 vitest（node 环境）里不存在：读失败就当未折叠（默认展开）。
+  reqPanelCollapsed: readCollapsedPref(),
   historyView: false,
   viewMemory: {},
   lastUserImages: null,
@@ -906,6 +931,25 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   setDraft(text) {
     const sid = get().sessionId ?? "";
     set((s) => ({ drafts: { ...s.drafts, [sid]: text } }));
+  },
+
+  setReqScope(scope) {
+    set({ reqScope: scope });
+    if (scope.kind === "project") get().setReqPanelCollapsed(false);
+  },
+
+  setReqPanelCollapsed(collapsed) {
+    set({ reqPanelCollapsed: collapsed });
+    try {
+      localStorage.setItem("desktop-agent:req-panel-collapsed", collapsed ? "1" : "0");
+    } catch {
+      // 无 localStorage（测试环境）时忽略：折叠状态只在当前内存生效。
+    }
+  },
+
+  openGroupRequirements(path, label) {
+    set({ reqScope: { kind: "project", path, label } });
+    get().setReqPanelCollapsed(false);
   },
 
   toggleReqView(reqId, title, kind) {

@@ -406,6 +406,18 @@ export interface PanelReleaseBundle {
   error?: string;
 }
 
+/** 项目（分组）需求池（REQ-394）：右侧栏在「项目」模式下用它渲染整组需求。 */
+export interface PanelProjectRequirementBundle {
+  ok: boolean;
+  hubUrl: string;
+  /** 匹配到的项目名；分组目录没对上任何项目时为 null。 */
+  project: string | null;
+  /** hub 里出现过的全部项目名（需求栏里直接切项目用）。 */
+  projects: string[];
+  requirements: PanelRequirement[];
+  error?: string;
+}
+
 export interface PanelRequirementBundle {
   ok: boolean;
   /** 实际使用的 hub 地址；ok=false 时是最后尝试的地址。 */

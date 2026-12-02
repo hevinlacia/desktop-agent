@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, FolderPlus, History, MessageSquare, Pencil, Plus, Search, Trash2, X,  } from "lucide-react";
+import {
+  Check,
+  ClipboardList,
+  FolderPlus,
+  History,
+  MessageSquare,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { AppConfig, SessionGroup } from "@shared/protocol";
 import { activeGroup, addGroup, closeSession, ensureGroups, filterSessions, groupRunState, historySessions, openSession, removeGroup, renameGroup, setActiveGroup, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
@@ -516,6 +527,8 @@ function GroupRow({
   onRename: (label: string) => void;
   onDelete: () => void;
 }) {
+  // REQ-394：分组 → 右侧需求栏的「项目需求池」视图（不打开网页、不切组、不重启 Agent）。
+  const openGroupRequirements = useAgentStore((s) => s.openGroupRequirements);
   const [renaming, setRenaming] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const renameRef = useRef<HTMLInputElement>(null);
@@ -605,6 +618,15 @@ function GroupRow({
           </>
         ) : (
           <>
+            <button
+              type="button"
+              data-group-requirements
+              title={`看「${group.label}」这个项目的需求池（右侧需求栏，不打开网页）`}
+              onClick={() => openGroupRequirements(group.path, group.label)}
+              className="rounded p-0.5 text-ink-muted transition hover:bg-surface-sunken hover:text-accent"
+            >
+              <ClipboardList size={11} />
+            </button>
             <button
               type="button"
               title="重命名分组"

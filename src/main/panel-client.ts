@@ -15,7 +15,9 @@ import type {
   PanelDiffRepo,
   PanelRequirement,
   PanelRequirementBundle,
+  PanelProjectRequirementBundle,
 } from "../shared/protocol";
+import { matchProjectForPath } from "../shared/projectMatch";
 
 /** 单次请求超时：右侧栏是辅助信息，绝不能拖慢界面。 */
 const REQUEST_TIMEOUT_MS = 4000;
@@ -217,6 +219,152 @@ export async function fetchSessionRequirements(opts: {
     }
   }
   return { ok: false, hubUrl: lastUrl, requirements: [], error: `Agent Panel 不可达（${lastError}）` };
+}
+
+// ---- 项目需求列表（REQ-394：不打开网页也能看某个分组/项目的需求池） --------
+
+/** `/api/requirements` 单条：扁平结构（不是 `{requirement: …}` 信封）。 */
+interface RequirementListItem {
+  id?: string;
+  title?: string;
+  status?: string;
+  project?: string;
+  category?: string;
+  updatedAt?: number;
+  ones?: string | null;
+  onesRef?: NonNullable<RequirementPayload["requirement"]>["onesRef"];
+  isSubReq?: boolean;
+  deleted?: boolean;
+}
+
+/** 列表缓存：全量拉一次（~1.2MB / 1s）给所有项目共用，避免每次点分组都打 hub。 */
+const PROJECT_LIST_TTL_MS = 45_000;
+let projectListCache: { at: number; hubUrl: string; items: RequirementListItem[] } | null = null;
+let projectListInflight: Promise<{ hubUrl: string; items: RequirementListItem[] }> | null = null;
+
+async function loadAllRequirements(
+  candidates: string[],
+  fetchJson: FetchJson,
+  timeoutMs: number,
+): Promise<{ hubUrl: string; items: RequirementListItem[] }> {
+  if (projectListCache && Date.now() - projectListCache.at < PROJECT_LIST_TTL_MS) {
+    return { hubUrl: projectListCache.hubUrl, items: projectListCache.items };
+  }
+  if (projectListInflight) return projectListInflight;
+  const run = (async () => {
+    let lastError = "Agent Panel 不可达";
+    for (const hubUrl of candidates) {
+      try {
+        const payload = await fetchJson(`${hubUrl}/api/requirements`, timeoutMs);
+        const raw = isRecord(payload) && Array.isArray((payload as { requirements?: unknown }).requirements)
+          ? ((payload as { requirements: unknown[] }).requirements as RequirementListItem[])
+          : [];
+        const items = raw.filter((r) => isRecord(r) && asString(r.id));
+        projectListCache = { at: Date.now(), hubUrl, items };
+        return { hubUrl, items };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    throw new Error(lastError);
+  })();
+  projectListInflight = run;
+  try {
+    return await run;
+  } finally {
+    projectListInflight = null;
+  }
+}
+
+/** 扁平列表项 → 右侧栏摘要（与 summarize 同形，便于复用同一套卡片）。 */
+export function summarizeListItems(
+  items: readonly RequirementListItem[],
+  project: string,
+): PanelRequirement[] {
+  const out: PanelRequirement[] = [];
+  const seen = new Set<string>();
+  for (const req of items) {
+    const id = asString(req.id);
+    if (!id || seen.has(id)) continue;
+    if (req.deleted || req.isSubReq) continue;
+    if ((asString(req.project) ?? "") !== project) continue;
+    seen.add(id);
+    const onesRaw = isRecord(req.onesRef) ? req.onesRef : null;
+    out.push({
+      id,
+      title: asString(req.title) ?? "",
+      status: asString(req.status) ?? "未知",
+      project,
+      ...(asString(req.category) ? { category: asString(req.category)! } : {}),
+      ...(typeof req.updatedAt === "number" ? { updatedAt: req.updatedAt } : {}),
+      ...(asString(req.ones) ? { ones: asString(req.ones)! } : {}),
+      ...(onesRaw
+        ? {
+            onesRef: {
+              raw: asString(onesRaw.raw) ?? "",
+              label: asString(onesRaw.label) ?? "",
+              ...(asString(onesRaw.url) ? { url: asString(onesRaw.url)! } : {}),
+              ...(asString(onesRaw.numericId) ? { numericId: asString(onesRaw.numericId)! } : {}),
+              ...(asString(onesRaw.title) ? { title: asString(onesRaw.title)! } : {}),
+            },
+          }
+        : {}),
+    });
+  }
+  // 最近活跃在前：需求池里"上次动过的"才是当下关心的。
+  out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  return out;
+}
+
+/**
+ * 按分组目录拉该项目下的需求池。
+ *
+ * - `path` 给出分组目录，主进程用全量列表里的项目名做「最深目录段」匹配（`matchProjectForPath`）；
+ * - 也接受显式 `project`（用户在需求栏里直接选项目）。
+ */
+export async function fetchProjectRequirements(opts: {
+  path?: string | null;
+  project?: string | null;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<PanelProjectRequirementBundle> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  try {
+    const { hubUrl, items } = await loadAllRequirements(candidates, fetchJson, timeoutMs);
+    const projects = [...new Set(items.map((r) => asString(r.project)).filter((p): p is string => Boolean(p)))];
+    const project =
+      (opts.project ? asString(opts.project) : undefined) ??
+      (opts.path ? matchProjectForPath(opts.path, projects) : null);
+    if (!project) {
+      return {
+        ok: true,
+        hubUrl,
+        project: null,
+        projects: projects.sort((a, b) => a.localeCompare(b)),
+        requirements: [],
+        error: opts.path ? "这个分组目录没有对应到任何项目" : undefined,
+      };
+    }
+    return {
+      ok: true,
+      hubUrl,
+      project,
+      projects: projects.sort((a, b) => a.localeCompare(b)),
+      requirements: summarizeListItems(items, project),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      hubUrl: candidates[candidates.length - 1] ?? "",
+      project: asString(opts.project ?? undefined) ?? null,
+      projects: [],
+      requirements: [],
+      error: `Agent Panel 不可达（${err instanceof Error ? err.message : String(err)}）`,
+    };
+  }
 }
 
 // ---- 需求代码差异（读 Panel 已物化的快照） --------------------------------

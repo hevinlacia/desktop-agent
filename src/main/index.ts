@@ -17,7 +17,15 @@ import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
-import { fetchRequirementDiff, fetchSessionRequirements, generateRequirementDiff, fetchRequirementReviewBundle, fetchRequirementReleaseBundle, fetchGitBlame } from "./panel-client";
+import {
+  fetchGitBlame,
+  fetchProjectRequirements,
+  fetchRequirementDiff,
+  fetchRequirementReleaseBundle,
+  fetchRequirementReviewBundle,
+  fetchSessionRequirements,
+  generateRequirementDiff,
+} from "./panel-client";
 import {
   applyWindowSize,
   closeWindow,
@@ -307,6 +315,9 @@ function createHandlers(): CommandHandlers {
     // 右侧需求栏：只读 Agent Panel，失败降级为可展示的 error（不抛）。
     panel_requirements: ({ sessionId }) =>
       fetchSessionRequirements({ sessionId, configUrl: getConfig().panelUrl }),
+    // 项目（分组）需求池（REQ-394）：不打开网页也能看该项目的需求列表。
+    panel_project_requirements: ({ path, project }) =>
+      fetchProjectRequirements({ path, project, configUrl: getConfig().panelUrl }),
     // 代码差异：默认只读 Panel 已物化的快照；生成是用户显式点击的动作。
     panel_requirement_diff: ({ reqId, round }) =>
       fetchRequirementDiff({ reqId, round, configUrl: getConfig().panelUrl }),

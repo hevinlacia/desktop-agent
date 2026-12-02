@@ -9,13 +9,87 @@ import {
   RefreshCw,
   Rocket,
 } from "lucide-react";
-import type { PanelRequirement, PanelRequirementBundle } from "@shared/protocol";
+import type {
+  PanelProjectRequirementBundle,
+  PanelRequirement,
+  PanelRequirementBundle,
+} from "@shared/protocol";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { pollDue, requirementPageUrl, REQ_PANEL_POLL_MS } from "@/lib/reqPanel";
 
-const COLLAPSE_KEY = "desktop-agent:req-panel-collapsed";
+/** 项目模式下的状态筛选（REQ-394）：需求池动辄几百条，默认只看进行中的。 */
+const ACTIVE_FILTER = "active";
+/** 已收口状态：这些不该出现在「进行中」里。 */
+const CLOSED_STATUSES = new Set(["已合并", "已关闭", "已完成", "已发布", "发布就绪", "已修复"]);
+/** 项目模式一次最多渲染多少张卡（几百条全渲染会拖慢滚动）。 */
+const PROJECT_RENDER_LIMIT = 80;
+
+/** 目录最后一段做标签（`…/云仓/WMS` → `WMS`）。 */
+function pathLabel(path: string): string {
+  const seg = path.split(/[\\/]+/).filter(Boolean);
+  return seg[seg.length - 1] ?? path;
+}
+
+/** 状态筛选小胶囊（REQ-394）。 */
+function FilterChip({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "rounded border px-1 py-0.5 leading-none transition",
+        active
+          ? "border-accent/40 bg-accent-soft text-accent"
+          : "border-border-subtle bg-surface text-ink-muted hover:text-ink",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** 分组快捷选择（REQ-394）：只换需求池的查看范围，不切实际分组、不重启 Agent。 */
+function GroupChips({
+  currentPath,
+  onPick,
+}: {
+  currentPath: string;
+  onPick: (path: string, label: string) => void;
+}) {
+  const groups = useAgentStore((s) => s.config?.groups ?? []);
+  if (groups.length === 0) return null;
+  return (
+    <>
+      {groups.map((g) => (
+        <button
+          key={g.id}
+          type="button"
+          title={g.path}
+          data-req-group={g.path}
+          onClick={() => onPick(g.path, g.label)}
+          className={cn(
+            "max-w-full truncate rounded border px-1 py-0.5 text-[9.5px] leading-none transition",
+            g.path === currentPath
+              ? "border-accent/40 bg-accent-soft text-accent"
+              : "border-border-subtle bg-surface text-ink-muted hover:text-ink",
+          )}
+        >
+          {g.label}
+        </button>
+      ))}
+    </>
+  );
+}
 
 /** 状态色：与面板的主要分组对齐（进行中 / 待确认 / 已收口），不追求逐状态精确。 */
 const STATUS_STYLE: Record<string, string> = {
@@ -62,18 +136,23 @@ function formatUpdated(ts: number | undefined): string {
 export function RequirementPanel() {
   const sessionId = useAgentStore((s) => s.sessionId);
   const setBoundRequirements = useAgentStore((s) => s.setBoundRequirements);
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === "1");
+  const scope = useAgentStore((s) => s.reqScope);
+  const setReqScope = useAgentStore((s) => s.setReqScope);
+  const collapsed = useAgentStore((s) => s.reqPanelCollapsed);
+  const setCollapsed = useAgentStore((s) => s.setReqPanelCollapsed);
   const [bundle, setBundle] = useState<PanelRequirementBundle | null>(null);
+  const [projectBundle, setProjectBundle] = useState<PanelProjectRequirementBundle | null>(null);
   const [loading, setLoading] = useState(false);
   const [stale, setStale] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
+  /** 项目模式的状态筛选（REQ-394）；「全部」与具体状态二选一。 */
+  const [statusFilter, setStatusFilter] = useState<string>(ACTIVE_FILTER);
   /** 上次成功刷新的时间；ref 给轮询判定用，避免 interval 随每次刷新重建。 */
   const bundleRef = useRef<PanelRequirementBundle | null>(null);
   const lastFetchedRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    localStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
-  }, [collapsed]);
+  const projectMode = scope.kind === "project";
+  const scopeKey = projectMode ? `project:${scope.path}` : "session";
 
   /**
    * 拉一次需求。失败（ok:false 或网络异常）分两种：
@@ -84,6 +163,14 @@ export function RequirementPanel() {
     async (opts?: { silent?: boolean }) => {
       if (!opts?.silent) setLoading(true);
       try {
+        if (projectMode) {
+          const next = await agentClient.panelProjectRequirements({ path: scope.path });
+          setProjectBundle(next);
+          setLastError(next.ok ? (next.error ?? null) : (next.error ?? "读取失败"));
+          setStale(!next.ok);
+          lastFetchedRef.current = Date.now();
+          return;
+        }
         const next = await agentClient.panelRequirements(sessionId);
         if (next.ok || !bundleRef.current?.ok) {
           bundleRef.current = next;
@@ -99,21 +186,24 @@ export function RequirementPanel() {
         }
       } catch (e) {
         setLastError(e instanceof Error ? e.message : String(e));
-        if (bundleRef.current?.ok) setStale(true);
+        if (projectMode || bundleRef.current?.ok) setStale(true);
       } finally {
         if (!opts?.silent) setLoading(false);
       }
     },
-    [sessionId, setBoundRequirements],
+    [sessionId, setBoundRequirements, projectMode, projectMode ? scope.path : ""],
   );
 
-  // 切会话瞬间先清掉旧会话的需求：留着会在标题栏/侧栏闪成上一个会话的需求名。
+  // 切会话/切范围瞬间先清掉旧数据：留着会闪成上一个会话（或上一个项目）的需求。
   useEffect(() => {
     bundleRef.current = null;
     setBundle(null);
-  }, [sessionId]);
+    setProjectBundle(null);
+    setStale(false);
+    lastFetchedRef.current = null;
+  }, [sessionId, scopeKey]);
 
-  // 刷新时机（REQ-345）：sessionId 变 / 展开栏时立即刷；页面可见时每 30s 轮询；
+  // 刷新时机（REQ-345）：scope 变 / 展开栏时立即刷；页面可见时每 30s 轮询；
   // 从隐藏恢复时立即刷一次；隐藏或折叠期间 interval 空转（pollDue 拦下，不发请求）。
   useEffect(() => {
     if (!collapsed) void reload({ silent: true });
@@ -134,6 +224,23 @@ export function RequirementPanel() {
     };
   }, [reload, collapsed]);
 
+  const allRequirements = projectMode
+    ? (projectBundle?.requirements ?? [])
+    : (bundle?.requirements ?? []);
+  const hubUrl = projectMode ? (projectBundle?.hubUrl ?? "") : (bundle?.hubUrl ?? "");
+  // 状态筛选（REQ-394）：项目池默认只看进行中，避免一屏 300 条历史需求。
+  const statuses = [...new Set(allRequirements.map((r) => r.status))];
+  const requirements =
+    projectMode && statusFilter !== "all"
+      ? allRequirements.filter((r) =>
+          statusFilter === ACTIVE_FILTER ? !CLOSED_STATUSES.has(r.status) : r.status === statusFilter,
+        )
+      : allRequirements;
+
+  // REQ-386：选中卡片 = 右下角展示该卡信息；默认选第一条（会话模式 bundle 已按 primary 优先排序）。
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedReq = requirements.find((r) => r.id === selectedId) ?? requirements[0] ?? null;
+
   if (collapsed) {
     return (
       <div className="flex w-7 shrink-0 flex-col items-center border-l border-border-subtle bg-surface-sunken/40 py-2">
@@ -153,13 +260,14 @@ export function RequirementPanel() {
     );
   }
 
-  const requirements = bundle?.requirements ?? [];
-  // REQ-386：选中卡片 = 右下角展示该卡信息；默认选主需求（bundle 已按 primary 优先排序）。
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selectedReq = requirements.find((r) => r.id === selectedId) ?? requirements[0] ?? null;
-
   return (
-    <div className="flex w-60 shrink-0 flex-col border-l border-border-subtle bg-surface-sunken/40">
+    // 项目模式要装下一整列需求（标题常有两三行），比会话模式加宽一档（REQ-394）。
+    <div
+      className={cn(
+        "flex shrink-0 flex-col border-l border-border-subtle bg-surface-sunken/40",
+        projectMode ? "w-72" : "w-60",
+      )}
+    >
       <div className="flex items-center justify-between gap-1 px-2 py-1.5">
         <span className="text-[11px] font-medium text-ink-muted">需求</span>
         {stale && (
@@ -190,8 +298,69 @@ export function RequirementPanel() {
         </span>
       </div>
 
+      {/* 范围切换（REQ-394）：会话 = 当前会话绑定的需求；分组 = 该目录所属项目的需求池 */}
+      <div className="mb-1 flex shrink-0 items-center gap-1 px-2">
+        <div className="flex flex-1 rounded-md border border-border-subtle bg-surface p-0.5 text-[10px]">
+          <button
+            type="button"
+            data-req-scope="session"
+            onClick={() => setReqScope({ kind: "session" })}
+            className={cn(
+              "flex-1 rounded px-1 py-0.5 transition",
+              !projectMode ? "bg-accent-soft text-accent" : "text-ink-muted hover:text-ink",
+            )}
+          >
+            会话
+          </button>
+          <button
+            type="button"
+            data-req-scope="project"
+            title={projectMode ? `分组目录：${scope.path}` : "按分组（项目）看整个需求池"}
+            onClick={() =>
+              setReqScope(
+                projectMode
+                  ? scope
+                  : { kind: "project", path: useAgentStore.getState().cwd, label: pathLabel(useAgentStore.getState().cwd) },
+              )
+            }
+            className={cn(
+              "min-w-0 flex-1 truncate rounded px-1 py-0.5 transition",
+              projectMode ? "bg-accent-soft text-accent" : "text-ink-muted hover:text-ink",
+            )}
+          >
+            {projectMode ? (projectBundle?.project ?? scope.label) : "分组"}
+          </button>
+        </div>
+      </div>
+
+      {/* 分组切换（项目模式）：直接点分组名，不切实际分组、不重启 Agent */}
+      {projectMode && (
+        <div className="mb-1 flex shrink-0 flex-wrap gap-1 px-2">
+          <GroupChips currentPath={scope.path} onPick={(path, label) => setReqScope({ kind: "project", path, label })} />
+        </div>
+      )}
+
+      {/* 状态筛选（项目模式）：默认「进行中」，可切「全部」或具体状态 */}
+      {projectMode && allRequirements.length > 0 && (
+        <div className="mb-1 flex shrink-0 flex-wrap gap-1 px-2 text-[9.5px]">
+          <FilterChip active={statusFilter === ACTIVE_FILTER} onClick={() => setStatusFilter(ACTIVE_FILTER)}>
+            进行中 {allRequirements.filter((r) => !CLOSED_STATUSES.has(r.status)).length}
+          </FilterChip>
+          <FilterChip active={statusFilter === "all"} onClick={() => setStatusFilter("all")}>
+            全部 {allRequirements.length}
+          </FilterChip>
+          {statuses
+            .filter((s) => statusFilter === s)
+            .map((s) => (
+              <FilterChip key={s} active onClick={() => setStatusFilter(s)}>
+                {s}
+              </FilterChip>
+            ))}
+        </div>
+      )}
+
       <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-2 pb-2">
-        {bundle && !bundle.ok && (
+        {!projectMode && bundle && !bundle.ok && (
           <div className="rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[11px] leading-relaxed text-ink-muted">
             {bundle.error ?? "读取失败"}
             {bundle.hubUrl && (
@@ -200,13 +369,28 @@ export function RequirementPanel() {
           </div>
         )}
 
-        {bundle?.ok && requirements.length === 0 && (
+        {projectMode && projectBundle && !projectBundle.project && (
+          <div className="rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[11px] leading-relaxed text-ink-muted">
+            {projectBundle.error ?? "这个分组没有对应的项目"}
+            <div className="mt-1 text-[10px] text-ink-muted/60">
+              已知项目：{projectBundle.projects.join(" · ") || "（无）"}
+            </div>
+          </div>
+        )}
+
+        {!projectMode && bundle?.ok && requirements.length === 0 && (
           <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60">
             当前会话没有绑定需求
           </div>
         )}
 
-        {requirements.map((req) => (
+        {projectMode && projectBundle?.ok && projectBundle.project && requirements.length === 0 && (
+          <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60">
+            没有符合当前筛选的需求
+          </div>
+        )}
+
+        {requirements.slice(0, PROJECT_RENDER_LIMIT).map((req) => (
           <RequirementCard
             key={req.id}
             req={req}
@@ -214,15 +398,20 @@ export function RequirementPanel() {
             onSelect={() => setSelectedId(req.id)}
           />
         ))}
+        {requirements.length > PROJECT_RENDER_LIMIT && (
+          <div className="px-1 py-1 text-[10px] text-ink-muted/50">
+            还有 {requirements.length - PROJECT_RENDER_LIMIT} 条，用状态筛选收敛
+          </div>
+        )}
       </div>
 
       {/* 底部动作条（REQ-391）：针对当前选中需求；卡片内不再放按钮 */}
-      {selectedReq && <SelectedReqActions req={selectedReq} hubUrl={bundle?.hubUrl ?? ""} />}
+      {selectedReq && <SelectedReqActions req={selectedReq} hubUrl={hubUrl} />}
       {/* 右下角：当前选中需求的关键信息（REQ-386，目前只有 ONES 编号，后续可扩展） */}
       {selectedReq && <SelectedReqFooter req={selectedReq} />}
-      {bundle?.ok && bundle.hubUrl && (
+      {hubUrl && (
         <div className="truncate border-t border-border-subtle px-2 py-1 text-[10px] text-ink-muted/50">
-          {bundle.hubUrl.replace(/^https?:\/\//, "")}
+          {hubUrl.replace(/^https?:\/\//, "")}
         </div>
       )}
       {sessionId && (

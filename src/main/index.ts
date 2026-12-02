@@ -17,6 +17,7 @@ import { registerIpc, type CommandHandlers } from "./ipc";
 import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from "./shortcut";
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
+import { fetchDeployFreeze, setDeployFreeze } from "./panel-client";
 import { cancelCmdqTask, listCmdqTasks, readCmdqOutput } from "./cmdqClient";
 import { listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTranscript } from "./subagentLogs";
 import {
@@ -324,6 +325,10 @@ function createHandlers(): CommandHandlers {
     cmdq_list: () => listCmdqTasks(),
     cmdq_output: ({ path, maxBytes }) => readCmdqOutput({ path, maxBytes }),
     cmdq_cancel: ({ id }) => cancelCmdqTask(id),
+    // 发版冻结（REQ-410）：标题栏读/切 Panel 的发版状态。
+    panel_deploy_freeze_get: () => fetchDeployFreeze({ configUrl: getConfig().panelUrl }),
+    panel_deploy_freeze_set: ({ enabled, reason }) =>
+      setDeployFreeze({ enabled, reason, configUrl: getConfig().panelUrl }),
     // 子 agent 运行列表（REQ-403）：队列视图里与 cmdq 任务并列。
     subagent_runs: (args) => listSubagentRuns(args ?? undefined),
     // 子 agent 对话（REQ-397/403）：subagent 子进程没有 session 文件，只能读它的 stdout JSONL。

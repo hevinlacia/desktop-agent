@@ -83,6 +83,8 @@ export const COMMANDS = [
   "link_info",
   "panel_requirements",
   "panel_project_requirements",
+  "panel_deploy_freeze_get",
+  "panel_deploy_freeze_set",
   "subagent_open",
   "cmdq_list",
   "cmdq_output",
@@ -158,6 +160,12 @@ export interface CommandIO {
     /** logPath 直连（队列行点进来）；否则按 agent + startedAtMs 定位（工具卡片）。 */
     args: { agent?: string | null; startedAtMs?: number; logPath?: string | null };
     result: SubagentViewBundle;
+  };
+  /** 发版冻结（REQ-410）：读 Panel state / 显式切换。 */
+  panel_deploy_freeze_get: { args: null; result: import("./protocol").DeployFreezeState };
+  panel_deploy_freeze_set: {
+    args: { enabled: boolean; reason?: string };
+    result: { ok: boolean; hubUrl: string; error?: string };
   };
   /** 项目（分组）需求池（REQ-394）：path=分组目录，或显式 project。 */
   panel_project_requirements: {

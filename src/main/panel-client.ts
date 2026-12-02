@@ -221,6 +221,83 @@ export async function fetchSessionRequirements(opts: {
   return { ok: false, hubUrl: lastUrl, requirements: [], error: `Agent Panel 不可达（${lastError}）` };
 }
 
+// ---- 发版冻结（REQ-410：标题栏直接看/切 Panel 的发版状态） ----------------
+
+export interface DeployFreezeState {
+  ok: boolean;
+  hubUrl: string;
+  enabled: boolean;
+  reason: string;
+  /** 最近一次开启时间（RFC3339，Panel 侧维护）。 */
+  since: string;
+  error?: string;
+}
+
+/** 读 Panel 的发版冻结状态（`/api/config` 的 deployFreeze）。 */
+export async function fetchDeployFreeze(opts: {
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<DeployFreezeState> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const payload = await fetchJson(`${hubUrl}/api/config`, timeoutMs);
+      const cfg = isRecord(payload) ? payload : {};
+      const freeze = isRecord(cfg.deployFreeze) ? cfg.deployFreeze : {};
+      return {
+        ok: true,
+        hubUrl,
+        enabled: freeze.enabled === true,
+        reason: typeof freeze.reason === "string" ? freeze.reason : "",
+        since: typeof freeze.since === "string" ? freeze.since : "",
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: candidates[0] ?? "", enabled: false, reason: "", since: "", error: lastError };
+}
+
+/** 切发版冻结（POST /api/config，patch 语义）。只在用户显式点击时调用。 */
+export async function setDeployFreeze(opts: {
+  enabled: boolean;
+  reason?: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; hubUrl: string; error?: string }> {
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(`${hubUrl}/api/config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            deployFreeze: { enabled: opts.enabled, reason: opts.reason ?? "", since: "" },
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } finally {
+        clearTimeout(timer);
+      }
+      return { ok: true, hubUrl };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: candidates[0] ?? "", error: lastError };
+}
+
 // ---- 项目需求列表（REQ-394：不打开网页也能看某个分组/项目的需求池） --------
 
 /** `/api/requirements` 单条：扁平结构（不是 `{requirement: …}` 信封）。 */

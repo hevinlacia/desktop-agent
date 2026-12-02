@@ -91,6 +91,10 @@ export const agentClient = {
   navigateToMessage: (entryId: string) => call("agent_navigate_to_message", { entryId }),
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
+  /** 发版冻结（REQ-410）。 */
+  deployFreezeGet: () => call("panel_deploy_freeze_get", null),
+  deployFreezeSet: (enabled: boolean, reason?: string) =>
+    call("panel_deploy_freeze_set", { enabled, reason }),
   /** 命令队列（REQ-402）。 */
   cmdqList: () => call("cmdq_list", null),
   cmdqOutput: (path: string, maxBytes?: number) => call("cmdq_output", { path, maxBytes }),

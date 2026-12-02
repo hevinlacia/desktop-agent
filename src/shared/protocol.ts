@@ -439,6 +439,16 @@ export interface SubagentRunInfo {
   finishedAtMs?: number;
 }
 
+/** 发版冻结状态（REQ-410）：Panel `/api/config` 的 deployFreeze。 */
+export interface DeployFreezeState {
+  ok: boolean;
+  hubUrl: string;
+  enabled: boolean;
+  reason: string;
+  since: string;
+  error?: string;
+}
+
 /** 命令队列任务（REQ-402）：worker `/api/cmdq/list` 的裁剪结果。 */
 export interface CmdqTaskInfo {
   id: string;

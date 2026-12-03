@@ -70,7 +70,10 @@ export function MessageBubble({ message, toolExec, rewindFromNewest, rewindDisab
           <Avatar className="bg-accent-soft text-accent">
             <User size={12} />
           </Avatar>
-          <div className="selectable min-w-0 flex-1 whitespace-pre-wrap break-words pt-0.5 text-[13.5px] leading-relaxed">
+          <div
+            data-role="user-text"
+            className="selectable min-w-0 flex-1 whitespace-pre-wrap break-words pt-0.5 text-[13.5px] leading-relaxed"
+          >
             {message.text}
             {message.images > 0 && (
               <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-muted/70">
@@ -117,6 +120,7 @@ export function MessageBubble({ message, toolExec, rewindFromNewest, rewindDisab
       const gateAllowed = isGateSessionAllowNotice(message.text);
       return (
         <div
+          data-role="notice"
           className={cn(
             "mx-auto my-1.5 flex max-w-[92%] items-start gap-1.5 rounded-md px-2.5 py-1.5 text-[11.5px]",
             message.level === "error"

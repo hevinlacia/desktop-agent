@@ -500,7 +500,7 @@ export function SessionGroups() {
       <div className="shrink-0 border-t border-border-subtle px-1.5 py-1">
         <button
           type="button"
-          data-history-count
+          data-history-count={historyAll.length}
           onClick={() => toggleHistoryView()}
           title="打开历史会话选择器（跨分组浏览，点击会话在其所属分组恢复）"
           className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-[11px] text-ink-muted transition hover:bg-surface-raised hover:text-ink"

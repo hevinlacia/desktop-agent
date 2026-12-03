@@ -50,6 +50,8 @@ interface LayoutProbe {
   /** 模型切换列表：行数与是否标出了当前模型（0 / false = 没有打开或没加载出来）。 */
   modelOptions: number;
   currentModelOption: boolean;
+  /** 聊天区里的提示/错误气泡（自检失败时用来定位渲染侧报错）。 */
+  notices: string[];
   title: string;
 }
 
@@ -77,6 +79,12 @@ export async function runSelfTest(ctx: SelfTestContext, outDir: string): Promise
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     report.error = message;
+    // 失败时抓一份渲染状态：很多拦截表现为「agent 没反应」，真正的原因在页面里的提示气泡上。
+    try {
+      report.failureLayout = await probeLayout(ctx.win);
+    } catch {
+      // 窗口已关或渲染进程已挂，诊断抓不到就算了，不影响原错误。
+    }
     console.error(`[selftest] 失败：${message}`);
     code = /超时|未返回/.test(message) ? 2 : 1;
   }
@@ -454,9 +462,13 @@ async function probeLayout(win: BrowserWindow): Promise<LayoutProbe> {
       sidebarWidth: aside ? aside.getBoundingClientRect().width : 0,
       hasInput: !!document.querySelector("textarea"),
       sessionRows: document.querySelectorAll("aside [data-session-row]").length,
-      historyCount: Number(document.querySelector("aside [data-history-count]")?.textContent ?? 0) || 0,
+      // 计数挂在属性上（REQ-375 后按钮文案固定是「历史会话」，textContent 里不再有数字）。
+      historyCount:
+        Number(document.querySelector("aside [data-history-count]")?.getAttribute("data-history-count") ?? 0) || 0,
       assistantCount: document.querySelectorAll('[data-role="assistant"]').length,
-      userTexts: [...document.querySelectorAll('[data-role="user"]')].map((el) => el.textContent.trim()),
+      notices: [...document.querySelectorAll('[data-role="notice"]')].map((el) => el.textContent.trim()),
+      // 只读消息正文：user 气泡里还有「编辑重发」按钮（REQ-372），直接取 textContent 会带上按钮文字。
+      userTexts: [...document.querySelectorAll('[data-role="user-text"]')].map((el) => el.textContent.trim()),
       lastAssistantText: lastAssistant ? lastAssistant.textContent.trim() : "",
       visibility: document.visibilityState,
       inputValue: document.querySelector("textarea")?.value ?? "",

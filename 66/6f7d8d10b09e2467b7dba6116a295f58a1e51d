@@ -1,0 +1,23 @@
+package.json
+  2f1599ae5128ecbe 24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "666f7d8d10b09e2467b7dba6116a295f58a1e51d",
+  "prompts": {
+    "2f1599ae5128ecbe": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a23b2c-a67a-7234-85c3-2bc95d55d1c3",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 0,
+      "total_deletions": 0,
+      "accepted_lines": 21,
+      "overriden_lines": 0
+    }
+  }
+}

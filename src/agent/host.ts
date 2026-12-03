@@ -130,11 +130,19 @@ export class AgentHost {
   /** 上次广播的状态签名（key → sig）：状态没变不重复发。 */
   private readonly statusCache = new Map<string, string>();
 
+  /** 已建过的会话订阅（session 对象 → unsub）。新建/切换会在同一个 runtime 里换 session 对象，
+   *  旧对象被 pi dispose；按对象存才能既避免重复订阅、又能在换对象时订上新的。 */
+  private readonly sessionSubs = new WeakMap<AgentSession, () => void>();
+
   /** 池内运行时的订阅：当前会话事件照常转发渲染层；所有会话（含后台）都驱动状态广播。 */
   private subscribeRuntime(rt: AgentSessionRuntime): () => void {
-    return rt.session.subscribe((event) => {
+    const session = rt.session;
+    // 同一个 session 对象只订一次：rebind 入池与 wire 接线都会走到这里。
+    const existing = this.sessionSubs.get(session);
+    if (existing) return existing;
+    const rawUnsub = session.subscribe((event) => {
       if (rt === this.runtime) {
-        for (const mapped of mapSessionEvent(event, rt.session.sessionId)) {
+        for (const mapped of mapSessionEvent(event, session.sessionId)) {
           this.trackExecSnapshot(rt, mapped);
           this.send({ kind: "event", event: mapped });
         }
@@ -143,8 +151,15 @@ export class AgentHost {
       // session_info_changed（落盘为 session_info 行，追加在文件末尾）。
       // 名字变了列表缓存必须失效，否则侧栏行上停在旧名字/ id 前缀（拿的是旧快照）。
       if ((event as { type?: string }).type === "session_info_changed") this.invalidateSessionsCache();
-      this.emitStatusValues(rt.session.sessionId, rt.session.sessionFile ?? null);
+      this.emitStatusValues(session.sessionId, session.sessionFile ?? null);
     });
+    // 驱逐/替换时退订：同时把 WeakMap 里的死 unsub 清掉，避免对象没被 GC 时又拿它当真订阅用。
+    const unsub = () => {
+      this.sessionSubs.delete(session);
+      rawUnsub();
+    };
+    this.sessionSubs.set(session, unsub);
+    return unsub;
   }
 
   /** 维护某运行时的执行快照：running 置入/完成更新；一轮跑完清掉僵尸 running（abort 可能没有 end 事件）。 */
@@ -292,11 +307,15 @@ export class AgentHost {
   private async wire(rt: AgentSessionRuntime, opts?: { bind?: boolean }) {
     this.session = rt.session;
     this.runtime = rt;
+    // 订阅必须在这里保底建上：池键是 sessionFile，内存会话（自检模式 persistSession=false）
+    // 没有文件、进不了池，此前只在入池分支订阅 → 内存会话一个事件都收不到，
+    // 症状是「消息上屏了但 agent 15 秒没开跑」。subscribeRuntime 按 session 对象去重，重复调用安全。
+    this.subscribeRuntime(rt);
     // 池 key 的基准必须跟着「当前接线的会话」走：漏了这一步，之后 rebind 会拿旧 key 做迁移，
     // 留下陈旧别名（实测症状：点某个会话没反应，其实切到了一个已经被替换掉的旧 session）。
     this.currentFile = rt.session.sessionFile ?? null;
 
-    // 订阅在入池时已建（subscribeRuntime，当前+后台会话都在听）；这里只负责接线与会话替换广播。
+    // 订阅按 session 对象去重（见 subscribeRuntime），这里入池只负责记住 unsub 供驱逐使用。
     const previousSessionId = this.lastSessionId;
     this.lastSessionId = this.session.sessionId;
     if (previousSessionId && previousSessionId !== this.session.sessionId) {

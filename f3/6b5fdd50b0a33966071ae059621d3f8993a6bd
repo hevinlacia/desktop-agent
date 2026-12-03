@@ -1,0 +1,33 @@
+src/renderer/components/input/InputBox.tsx
+  de119c507ee39984 3,5-6,144-171,197-198,200
+src/renderer/lib/images.ts
+  de119c507ee39984 25-34
+src/renderer/stores/useAgentStore.ts
+  de119c507ee39984 130-134,680-681,688
+src/renderer/stores/useAgentStore.test.ts
+  de119c507ee39984 393-414
+src/renderer/lib/draft.ts
+  de119c507ee39984 1-15
+src/renderer/lib/draft.test.ts
+  de119c507ee39984 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "f36b5fdd50b0a33966071ae059621d3f8993a6bd",
+  "prompts": {
+    "de119c507ee39984": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a23b2b-8f6a-74f1-b08d-3df199e73b06",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 0,
+      "total_deletions": 0,
+      "accepted_lines": 110,
+      "overriden_lines": 0
+    }
+  }
+}

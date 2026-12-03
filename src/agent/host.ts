@@ -34,6 +34,7 @@ import type {
   ChatMessage,
   ExtensionUiRequestBody,
   ExtensionUiResponse,
+  ForkSessionInfo,
   ModelInfo,
   PromptOutcome,
   SessionState,
@@ -160,6 +161,171 @@ export class AgentHost {
     };
     this.sessionSubs.set(session, unsub);
     return unsub;
+  }
+
+  // ---- Fork 旁路会话（REQ-445） -----------------------------------------
+  //
+  // 场景：主会话正在跑长任务，用户想就当前上下文问点旁边的问题，且不能污染主会话。
+  // 为什么不用 runtime.fork()：pi 的 fork 会**替换并销毁**当前 session 对象，主会话正在跑的
+  // 任务会被 abort（实测语义见 AgentSessionRuntime.fork 文档）。所以这里给 fork 会话一个
+  // 独立 runtime（与池内会话并列，但不进池、不被窗口切换接管），主会话完全不知道它存在。
+  //
+  // 生命周期：创建后常驻到「同步到最新」或主会话切换；收起只关视图，运行时与问答保留。
+
+  /** fork 会话名统一前缀：侧欄/历史扫盘时按它过滤，不把临时提问会话混进真实会话列表。 */
+  private static readonly FORK_NAME_PREFIX = "fork:";
+
+  private fork: {
+    runtime: AgentSessionRuntime;
+    sessionFile: string;
+    unsub: () => void;
+    sourceSessionFile: string | null;
+    createdAtMs: number;
+  } | null = null;
+
+  /**
+   * 旁路运行时的订阅：和池内会话不同，这里**不看 rt === this.runtime**——
+   * fork 会话从来不是「当前会话」，不无条件转事件就一个字节也到不了渲染层。
+   * 事件带自己的 sessionId，渲染层按它路由到 fork 视图。
+   */
+  private subscribeForkRuntime(rt: AgentSessionRuntime): () => void {
+    const session = rt.session;
+    return session.subscribe((event) => {
+      // fork 会话的名字不参与侧栏/历史（按前缀过滤掉了），改名不必让列表缓存失效——
+      // 一次失效会触发全量重扫（实测 ~4s），把 agent 命令队列堵住，反而拖慢主会话。
+      for (const mapped of mapSessionEvent(event, session.sessionId)) {
+        this.trackExecSnapshot(rt, mapped);
+        this.send({ kind: "event", event: mapped });
+      }
+    });
+  }
+
+  private forkInfo(fork: NonNullable<AgentHost["fork"]>): ForkSessionInfo {
+    return {
+      sessionFile: fork.sessionFile,
+      sessionId: fork.runtime.session.sessionId,
+      sourceSessionFile: fork.sourceSessionFile,
+      sourceSessionId: this.session.sessionId ?? null,
+      createdAtMs: fork.createdAtMs,
+    };
+  }
+
+  /** 从主会话当前 leaf fork 一份历史，拉起独立运行时。 */
+  private async openForkRuntime(): Promise<NonNullable<AgentHost["fork"]>> {
+    const sourceFile = this.session.sessionFile ?? null;
+    const cwd = this.runtime.cwd;
+    // forkFrom 把主会话到当前 leaf 的条目整份复制到新文件，header.parentSession 指向主会话。
+    // 空会话（刚开还没发过消息，或还没落盘）：pi 明确拒绝 fork 空文件，
+    // 而「fork 一个空会话」本身就是「开一个空会话」，退化为新建即可（不是错误）。
+    const sm = sourceFile ? this.forkOrFresh(sourceFile, cwd) : this.pi.SessionManager.create(cwd);
+    const sessionFile = sm.getSessionFile();
+    if (!sessionFile) throw new Error("fork 会话文件创建失败");
+    const rt = await this.pi.createAgentSessionRuntime(this.createRuntime, {
+      cwd: sm.getCwd(),
+      agentDir: this.agentDir,
+      sessionManager: sm,
+      sessionStartEvent: { type: "session_start", reason: "resume" },
+    });
+    // fork 会话里扩展发起的「新建/切换会话」不接管宿主（否则会真把主会话换掉）。
+    rt.setRebindSession(() => Promise.resolve());
+    try {
+      // 名字带前缀：侧欄/历史靠它过滤（见 isForkSession）。
+      const label = this.session.sessionName ?? this.session.sessionId.slice(0, 8);
+      rt.session.setSessionName(`${AgentHost.FORK_NAME_PREFIX} ${label}`);
+    } catch (err) {
+      this.log("warn", `fork 会话命名失败（忽略）：${errorMessage(err)}`);
+    }
+    await rt.session.bindExtensions({
+      // uiContext 归到 fork 自己的会话：它的权限申请带 fork 的 sessionId，渲染层能归到 fork 视图。
+      uiContext: this.createUiContext(() => ({ id: rt.session.sessionId, file: rt.session.sessionFile ?? null })),
+      mode: "rpc",
+      commandContextActions: {
+        waitForIdle: () => rt.session.waitForIdle(),
+        newSession: () => {
+          throw new Error("fork 视图不支持新建会话，请回主会话操作");
+        },
+        fork: () => {
+          throw new Error("fork 视图不支持再 fork，请回主会话操作");
+        },
+        navigateTree: async (targetId, opts) => {
+          const result = await rt.session.navigateTree(targetId, opts);
+          return { cancelled: result.cancelled };
+        },
+        switchSession: () => {
+          throw new Error("fork 视图不支持切换会话，请回主会话操作");
+        },
+        reload: () => rt.session.reload(),
+      },
+      onError: (err) => this.emitError(`fork 会话扩展错误：${err.error}`),
+    });
+    const unsub = this.subscribeForkRuntime(rt);
+    this.log("info", `fork 旁路会话就绪（源 ${sourceFile}）：${sessionFile}`);
+    return { runtime: rt, sessionFile, unsub, sourceSessionFile: sourceFile, createdAtMs: Date.now() };
+  }
+
+  /** fork 源会话；源为空（只有 header / 还没发过消息）时退化为新建空会话。 */
+  private forkOrFresh(sourceFile: string, cwd: string) {
+    try {
+      return this.pi.SessionManager.forkFrom(sourceFile, cwd);
+    } catch (err) {
+      this.log("info", `fork 源会话为空，退化为新建空会话：${errorMessage(err)}`);
+      return this.pi.SessionManager.create(cwd);
+    }
+  }
+
+  private async forkCreate(): Promise<ForkSessionInfo> {
+    // 收起后再展开要回到同一个 fork（含问答）：已存在就直接回，不重建。
+    if (this.fork) return this.forkInfo(this.fork);
+    this.fork = await this.openForkRuntime();
+    // 刻意不 invalidateSessionsCache：fork 会话按名字前缀过滤、本来就不进侧栏/历史，
+    // 而一次失效会触发全量重扫（实测 ~4s，期间 agent 命令队列被堵住）。
+    return this.forkInfo(this.fork);
+  }
+
+  /** 同步到最新：丢弃 fork 内的问答，以主会话当前 leaf 重建一份干净快照。 */
+  private async forkSync(): Promise<ForkSessionInfo> {
+    const previous = this.fork;
+    // 先建新的再收旧的：新建失败时旧 fork 仍在，用户不会两个都丢。
+    const next = await this.openForkRuntime();
+    this.fork = next;
+    if (previous) {
+      await this.disposeFork(previous, "sync");
+      await this.removeSessionFile(previous.sessionFile);
+    }
+    return this.forkInfo(next);
+  }
+
+  private async forkClose(): Promise<void> {
+    const current = this.fork;
+    this.fork = null;
+    if (current) await this.disposeFork(current, "close");
+  }
+
+  private async disposeFork(
+    fork: NonNullable<AgentHost["fork"]>,
+    reason: "sync" | "close" | "session-change" | "shutdown",
+  ): Promise<void> {
+    try {
+      fork.unsub();
+      await fork.runtime.dispose();
+      this.log("info", `fork 旁路会话已释放（${reason}）：${fork.sessionFile}`);
+    } catch (err) {
+      this.log("warn", `释放 fork 会话失败（忽略）：${errorMessage(err)}`);
+    }
+  }
+
+  /** 删掉 fork 生成的会话文件（只删我们自己建的临时文件）。 */
+  private async removeSessionFile(file: string): Promise<void> {
+    try {
+      await fs.promises.rm(file, { force: true });
+    } catch (err) {
+      this.log("warn", `删除 fork 会话文件失败（忽略）：${errorMessage(err)}`);
+    }
+  }
+
+  /** fork 会话不该出现在侧欄/历史里（应用退出后它们只是磁盘上的孤儿文件）。 */
+  private static isForkSession(row: { name?: string | null }): boolean {
+    return (row.name ?? "").startsWith(AgentHost.FORK_NAME_PREFIX);
   }
 
   /** 维护某运行时的执行快照：running 置入/完成更新；一轮跑完清掉僵尸 running（abort 可能没有 end 事件）。 */
@@ -307,6 +473,12 @@ export class AgentHost {
   private async wire(rt: AgentSessionRuntime, opts?: { bind?: boolean }) {
     this.session = rt.session;
     this.runtime = rt;
+    // 主会话换了：fork 的历史属于旧主会话，留着提问会串上下文 → 丢弃（REQ-445）。
+    if (this.fork && opts?.bind && (rt.session.sessionFile ?? null) !== this.fork.sourceSessionFile) {
+      const stale = this.fork;
+      this.fork = null;
+      void this.disposeFork(stale, "session-change");
+    }
     // 订阅必须在这里保底建上：池键是 sessionFile，内存会话（自检模式 persistSession=false）
     // 没有文件、进不了池，此前只在入池分支订阅 → 内存会话一个事件都收不到，
     // 症状是「消息上屏了但 agent 15 秒没开跑」。subscribeRuntime 按 session 对象去重，重复调用安全。
@@ -491,6 +663,10 @@ export class AgentHost {
         this.log("warn", `会话收尾失败（忽略）：${errorMessage(err)}`);
       }
     }
+    // fork 旁路运行时不在池里，单独收尾（REQ-445）。
+    const fork = this.fork;
+    this.fork = null;
+    if (fork) await this.disposeFork(fork, "shutdown");
   }
 
   // ---- 命令 -------------------------------------------------------------
@@ -500,10 +676,27 @@ export class AgentHost {
       case "state":
         return this.state();
       case "prompt":
-        return this.prompt(req.text, req.streamingBehavior, req.images);
+        // target=fork：推到旁路会话，主会话照常跑（REQ-445）。
+        return req.target === "fork"
+          ? this.prompt(req.text, req.streamingBehavior, req.images, "fork")
+          : this.prompt(req.text, req.streamingBehavior, req.images);
       case "abort":
+        if (req.target === "fork") {
+          if (this.fork) await this.fork.runtime.session.abort();
+          return null;
+        }
         await this.session.abort();
         return null;
+      case "forkCreate":
+        return this.forkCreate();
+      case "forkSync":
+        return this.forkSync();
+      case "forkClose":
+        await this.forkClose();
+        return null;
+      case "forkState":
+        if (!this.fork) throw new Error("fork 会话不存在（未创建或已释放）");
+        return this.stateOf(this.fork.runtime, this.fork.runtime.session);
       case "newSession": {
         const result = await this.newSession({ cwd: req.cwd });
         if (result.cancelled) throw new Error("新会话被扩展取消");
@@ -571,13 +764,17 @@ export class AgentHost {
   private state(): SessionState {
     // 快照即「渲染层刚连上/刚 reload」的信号：把状态去重缓存清掉重发（REQ-413）。
     this.broadcastSessionStatuses();
-    const s = this.session;
-    const mapped = this.mappedMessages();
+    return this.stateOf(this.runtime, this.session);
+  }
+
+  /** 快照构造：主会话与 fork 旁路会话共用（fork 不是当前会话，不能走 this.session）。 */
+  private stateOf(rt: AgentSessionRuntime, s: AgentSession): SessionState {
+    const mapped = this.mappedMessages(s);
     return {
       sessionId: s.sessionId || null,
       sessionFile: s.sessionFile ?? null,
       sessionName: s.sessionName ?? null,
-      cwd: this.runtime.cwd,
+      cwd: rt.cwd,
       model: toModelInfo(s.model),
       defaultModel: toModelInfo(this.defaultModel() ?? undefined),
       thinkingLevel: s.thinkingLevel,
@@ -588,7 +785,7 @@ export class AgentHost {
       messagesTotal: mapped.length,
       // 当前会话有待答的扩展对话框：切走再切回来不丢（后台会话的权限申请就是靠它重现的）。
       pendingUi: [...this.pendingDialogs.values()].find((d) => d.sessionFile === (s.sessionFile ?? null))?.request ?? null,
-      toolExecs: [...(this.runtimeExecs.get(this.runtime) ?? new Map()).values()],
+      toolExecs: [...(this.runtimeExecs.get(rt) ?? new Map()).values()],
     };
   }
 
@@ -604,8 +801,8 @@ export class AgentHost {
     return this.session.modelRuntime.getModel(provider, id) ?? null;
   }
 
-  private mappedMessages(): ChatMessage[] {
-    return this.session.messages.map(toChatMessage).filter((m): m is ChatMessage => m !== null);
+  private mappedMessages(session: AgentSession = this.session): ChatMessage[] {
+    return session.messages.map(toChatMessage).filter((m): m is ChatMessage => m !== null);
   }
 
   /** 往前翻页拿更早的消息（MessageList 顶部「加载更早」）。 */
@@ -623,7 +820,11 @@ export class AgentHost {
     text: string,
     streamingBehavior?: "steer" | "followUp",
     images?: WireImage[],
+    target?: "fork",
   ): Promise<PromptOutcome> {
+    // target=fork：推到旁路会话（REQ-445），主会话一摇头不动。
+    const session = target === "fork" ? this.fork?.runtime.session : this.session;
+    if (!session) throw new Error("fork 会话不存在（未创建或已释放）");
     return new Promise<PromptOutcome>((resolve) => {
       let done = false;
       const settle = (outcome: PromptOutcome) => {
@@ -634,7 +835,7 @@ export class AgentHost {
       };
       // 线上格式转 pi 的 ImageContent：base64 无 data: 前缀，type 恒为 "image"。
       const attachments = images?.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }));
-      this.session
+      session
         .prompt(text, {
           streamingBehavior,
           preflightResult: (disposition) => settle(disposition),
@@ -696,7 +897,9 @@ export class AgentHost {
     const list = await scanGroupSessionDirs(this.agentDir, cwds);
     // 权威名字索引后台刷新（worker 线程）：就绪后经 sessionsIndexReady 事件让渲染层补拉。
     this.kickNameIndex(cwds);
-    const merged = mergeNameIndexRows(list, [...this.nameIndexByPath.values()]);
+    const merged = mergeNameIndexRows(list, [...this.nameIndexByPath.values()]).filter(
+      (row) => !AgentHost.isForkSession(row),
+    );
     this.sessionsAllCache = { key, at: Date.now(), list: merged };
     this.log("info", `分组会话列表已扫描：${merged.length} 条（${Date.now() - t0}ms）`);
     return merged;
@@ -709,8 +912,11 @@ export class AgentHost {
     void (async () => {
       try {
         const list = await scanGroupSessionDirs(this.agentDir, cwds);
-        this.sessionsAllCache = { key: [...new Set(cwds)].sort().join("|"), at: Date.now(), list };
-        this.log("info", `分组会话列表已后台刷新：${list.length} 条（${Date.now() - t0}ms）`);
+        const visible = mergeNameIndexRows(list, [...this.nameIndexByPath.values()]).filter(
+          (row) => !AgentHost.isForkSession(row),
+        );
+        this.sessionsAllCache = { key: [...new Set(cwds)].sort().join("|"), at: Date.now(), list: visible };
+        this.log("info", `分组会话列表已后台刷新：${visible.length} 条（${Date.now() - t0}ms）`);
       } catch (err) {
         this.log("warn", `刷新分组会话列表失败（保留旧值）：${errorMessage(err)}`);
       } finally {
@@ -723,6 +929,8 @@ export class AgentHost {
     const list = await this.pi.SessionManager.list(this.runtime.cwd);
     return list
       .map((info) => toSessionSummary(info, fileSize(info.path)))
+      // fork 临时提问会话不进列表（REQ-445）。
+      .filter((row) => !AgentHost.isForkSession(row))
       .sort((a, b) => b.modifiedMs - a.modifiedMs);
   }
 

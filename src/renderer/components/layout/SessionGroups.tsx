@@ -32,7 +32,12 @@ import { cachedSessionName, rememberSessionNames, sessionLabel, usableRequiremen
 export function SessionGroups() {
   const config = useAgentStore((s) => s.config);
   const saveConfig = useAgentStore((s) => s.saveConfig);
-  const currentFile = useAgentStore((s) => s.sessionFile);
+  const currentFileRaw = useAgentStore((s) => s.sessionFile);
+  // fork 提问展开时（REQ-445）：对话区挂的是旁路会话，但侧栏该继续高亮「被 fork 的主会话」，
+  // 否则分组里一行都不高亮、组内计数也跟着抖。
+  const forkOpen = useAgentStore((s) => s.fork?.open ?? false);
+  const forkSourceFile = useAgentStore((s) => s.fork?.info.sourceSessionFile ?? null);
+  const currentFile = forkOpen ? (forkSourceFile ?? currentFileRaw) : currentFileRaw;
   const sessionName = useAgentStore((s) => s.sessionName);
   const pendingSessionFile = useAgentStore((s) => s.pendingSessionFile);
   const sessionsIndexTick = useAgentStore((s) => s.sessionsIndexTick);

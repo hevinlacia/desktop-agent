@@ -24,6 +24,8 @@ export function TitleBar() {
   // 归属校验：切换瞬间 store 里还可能是上个会话的需求，用它就会闪成别人的标题。
   const fallbackReq = usableRequirement(boundRequirements, boundRequirementsFor, sessionId);
   const title = sessionName ?? (fallbackReq ? requirementLabel(fallbackReq) : null);
+  // fork 提问展开时（REQ-445）：标题后面挂个标记，避免误以为在操作主会话。
+  const forkOpen = useAgentStore((s) => s.fork?.open ?? false);
   // 入口统一（REQ-344 ②）：标题栏也走分组语义的新建，空分组首次新建才会在正确的目录重启。
 
   const [maximized, setMaximized] = useState(false);
@@ -73,6 +75,15 @@ export function TitleBar() {
               {title}
             </span>
           </>
+        )}
+        {forkOpen && (
+          <span
+            data-role="fork-title-badge"
+            className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent"
+            title="当前显示的是从主会话 fork 出来的提问会话（主会话在后台继续跑）"
+          >
+            Fork 提问
+          </span>
         )}
       </div>
 

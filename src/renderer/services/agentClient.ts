@@ -66,9 +66,27 @@ export function onMaximizedChanged(handler: (maximized: boolean) => void): () =>
 
 export const agentClient = {
   state: () => call("agent_state"),
-  send: (text: string, opts?: { streamingBehavior?: "steer" | "followUp"; images?: WireImage[] }): Promise<PromptOutcome> =>
-    call("agent_send", { text, streamingBehavior: opts?.streamingBehavior, images: opts?.images }),
-  abort: () => call("agent_abort"),
+  send: (
+    text: string,
+    opts?: { streamingBehavior?: "steer" | "followUp"; images?: WireImage[]; target?: "fork" },
+  ): Promise<PromptOutcome> =>
+    call("agent_send", {
+      text,
+      streamingBehavior: opts?.streamingBehavior,
+      images: opts?.images,
+      ...(opts?.target ? { target: opts.target } : {}),
+    }),
+  /** target=fork：中止 fork 旁路会话（REQ-445），主会话不受影响。 */
+  abort: (opts?: { target?: "fork" }) =>
+    call("agent_abort", opts?.target ? { target: opts.target } : null),
+  // ---- fork 旁路会话（REQ-445） -----------------------------------------
+  /** 从当前会话位置 fork 一个提问会话（不影响正在跑的主会话）。 */
+  forkCreate: () => call("agent_fork_create"),
+  /** 同步到最新：丢弃 fork 内问答，以主会话当前 leaf 重建。 */
+  forkSync: () => call("agent_fork_sync"),
+  forkClose: () => call("agent_fork_close"),
+  /** fork 会话快照（消息/运行态/工具执行），展开时 hydrate 用。 */
+  forkState: () => call("agent_fork_state"),
   /** 新建会话；传 cwd = 所属分组路径（REQ-409），不传沿用当前 runtime cwd。 */
   newSession: (cwd?: string) => call("agent_new_session", cwd ? { cwd } : undefined),
   switchSession: (sessionPath: string) => call("agent_switch_session", { sessionPath }),

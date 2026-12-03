@@ -11,6 +11,7 @@ import type {
   AgentEvent,
   EarlierMessagesResult,
   ExtensionUiResponse,
+  ForkSessionInfo,
   ModelInfo,
   NewSessionResult,
   PromptOutcome,
@@ -245,18 +246,37 @@ export class AgentProcess {
     return this.send<SessionState>((id) => ({ id, cmd: "state" }));
   }
 
-  prompt(text: string, streamingBehavior?: "steer" | "followUp", images?: WireImage[]) {
+  prompt(text: string, streamingBehavior?: "steer" | "followUp", images?: WireImage[], target?: "fork") {
     return this.send<PromptOutcome>((id) => ({
       id,
       cmd: "prompt",
       text,
       ...(streamingBehavior ? { streamingBehavior } : {}),
       ...(images?.length ? { images } : {}),
+      ...(target ? { target } : {}),
     }));
   }
 
-  abort() {
-    return this.send<void>((id) => ({ id, cmd: "abort" }));
+  abort(target?: "fork") {
+    return this.send<void>((id) => ({ id, cmd: "abort", ...(target ? { target } : {}) }));
+  }
+
+  // ---- fork 旁路会话（REQ-445） ----------------------------------------
+
+  forkCreate() {
+    return this.send<ForkSessionInfo>((id) => ({ id, cmd: "forkCreate" }));
+  }
+
+  forkSync() {
+    return this.send<ForkSessionInfo>((id) => ({ id, cmd: "forkSync" }));
+  }
+
+  forkClose() {
+    return this.send<void>((id) => ({ id, cmd: "forkClose" }));
+  }
+
+  forkState() {
+    return this.send<SessionState>((id) => ({ id, cmd: "forkState" }));
   }
 
   /** cwd（REQ-409）：新会话工作目录 = 所属分组路径，由渲染层传入。 */

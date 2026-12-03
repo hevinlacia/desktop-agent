@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ExtensionUiRequest, SlashCommand } from "@shared/protocol";
+import type { ChatMessage, ExtensionUiRequest, SlashCommand } from "@shared/protocol";
 
 // store 模块顶层就引用 agentClient（IPC 出口），单测里统一换成内存桩。
 const commands: SlashCommand[] = [
@@ -8,6 +8,33 @@ const commands: SlashCommand[] = [
 ];
 
 const sendOutcome = vi.hoisted(() => ({ value: "started" as "started" | "queued" | "handled" }));
+
+// fork 视图（REQ-445）：mock 里要能改 fork 快照，所以走 vi.hoisted 提前建好。
+const { FORK_INFO, forkState } = vi.hoisted(() => {
+  const info = {
+    sessionFile: "/s/fork-1.jsonl",
+    sessionId: "fork-1",
+    sourceSessionFile: "/s/session-1.jsonl",
+    sourceSessionId: "session-1",
+    createdAtMs: 1,
+  };
+  const forkState = (sessionId: string) => ({
+    sessionId,
+    sessionFile: `/s/${sessionId}.jsonl`,
+    sessionName: "fork: 主会话",
+    cwd: "/w",
+    model: null,
+    defaultModel: null,
+    thinkingLevel: "off",
+    isStreaming: false,
+    isCompacting: false,
+    messages: [{ role: "user" as const, text: "fork 里的问题", images: 0, timestamp: 2 }],
+    messagesTotal: 1,
+    pendingUi: null,
+    toolExecs: [],
+  });
+  return { FORK_INFO: info, forkState };
+});
 
 vi.mock("@/services/agentClient", () => ({
   agentClient: {
@@ -24,6 +51,11 @@ vi.mock("@/services/agentClient", () => ({
     setModel: vi.fn(async () => undefined),
     setThinkingLevel: vi.fn(async () => undefined),
     respondExtensionUi: vi.fn(async () => undefined),
+    // fork 旁路会话（REQ-445）
+    forkCreate: vi.fn(async () => FORK_INFO),
+    forkSync: vi.fn(async () => ({ ...FORK_INFO, sessionId: "fork-2", createdAtMs: 2 })),
+    forkClose: vi.fn(async () => undefined),
+    forkState: vi.fn(async () => forkState("fork-1")),
   },
   cachedCommands: vi.fn(async () => commands),
   configClient: {
@@ -410,5 +442,105 @@ describe("useAgentStore 撤回排队消息回填输入框", () => {
   it("已经被 drain 提交掉的消息撤回返回 null（不会把已进上下文的内容再塞回输入框）", () => {
     useAgentStore.setState({ queuedBySession: { "session-1": [] }, flushing: false });
     expect(useAgentStore.getState().recallQueued("session-1", "not-exist")).toBeNull();
+  });
+});
+
+describe("useAgentStore Fork 提问视图（REQ-445）", () => {
+  const MAIN_MSG = { role: "user" as const, text: "主会话的问题", images: 0, timestamp: 1 };
+  /** user 消息文本（assistant 消息是 blocks，测试里不关心）。 */
+  const texts = (msgs: ChatMessage[]) => msgs.map((m) => (m.role === "user" ? m.text : ""));
+
+  beforeEach(() => {
+    vi.mocked(agentClient.forkCreate).mockClear();
+    vi.mocked(agentClient.forkSync).mockClear();
+    vi.mocked(agentClient.forkState).mockClear();
+    vi.mocked(agentClient.forkState).mockResolvedValue(forkState("fork-1") as never);
+    vi.mocked(agentClient.send).mockClear();
+    sendOutcome.value = "started";
+    // 收起后会向宿主对齐一次（refreshSession）：主会话此刻的权威内容就是这条消息。
+    vi.mocked(agentClient.state).mockResolvedValue({
+      sessionId: "session-1",
+      sessionFile: "/s/session-1.jsonl",
+      sessionName: "主会话",
+      cwd: "/w",
+      model: null,
+      defaultModel: null,
+      thinkingLevel: "off",
+      isStreaming: false,
+      isCompacting: false,
+      messages: [MAIN_MSG],
+      messagesTotal: 1,
+      pendingUi: null,
+      toolExecs: [],
+    } as never);
+    useAgentStore.setState({
+      sessionId: "session-1",
+      sessionFile: "/s/session-1.jsonl",
+      sessionName: "主会话",
+      messages: [MAIN_MSG],
+      live: [],
+      running: false,
+      fork: null,
+      mainSnapshot: null,
+      drafts: {},
+    });
+  });
+
+  it("展开：对话区换成 fork 快照，主会话现场进 mainSnapshot", async () => {
+    await useAgentStore.getState().toggleFork();
+    const s = useAgentStore.getState();
+    expect(agentClient.forkCreate).toHaveBeenCalledTimes(1);
+    expect(s.fork?.open).toBe(true);
+    expect(s.sessionId).toBe("fork-1");
+    expect(texts(s.messages)).toEqual(["fork 里的问题"]);
+    // 主会话现场原样存下：收起就是靠它恢复
+    expect(s.mainSnapshot?.sessionId).toBe("session-1");
+    expect(texts(s.mainSnapshot?.messages ?? [])).toEqual(["主会话的问题"]);
+  });
+
+  it("收起：主会话现场原样放回，fork 会话信息保留（再展开复用同一个）", async () => {
+    await useAgentStore.getState().toggleFork();
+    await useAgentStore.getState().toggleFork();
+    const s = useAgentStore.getState();
+    expect(s.fork?.open).toBe(false);
+    expect(s.sessionId).toBe("session-1");
+    expect(texts(s.messages)).toEqual(["主会话的问题"]);
+    expect(s.mainSnapshot).toBeNull();
+    // 复用：第二次展开不再 fork 一次（问答还在那个会话里）
+    await useAgentStore.getState().toggleFork();
+    expect(agentClient.forkCreate).toHaveBeenCalledTimes(1);
+    expect(useAgentStore.getState().sessionId).toBe("fork-1");
+  });
+
+  it("同步到最新：换成新 fork 快照（问答被丢弃）", async () => {
+    await useAgentStore.getState().toggleFork();
+    vi.mocked(agentClient.forkState).mockResolvedValue(forkState("fork-2") as never);
+    await useAgentStore.getState().syncFork();
+    const s = useAgentStore.getState();
+    expect(agentClient.forkSync).toHaveBeenCalledTimes(1);
+    expect(s.fork?.info.sessionId).toBe("fork-2");
+    expect(s.sessionId).toBe("fork-2");
+    expect(s.fork?.busy).toBeNull();
+  });
+
+  it("fork 展开时发送打到旁路会话（target=fork），主会话不受影响", async () => {
+    await useAgentStore.getState().toggleFork();
+    await useAgentStore.getState().send("旁路问题");
+    expect(agentClient.send).toHaveBeenCalledWith(
+      "旁路问题",
+      expect.objectContaining({ target: "fork" }),
+    );
+  });
+
+  it("fork 展开时中止只中止旁路会话", async () => {
+    await useAgentStore.getState().toggleFork();
+    await useAgentStore.getState().abort();
+    expect(agentClient.abort).toHaveBeenCalledWith({ target: "fork" });
+  });
+
+  it("切会话前先本地收起 fork（否则会把旁路消息错当目标会话）", async () => {
+    await useAgentStore.getState().toggleFork();
+    await useAgentStore.getState().switchSession("/s/other.jsonl");
+    expect(useAgentStore.getState().fork?.open).toBe(false);
   });
 });

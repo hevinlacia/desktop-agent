@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { MessageList } from "@/components/chat/MessageList";
+import { ForkBar } from "@/components/chat/ForkBar";
 import { InputBox } from "@/components/input/InputBox";
 import { BootErrorBar } from "@/components/layout/BootErrorBar";
 import { DiffDialog } from "@/components/layout/DiffDialog";
@@ -25,6 +26,7 @@ export default function App() {
   const reqView = useAgentStore((s) => s.reqView);
   const historyView = useAgentStore((s) => s.historyView);
   const subagentView = useAgentStore((s) => s.subagentView);
+  const forkOpen = useAgentStore((s) => s.fork?.open ?? false);
   const closeReqView = useAgentStore((s) => s.closeReqView);
   const restoreAfterRestart = useAgentStore((s) => s.restoreAfterRestart);
   const send = useAgentStore((s) => s.send);
@@ -71,6 +73,8 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         <Sidebar />
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {/* REQ-445：Fork 提问时顶部挂一条状态条（对话区内容已整体换成 fork 会话） */}
+          {forkOpen && <ForkBar />}
           <MessageList />
           <InputBox />
           {/* REQ-366/371：需求视图（差异/审查/上线）覆盖主对话区（不卸载对话流，滚动位置保留） */}

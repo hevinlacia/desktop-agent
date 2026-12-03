@@ -3,6 +3,7 @@ import type {
   AppConfig,
   EarlierMessagesResult,
   ExtensionUiResponse,
+  ForkSessionInfo,
   ModelInfo,
   NewSessionResult,
   PanelDiffBundle,
@@ -59,6 +60,11 @@ export const COMMANDS = [
   "agent_state",
   "agent_send",
   "agent_abort",
+  // fork 旁路会话（REQ-445）：创建 / 同步到最新 / 收起 / 取快照
+  "agent_fork_create",
+  "agent_fork_sync",
+  "agent_fork_close",
+  "agent_fork_state",
   "agent_new_session",
   "agent_switch_session",
   "agent_set_pool_config",
@@ -106,10 +112,19 @@ export type CommandName = (typeof COMMANDS)[number];
 export interface CommandIO {
   agent_state: { args: null; result: SessionState };
   agent_send: {
-    args: { text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[] };
+    args: { text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[]; target?: "fork" };
     result: PromptOutcome;
   };
-  agent_abort: { args: null; result: void };
+  /** target=fork：中止 fork 旁路会话的运行（不影响主会话）。 */
+  agent_abort: { args: { target?: "fork" } | null; result: void };
+  /** fork 旁路会话（REQ-445）：从当前会话位置 fork 一个新的提问会话。 */
+  agent_fork_create: { args: null; result: ForkSessionInfo };
+  /** 同步到最新：丢弃 fork 内问答，从主会话当前 leaf 重建。 */
+  agent_fork_sync: { args: null; result: ForkSessionInfo };
+  /** 收起：释放运行时（会话文件保留，列表不可见）。 */
+  agent_fork_close: { args: null; result: void };
+  /** fork 会话快照（消息/运行态/工具执行），展开时 hydrate 用。 */
+  agent_fork_state: { args: null; result: SessionState };
   /** cwd（REQ-409）：新会话工作目录 = 所属分组路径。 */
   agent_new_session: { args: { cwd?: string } | null; result: NewSessionResult };
   agent_switch_session: { args: { sessionPath: string }; result: void };

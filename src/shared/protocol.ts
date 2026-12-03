@@ -171,6 +171,23 @@ export interface SessionState {
   toolExecs: ToolExecSnapshot[];
 }
 
+/**
+ * Fork 旁路会话（REQ-445）：从当前会话 fork 出来的「提问用」会话。
+ *
+ * 为什么不是一个普通会话：它必须和主会话**并行运行**（主会话在跑长任务时也能提问），
+ * 所以宿主给它一个独立 runtime（不能走 `runtime.fork()`，那会替换并销毁主会话对象）。
+ * 它不出现在侧栏/历史里；收起只是把视图收起来，运行时与问答都保留。
+ */
+export interface ForkSessionInfo {
+  /** fork 出来的会话文件（独立 jsonl，parentSession 指向主会话）。 */
+  sessionFile: string;
+  sessionId: string;
+  /** fork 来源（主会话）标识，展示用。 */
+  sourceSessionFile: string | null;
+  sourceSessionId: string | null;
+  createdAtMs: number;
+}
+
 /** 工具执行的会话侧快照（REQ-350）：host 维护，随 state 下发，渲染层据此重建 toolExec 表。 */
 /** 会话名字索引行：worker 里 pi SessionManager.list 的权威结果（REQ-352）。 */
 export interface SessionIndexRow {

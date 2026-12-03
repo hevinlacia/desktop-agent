@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   EarlierMessagesResult,
   ExtensionUiResponse,
+  ForkSessionInfo,
   ModelInfo,
   NewSessionResult,
   PromptOutcome,
@@ -35,8 +36,16 @@ export type LogLevel = "info" | "warn" | "error";
 export type AgentRequest =
   | { id: number; cmd: "init"; options: AgentInitOptions }
   | { id: number; cmd: "state" }
-  | { id: number; cmd: "prompt"; text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[] }
-  | { id: number; cmd: "abort" }
+  /**
+   * `target`（REQ-445）：缺省 = 当前会话；`fork` = 推到 fork 旁路会话（主会话照常跑，互不影响）。
+   */
+  | { id: number; cmd: "prompt"; text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[]; target?: "fork" }
+  | { id: number; cmd: "abort"; target?: "fork" }
+  /** Fork 旁路会话（REQ-445）：创建 / 同步到最新位置 / 收起 / 取状态。 */
+  | { id: number; cmd: "forkCreate" }
+  | { id: number; cmd: "forkSync" }
+  | { id: number; cmd: "forkClose" }
+  | { id: number; cmd: "forkState" }
   /**
    * 新建会话。`cwd` 显式指定新会话的工作目录（= 所属分组路径，REQ-409）。
    * 不传则沿用当前 runtime 的 cwd（老行为，仅测试/兼容用）。
@@ -64,6 +73,10 @@ export interface AgentReplies {
   state: SessionState;
   prompt: PromptOutcome;
   abort: null;
+  forkCreate: ForkSessionInfo;
+  forkSync: ForkSessionInfo;
+  forkClose: null;
+  forkState: SessionState;
   newSession: NewSessionResult;
   switchSession: null;
   sessions: SessionSummary[];

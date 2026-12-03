@@ -296,8 +296,13 @@ async function boot(): Promise<void> {
 function createHandlers(): CommandHandlers {
   return {
     agent_state: () => agent.state(),
-    agent_send: ({ text, streamingBehavior, images }) => agent.prompt(text, streamingBehavior, images),
-    agent_abort: () => agent.abort(),
+    agent_send: ({ text, streamingBehavior, images, target }) => agent.prompt(text, streamingBehavior, images, target),
+    agent_abort: (args) => agent.abort(args?.target),
+    // fork 旁路会话（REQ-445）
+    agent_fork_create: () => agent.forkCreate(),
+    agent_fork_sync: () => agent.forkSync(),
+    agent_fork_close: () => agent.forkClose(),
+    agent_fork_state: () => agent.forkState(),
     agent_new_session: (args) => agent.newSession(args?.cwd),
     agent_switch_session: ({ sessionPath }) => agent.switchSession(sessionPath),
     agent_set_pool_config: ({ poolSize, idleSuspendMs }) => agent.setPoolConfig(poolSize, idleSuspendMs),

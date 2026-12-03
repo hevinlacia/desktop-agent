@@ -16,6 +16,7 @@ import type {
   ChatMessage,
   ContentBlock,
   ExtensionUiRequest,
+  ForkSessionInfo,
   PanelRequirement,
   ModelInfo,
   SessionState,
@@ -201,6 +202,25 @@ interface AgentStore {
   } | null;
   /** 历史会话选择器（REQ-375）：主区覆盖视图开关。 */
   historyView: boolean;
+  /**
+   * Fork 提问视图（REQ-445）：从当前会话位置 fork 出来的旁路会话，覆盖主对话区。
+   *
+   * 实现上**不是**另开一套消息状态：展开时把宿主顶层的对话字段整体换成 fork 会话的快照
+   * （`hydrate(forkState)`），主会话现场存进 `mainSnapshot`，收起时原样放回。好处是
+   * 对话流/输入框/流式拼接全部原样复用（事件按 sessionId 天然路由），主会话的消息不被卸载。
+   */
+  fork: {
+    open: boolean;
+    info: ForkSessionInfo;
+    busy: "opening" | "syncing" | null;
+    error: string | null;
+  } | null;
+  /** 展开 fork 前的主会话现场（收起时原样放回，再让宿主刷新一次对齐进度）。 */
+  mainSnapshot: Partial<AgentStore> | null;
+  /** 展开/收起 fork 视图（按钮 toggle）；创建复用同一个 fork 会话。 */
+  toggleFork: () => Promise<void>;
+  /** 同步到最新：丢弃 fork 内问答，以主会话当前 leaf 重建。 */
+  syncFork: () => Promise<void>;
   /** 每会话视图记忆（REQ-382）：key=sessionFile，切回会话恢复它上次的覆盖视图状态。 */
   viewMemory: Record<string, { reqView: AgentStore["reqView"]; historyView: boolean }>;
   /** 同需求同视图再点=关闭（toggle），其他切换；对话流不卸载，滚动位置保留。 */
@@ -310,6 +330,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   reqView: null,
   reqScope: { kind: "session" },
   subagentView: null,
+  fork: null,
+  mainSnapshot: null,
   // localStorage 在 vitest（node 环境）里不存在：读失败就当未折叠（默认展开）。
   reqPanelCollapsed: readCollapsedPref(),
   historyView: false,
@@ -448,6 +470,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           ...(statusBase && statusBase !== statusKey ? { [statusBase]: entry } : {}),
         },
       }));
+      return;
+    }
+    // fork 视图展开时（REQ-445）：主会话的事件不往对话区投（那里现在是 fork 的上下文），
+    // 但要把它「落地」的消息攒进 mainSnapshot——收起时主会话现场得是跑到现在的最新样子，
+    // 这样就不用收起后再拉一次 state（那次往返会和用户的下一次发送抢时序）。
+    const forkNow = get().fork;
+    const snapshotSid = get().mainSnapshot?.sessionId ?? null;
+    if (forkNow?.open && snapshotSid && event.sessionId === snapshotSid) {
+      noteMainSnapshotEvent(event);
       return;
     }
     // 会话切换期间旧事件必须丢弃，否则会串到新会话视图里。
@@ -764,6 +795,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // 也不该进入「等待模型响应」（REQ-338 复测）。
     const isCommand = trimmed.startsWith("/") && (await isExtensionCommandInput(trimmed));
     const stamp = Date.now();
+    // 新发送 = 新的对话代次：在此之前发出的 state() 快照一律作废（见 refreshSession 的 epoch 守卫）。
+    chatEpoch++;
     // 本次发送是否自己置起了 running（只有自己置起的才能自己收回）。
     const ownsRun = !isCommand;
     const alreadyRunning = get().running;
@@ -786,6 +819,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         // 主路径的排队/撤回由本地队列承担（REQ-364）。
         streamingBehavior: steerWhileRunning ? "steer" : get().running ? "followUp" : undefined,
         images,
+        // fork 视图展开时发送到旁路会话（REQ-445）：主会话的任务不受影响。
+        ...(get().fork?.open ? { target: "fork" as const } : {}),
       });
       if (outcome === "handled") {
         // 命令跑完了（没跑模型）：收工，并撕掉乐观插入的那条命令行。
@@ -815,13 +850,17 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   async abort() {
     try {
-      await agentClient.abort();
+      // fork 视图里中止只影响旁路会话（REQ-445），主会话照跑。
+      await agentClient.abort(get().fork?.open ? { target: "fork" } : undefined);
     } finally {
       set({ running: false, live: [] });
     }
   },
 
   async newSession(cwd?: string) {
+    // fork 视图开着就一并收掉（REQ-445）：新会话上来后，旧旁路的历史已不属于新上下文。
+    const before = get();
+    if (before.fork) set({ ...(before.mainSnapshot ?? {}), fork: null, mainSnapshot: null });
     set({ ...EMPTY, running: false, compacting: false, boundRequirements: [], boundRequirementsFor: null });
     // 契约（REQ-344 ②）：宿主 newSession 直接返回新会话文件，登记不再依赖事后猜时序。
     // cwd（REQ-409）：新建会话的工作目录 = 所属分组路径，由调用方传入（宿主自己猜不到分组）。
@@ -835,6 +874,22 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async switchSession(path, knownName) {
     // 切换进行中或目标就是当前会话时直接忽略：连点不该排队多次整页重挂（实测表现为越点越卡）。
     const cur = get();
+    // fork 视图展开时先本地收起（REQ-445）：对话区挂着的是旁路会话，
+    // 不收起就去切会话，会把旁路的消息/事件错当目标会话。
+    if (cur.fork?.open) {
+      const snapshot = cur.mainSnapshot;
+      const forkedFrom = cur.fork.info.sourceSessionFile;
+      set({
+        ...(snapshot ?? {}),
+        fork: { ...cur.fork, open: false, busy: null },
+        mainSnapshot: null,
+      });
+      // 点的就是刚才 fork 的主会话：视图已经回来了，不需要再切（宿主当前也是它）。
+      if (path === forkedFrom || path === get().sessionFile) {
+        void get().refreshSession();
+        return;
+      }
+    }
     // 视图记忆（REQ-382）：把 A 的覆盖视图存档；restored 为 B 的上次视图状态。
     const nextMemory = cur.sessionFile
       ? { ...cur.viewMemory, [cur.sessionFile]: { reqView: cur.reqView, historyView: cur.historyView } }
@@ -929,7 +984,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async refreshSession() {
     // 只 hydrate，不清空：调用方已经按需重置（sessionReplaced 分支）。
     try {
+      const epoch = chatEpoch;
       const next = hydrate(await agentClient.state());
+      // 期间用户发了消息/切了会话/fork 展开：这份快照已经过期，套上去会把新内容刷掉。
+      if (epoch !== chatEpoch) return;
       // 会话替换前后产生的界面提示再贴回底部，否则刚弹出的「已恢复/已切换」看不到。
       const keepFrom = Date.now() - NOTICE_KEEP_MS;
       const notices = get().messages.filter((m) => m.role === "notice" && m.timestamp >= keepFrom);
@@ -940,6 +998,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   async refreshStats() {
+    // fork 视图展开时 stats 接口拿的是宿主当前会话（主会话），写进来会污染 fork 的指标（REQ-445）。
+    if (get().fork?.open) return;
     try {
       set({ stats: await agentClient.stats() });
     } catch {
@@ -1073,6 +1133,67 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   closeSubagentView() {
     set({ subagentView: null });
+  },
+
+  // ---- Fork 提问视图（REQ-445） -----------------------------------------
+
+  async toggleFork() {
+    const st = get();
+    if (st.fork?.open) {
+      // 收起：把主会话现场放回（消息/工具卡/扩展对话框都回来）。
+      // 主会话在 fork 期间的新内容已经由 applyEvent 累积进 mainSnapshot（见 noteMainEvent），
+      // 这里不再向宿主拉一次 state——那次多秒级的往返会和用户的下一次发送抢时序，
+      // 实测把刚插入的用户消息整条刷掉（2026-12-03 隔离实例复现）。
+      const snapshot = st.mainSnapshot;
+      chatEpoch++;
+      set({
+        ...(snapshot ?? {}),
+        fork: st.fork ? { ...st.fork, open: false, busy: null } : null,
+        mainSnapshot: null,
+      });
+      return;
+    }
+    if (st.fork?.busy) return;
+    // 展开：先存主会话现场（整块对话字段），再换成 fork 会话的快照。
+    const snapshot = chatSnapshot(st);
+    set((s) => ({
+      fork: { open: true, info: s.fork?.info ?? EMPTY_FORK_INFO, busy: "opening", error: null },
+      mainSnapshot: snapshot,
+    }));
+    try {
+      // 已存在就复用（收起后再展开回到同一个 fork，含问答）。
+      const info = st.fork?.info ?? (await agentClient.forkCreate());
+      const state = await agentClient.forkState();
+      chatEpoch++;
+      set({ ...hydrate(state), fork: { open: true, info, busy: null, error: null } });
+      // 会话名缓存里给它一个名字（标题栏/侧栏不用，但避免回退成编号）。
+      rememberSessionNames([{ path: info.sessionFile, name: state.sessionName ?? "fork 提问" }]);
+    } catch (e) {
+      // 建不起来就把主会话现场放回，别把用户晾在一张空白盖上。
+      set({
+        ...(snapshot ?? {}),
+        fork: st.fork ? { ...st.fork, open: false, busy: null, error: errText(e) } : null,
+        mainSnapshot: null,
+      });
+      throw e;
+    }
+  },
+
+  async syncFork() {
+    const st = get();
+    if (!st.fork?.open || st.fork.busy) return;
+    set((s) => ({ fork: s.fork ? { ...s.fork, busy: "syncing", error: null } : null }));
+    try {
+      // 丢弃 fork 内已问过的问答，以主会话当前 leaf 重建一份干净快照（用户拍板 2026-12-03）。
+      const info = await agentClient.forkSync();
+      const state = await agentClient.forkState();
+      chatEpoch++;
+      set({ ...hydrate(state), fork: { open: true, info, busy: null, error: null } });
+    } catch (e) {
+      set((s) => ({
+        fork: s.fork ? { ...s.fork, busy: null, error: errText(e) } : null,
+      }));
+    }
   },
 
   openGroupRequirements(path, label) {
@@ -1251,6 +1372,77 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     set({ thinkingLevel: level });
   },
 }));
+
+/**
+ * 对话代次（REQ-445）：每来一次「新发送 / 切换 / fork 展开」就 +1。
+ * 在途的 `refreshSession()` 结果如果代次已经变了就丢弃——state() 在缓存冷的时候要几秒，
+ * 这段时间用户完全可能已经发出新消息，套旧快照会把刚上屏的消息刷掉（2026-12-03 复现）。
+ */
+let chatEpoch = 0;
+
+/**
+ * fork 视图展开期间，把主会话「落地」类事件攒进 mainSnapshot（REQ-445）。
+ * 只接消息/运行态：流式 delta 不接（收起后主会话的后续增量会照常送到对话区，
+ * 这里攒的只是「收起那一刻主会话已经产生了什么」）。
+ */
+function noteMainSnapshotEvent(event: AgentEvent): void {
+  if (event.type !== "messageCommitted" && event.type !== "runStarted" && event.type !== "runSettled") return;
+  useAgentStore.setState((s) => {
+    if (!s.mainSnapshot) return {};
+    if (event.type === "messageCommitted") {
+      return {
+        mainSnapshot: { ...s.mainSnapshot, messages: [...(s.mainSnapshot.messages ?? []), event.message] },
+      };
+    }
+    return {
+      mainSnapshot: {
+        ...s.mainSnapshot,
+        running: event.type === "runStarted",
+        ...(event.type === "runSettled" ? { live: [] } : {}),
+      },
+    };
+  });
+}
+
+/** fork 视图展开前的占位 info（真值由宿主返回）。 */
+const EMPTY_FORK_INFO: ForkSessionInfo = {
+  sessionFile: "",
+  sessionId: "",
+  sourceSessionFile: null,
+  sourceSessionId: null,
+  createdAtMs: 0,
+};
+
+/**
+ * 主会话对话现场快照（REQ-445）：展开 fork 前存下来，收起时整块放回去。
+ * 只拷「对话区跟着会话走」的字段；分组/配置/视图开关不属于现场。
+ */
+function chatSnapshot(s: AgentStore): Partial<AgentStore> {
+  return {
+    sessionId: s.sessionId,
+    sessionFile: s.sessionFile,
+    sessionName: s.sessionName,
+    cwd: s.cwd,
+    model: s.model,
+    defaultModel: s.defaultModel,
+    thinkingLevel: s.thinkingLevel,
+    messages: s.messages,
+    olderMessages: s.olderMessages,
+    hasOlder: s.hasOlder,
+    loadingOlder: s.loadingOlder,
+    running: s.running,
+    compacting: s.compacting,
+    live: s.live,
+    toolExec: s.toolExec,
+    extensionUi: s.extensionUi,
+    uiDeferredId: s.uiDeferredId,
+    stats: s.stats,
+    lastUsage: s.lastUsage,
+    boundRequirements: s.boundRequirements,
+    boundRequirementsFor: s.boundRequirementsFor,
+    lastUserImages: s.lastUserImages,
+  };
+}
 
 function hydrate(state: SessionState): Partial<AgentStore> {
   // 切会话：丢弃旧会话的未应用 delta（防串流重影，REQ-365 同款缓冲）。

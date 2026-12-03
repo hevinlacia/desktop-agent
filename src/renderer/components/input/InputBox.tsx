@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Clock3, Loader2, X } from "lucide-react";
+import { ArrowUp, Clock3, GitFork, Loader2, X } from "lucide-react";
 import { useAgentStore, type QueuedMessage } from "@/stores/useAgentStore";
 import { cachedCommands } from "@/services/agentClient";
 import { MAX_IMAGES, addImages, imageFilesFromDataTransfer, wireToPendingImage, type PendingImage } from "@/lib/images";
@@ -42,6 +42,9 @@ export function InputBox() {
   const send = useAgentStore((s) => s.send);
   const abort = useAgentStore((s) => s.abort);
   const running = useAgentStore((s) => s.running);
+  // fork 提问（REQ-445）：从当前会话位置分叉一个旁路会话，不打断主会话任务。
+  const fork = useAgentStore((s) => s.fork);
+  const toggleFork = useAgentStore((s) => s.toggleFork);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
 
@@ -312,6 +315,27 @@ export function InputBox() {
           <div className="flex shrink-0 items-center gap-2">
             {/* 会话指标（REQ-392）：上下文占用 % + 流式 tok/s，视线范围内的成本感知 */}
             <SessionMeters />
+            {/* Fork 提问（REQ-445）：主操作按钮左侧的 ghost 圆钮；展开态高亮，再点收回 */}
+            <button
+              type="button"
+              data-role="fork-toggle"
+              aria-pressed={fork?.open ?? false}
+              disabled={fork?.busy === "syncing"}
+              onClick={() => void toggleFork()}
+              title={
+                fork?.open
+                  ? "收回到主会话（fork 会话保留）"
+                  : "Fork 提问：从当前位置分叉一个旁路会话，不打断主会话任务"
+              }
+              className={cn(
+                "grid size-7 shrink-0 place-items-center rounded-full border transition disabled:opacity-40",
+                fork?.open
+                  ? "border-accent/50 bg-accent-soft text-accent"
+                  : "border-border-subtle text-ink-muted hover:bg-surface-sunken hover:text-ink",
+              )}
+            >
+              <GitFork size={13} />
+            </button>
             {running ? (
               <RoundButton label="中止" onClick={() => void abort()} tone="danger">
                 {/* 纯 div 方块（REQ-414）：lucide 的 Square 是描边路径（stroke 在路径外侧扩张），

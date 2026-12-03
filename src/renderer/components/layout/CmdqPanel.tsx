@@ -13,6 +13,7 @@ import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import type { CmdqListResult, CmdqTaskInfo, SubagentRunInfo } from "@shared/protocol";
 import { cn } from "@/lib/utils";
+import { runningSubagentCount, visibleSubagentRuns } from "@/lib/subagentRuns";
 
 /** 轮询间隔：队列是"看进展"的场景，3s 够用且开销小。 */
 const POLL_MS = 3000;
@@ -45,13 +46,15 @@ function formatDuration(ms: number): string {
 
 export function CmdqPanel() {
   const sessionId = useAgentStore((s) => s.sessionId);
+  const sessionCwd = useAgentStore((s) => s.cwd);
   const [bundle, setBundle] = useState<CmdqListResult | null>(null);
   /** 子 agent 运行（REQ-403）：subagent 不经过 cmdq，但同样是"后台在跑的工作"。 */
   const [runs, setRuns] = useState<SubagentRunInfo[]>([]);
   const [loading, setLoading] = useState(false);
-  // 默认「全部」：队列是"这台机器上 agent 提交了什么在跑"的看板，
-  // 默认只筛本会话的话，多数时候打开是一片空白（别的会话/历史任务才是主体）。
-  const [filter, setFilter] = useState<Filter>("all");
+  // 跟着选中会话走（用户口径：选中哪个会话，只想看那个会话的队列）：默认「本会话」，
+  // 切会话时自动回到「本会话」；要跨会话排查时手切「全部」（切会话会复位，避免误读别人）。
+  const [filter, setFilter] = useState<Filter>("session");
+  const lastSessionRef = useRef<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState<string | null>(null);
   const bundleRef = useRef<CmdqListResult | null>(null);
@@ -84,15 +87,26 @@ export function CmdqPanel() {
     return () => window.clearInterval(timer);
   }, [reload]);
 
+  // 切会话回到「本会话」：否则会拿着上一个会话选过的「全部」看到别人的任务。
+  useEffect(() => {
+    if (lastSessionRef.current === sessionId) return;
+    lastSessionRef.current = sessionId;
+    setFilter("session");
+  }, [sessionId]);
+
   const all = bundle?.tasks ?? [];
   const visible = filter === "session" && sessionId ? all.filter((t) => t.sessionId === sessionId) : all;
   // 进行中在上（worker 已按 queuedAt 倒序，这里再按状态稳定分层）
   const active = visible.filter((t) => t.state === "running" || t.state === "queued");
   const finished = visible.filter((t) => t.state !== "running" && t.state !== "queued");
   const runningCount = all.filter((t) => t.state === "running" || t.state === "queued").length;
-  // subagent 日志里没有 sessionId（扩展只写 agent/task/cwd），所以两种筛选下都展示，
-  // 用 cwd 标注来源目录，避免被误认为"别的项目"。
-  const subagentRuns = runs;
+  /** 不属于当前会话的任务数（本会话为空时提示去哪看）。 */
+  const otherTasks = all.filter((t) => t.sessionId !== sessionId).length;
+  // 子 agent 日志里没有 sessionId（扩展只写 agent/task/cwd），只能按 cwd 近似归属：
+  // 「本会话」筛选下只展示同目录的（subagent 继承发起方 cwd），并在标题上标明口径，
+  // 避免把别的会话跑的子 agent 误当成这个会话提交的。
+  const subagentRuns = visibleSubagentRuns(runs, filter, sessionCwd);
+  const runningTotal = runningCount + runningSubagentCount(subagentRuns);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -103,10 +117,10 @@ export function CmdqPanel() {
         <FilterChip active={filter === "session"} onClick={() => setFilter("session")}>
           本会话 {all.filter((t) => t.sessionId === sessionId).length}
         </FilterChip>
-        {runningCount > 0 && (
-          <span className="ml-auto flex items-center gap-1 text-ink-muted/70">
+        {runningTotal > 0 && (
+          <span className="ml-auto flex items-center gap-1 text-ink-muted/70" title={filter === "session" ? "本会话口径：cmdq 任务按 sessionId，子 agent 按同目录近似" : undefined}>
             <Loader2 size={9} className="animate-spin" />
-            {runningCount + subagentRuns.filter((r) => r.state === "running").length} 在跑
+            {runningTotal} 在跑
           </span>
         )}
         <button
@@ -128,13 +142,26 @@ export function CmdqPanel() {
         )}
 
         {bundle?.ok && visible.length === 0 && (
-          <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60">
-            {filter === "session" ? "本会话没有提交过队列任务" : "队列里没有任务"}
+          <div className="px-1 py-2 text-[11px] leading-relaxed text-ink-muted/60" data-role="cmdq-empty">
+            {filter === "session" ? (
+              <>
+                <div>本会话没有提交过队列任务</div>
+                {otherTasks > 0 && (
+                  <div className="mt-0.5 text-[10px] text-ink-muted/50">
+                    本机其它会话还有 {otherTasks} 条，点上方「全部」查看
+                  </div>
+                )}
+              </>
+            ) : (
+              "队列里没有任务"
+            )}
           </div>
         )}
 
         {subagentRuns.length > 0 && (
-          <Section label={`子 agent ${subagentRuns.length}`}>
+          <Section
+            label={`子 agent ${subagentRuns.length}${filter === "session" ? "（同目录近似）" : ""}`}
+          >
             {subagentRuns.map((run) => (
               <SubagentRow key={run.id} run={run} />
             ))}
@@ -207,6 +234,7 @@ function SubagentRow({ run }: { run: SubagentRunInfo }) {
       tabIndex={0}
       data-subagent-run={run.state}
       data-subagent-log={run.stdoutPath}
+      data-subagent-cwd={run.cwd ?? ""}
       title={`${run.agent}\n${run.task.slice(0, 400)}`}
       onClick={() =>
         void openSubagentView({

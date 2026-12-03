@@ -390,3 +390,25 @@ describe("useAgentStore 权威名字入缓存（REQ-352 补充）", () => {
     expect(JSON.parse(lsStore["desktop-agent:session-names"] ?? "{}")["/s/named.jsonl"]).toBe("流水线复盘收集");
   });
 });
+
+describe("useAgentStore 撤回排队消息回填输入框", () => {
+  it("撤回返回被摘掉的那条（调用方回填草稿/附件区），队列里其余消息不动", () => {
+    useAgentStore.setState({ queuedBySession: {}, flushing: false });
+    const key = "session-1";
+    useAgentStore.getState().enqueueQueued(key, "第一条");
+    useAgentStore.getState().enqueueQueued(key, "第二条", [{ data: "AAA", mimeType: "image/png" }]);
+    const queue = useAgentStore.getState().queuedBySession[key] ?? [];
+    const first = queue[0]!;
+    const second = queue[1]!;
+
+    const recalled = useAgentStore.getState().recallQueued(key, second.id);
+    // 内容原样带回（文字 + 图片原文），否则回填后用户改不了图
+    expect(recalled).toMatchObject({ text: "第二条", images: [{ data: "AAA", mimeType: "image/png" }] });
+    expect((useAgentStore.getState().queuedBySession[key] ?? []).map((m) => m.id)).toEqual([first.id]);
+  });
+
+  it("已经被 drain 提交掉的消息撤回返回 null（不会把已进上下文的内容再塞回输入框）", () => {
+    useAgentStore.setState({ queuedBySession: { "session-1": [] }, flushing: false });
+    expect(useAgentStore.getState().recallQueued("session-1", "not-exist")).toBeNull();
+  });
+});

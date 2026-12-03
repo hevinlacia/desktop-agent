@@ -127,8 +127,11 @@ interface AgentStore {
   /** 排队消息逐条送入进行中（flush 期间不再接受新排队，新消息入队等下一轮）。 */
   flushing: boolean;
   enqueueQueued: (sessionKey: string, text: string, images?: WireImage[]) => void;
-  /** 撤回一条还没进入上下文的排队消息。 */
-  recallQueued: (sessionKey: string, id: string) => void;
+  /**
+   * 撤回一条还没进入上下文的排队消息：从队列摘掉并返回它，调用方把内容回填输入框供修改重发。
+   * 找不到（已被 drain 提交）返回 null。
+   */
+  recallQueued: (sessionKey: string, id: string) => QueuedMessage | null;
   /** 本轮已结束：把该会话排队消息逐条送入上下文（每条各成一轮）。 */
   drainQueued: (sessionKey: string) => Promise<void>;
   bootstrap: () => Promise<void>;
@@ -674,12 +677,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   recallQueued(sessionKey, id) {
+    const target = (get().queuedBySession[sessionKey] ?? []).find((m) => m.id === id);
+    if (!target) return null;
     set((s) => ({
       queuedBySession: {
         ...s.queuedBySession,
         [sessionKey]: (s.queuedBySession[sessionKey] ?? []).filter((m) => m.id !== id),
       },
     }));
+    return target;
   },
 
   /**

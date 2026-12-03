@@ -22,6 +22,16 @@ export interface DataTransferLike {
 
 /** 单条消息最多带几张图；再多模型侧也容易拒。 */
 export const MAX_IMAGES = 4;
+
+/** 线上图片（WireImage：base64 + mimeType）→ 输入框附件；撤回排队消息时回填附件区用。 */
+export function wireToPendingImage(img: { data: string; mimeType: string }): PendingImage {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    data: img.data,
+    mimeType: img.mimeType,
+    preview: `data:${img.mimeType};base64,${img.data}`,
+  };
+}
 /** 单张原图上限（base64 后 ~10.7MB，主流 provider 的图片上限内）。 */
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Clock3, Loader2, X } from "lucide-react";
-import { useAgentStore } from "@/stores/useAgentStore";
+import { useAgentStore, type QueuedMessage } from "@/stores/useAgentStore";
 import { cachedCommands } from "@/services/agentClient";
-import { addImages, imageFilesFromDataTransfer, type PendingImage } from "@/lib/images";
+import { MAX_IMAGES, addImages, imageFilesFromDataTransfer, wireToPendingImage, type PendingImage } from "@/lib/images";
+import { mergeRecalledText } from "@/lib/draft";
 import type { SlashCommand, WireImage } from "@shared/protocol";
 import { CommandSuggestions } from "./CommandSuggestions";
 import { ModelPicker } from "@/components/layout/ModelPicker";
@@ -140,6 +141,34 @@ export function InputBox() {
     taRef.current?.focus();
   };
 
+  /**
+   * 撤回一条排队消息：内容回到输入框（文字并进草稿、图片回到附件区），改完可直接重发。
+   * 撤回的语义是「先别发，我要改一下」，所以不把它丢掉。
+   */
+  const recall = (m: QueuedMessage) => {
+    if (!sessionKey) return;
+    const recalled = recallQueued(sessionKey, m.id);
+    if (!recalled) return;
+    const merged = mergeRecalledText(text, recalled.text);
+    if (merged !== text) {
+      setText(merged);
+      setCaret(merged.length);
+    }
+    if (recalled.images.length > 0) {
+      const restored = recalled.images.map(wireToPendingImage);
+      const room = Math.max(0, MAX_IMAGES - pendingImages.length);
+      if (restored.length > room) {
+        useAgentStore
+          .getState()
+          .pushNotice(`单条消息最多 ${MAX_IMAGES} 张图片，${restored.length - room} 张未回填`);
+      }
+      if (room > 0) setPendingImages([...pendingImages, ...restored.slice(0, room)]);
+    }
+    const el = taRef.current;
+    el?.focus();
+    el?.setSelectionRange(merged.length, merged.length);
+  };
+
   return (
     <div className="relative shrink-0 px-3 pt-1.5 pb-3">
       {open && (
@@ -165,9 +194,10 @@ export function InputBox() {
               </span>
               <button
                 type="button"
-                title="撤回（不发送给 agent）"
+                title="撤回并放回输入框（改完可重发）"
+                data-role="queued-recall"
                 disabled={flushing}
-                onClick={() => sessionKey && recallQueued(sessionKey, m.id)}
+                onClick={() => recall(m)}
                 className={cn(
                   "shrink-0 rounded px-1 py-0.5 text-[10px] transition",
                   flushing ? "opacity-40" : "text-ink-muted/60 hover:bg-surface-raised hover:text-ink",

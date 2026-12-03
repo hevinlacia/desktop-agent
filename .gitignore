@@ -1,8 +1,12 @@
 # 依赖与构建产物
 node_modules/
 out/
+dist/
 release/
 .vite/
+
+# 旧版 Tauri 残留（Electron 迁移后不再使用；target/ 曾占 4.1G）
+src-tauri/
 
 # 本地配置与产物
 .env

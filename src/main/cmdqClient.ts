@@ -168,3 +168,79 @@ export async function cancelCmdqTask(id: string): Promise<{ ok: boolean; error?:
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+
+// ---- 并发池配置（REQ-435：桌面端设置页直接调，不必开浏览器进 Panel 设置页） ----
+
+/** 并发池配置（读本机 worker 的 `/api/config`）。 */
+export interface CmdqPoolConfig {
+  ok: boolean;
+  /** 普通任务同时运行上限（cmdqConcurrency，1~8，默认 1 = 串行）。 */
+  concurrency: number;
+  /** 未完成任务上限（cmdqQueueLimit，1~100，默认 10）。 */
+  queueLimit: number;
+  /** 子 agent 独立并发槽（cmdqSubagentConcurrency，0~8；0 = 与普通任务共用槽）。 */
+  subagentConcurrency: number;
+  error?: string;
+}
+
+/** 默认值与本机 worker / hub 保持一致（worker 未就绪时 UI 也有值可显示）。 */
+const POOL_DEFAULTS = { concurrency: 1, queueLimit: 10, subagentConcurrency: 3 };
+
+function clampInt(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(Math.round(value), min), max);
+}
+
+/** 读并发池配置：本机 worker 的 config.json（worker 未就绪时返回默认值 + error）。 */
+export async function fetchCmdqPoolConfig(): Promise<CmdqPoolConfig> {
+  try {
+    const payload = await fetchJson(`${cmdqBaseUrl()}/api/config`);
+    if (!isRecord(payload)) throw new Error("worker 回了非对象响应");
+    return {
+      ok: true,
+      concurrency: clampInt(num(payload.cmdqConcurrency) ?? POOL_DEFAULTS.concurrency, 1, 8, 1),
+      queueLimit: clampInt(num(payload.cmdqQueueLimit) ?? POOL_DEFAULTS.queueLimit, 1, 100, 10),
+      subagentConcurrency: clampInt(
+        num(payload.cmdqSubagentConcurrency) ?? POOL_DEFAULTS.subagentConcurrency,
+        0,
+        8,
+        3,
+      ),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      ...POOL_DEFAULTS,
+      error: `本机 worker 不可达（${cmdqBaseUrl()}）：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/**
+ * 写并发池配置到本机 worker（写入即生效：worker 收到会 kick 调度器重新填槽）。
+ *
+ * 注意来源优先级：hub 心跳下发的值会覆盖 `concurrency`/`queueLimit`（配置 SSOT 在 hub），
+ * 所以调用方还要同时写 hub（见主进程 handler）；`subagentConcurrency` 在 hub 未发版时
+ * 由本机 config 兜底，因此写本机就已经生效。
+ */
+export async function saveCmdqPoolConfig(cfg: {
+  concurrency: number;
+  queueLimit: number;
+  subagentConcurrency: number;
+}): Promise<{ ok: boolean; error?: string }> {
+  const body = {
+    cmdqConcurrency: clampInt(cfg.concurrency, 1, 8, 1),
+    cmdqQueueLimit: clampInt(cfg.queueLimit, 1, 100, 10),
+    cmdqSubagentConcurrency: clampInt(cfg.subagentConcurrency, 0, 8, 3),
+  };
+  try {
+    await fetchJson(`${cmdqBaseUrl()}/api/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `本机 worker 写入失败（${cmdqBaseUrl()}）：${err instanceof Error ? err.message : String(err)}` };
+  }
+}

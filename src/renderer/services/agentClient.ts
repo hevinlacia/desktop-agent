@@ -103,6 +103,10 @@ export const agentClient = {
   cmdqList: () => call("cmdq_list", null),
   cmdqOutput: (path: string, maxBytes?: number) => call("cmdq_output", { path, maxBytes }),
   cmdqCancel: (id: string) => call("cmdq_cancel", { id }),
+  /** cmdq 并发池（REQ-435）：普通任务并行上限 + 子 agent 独立槽。 */
+  cmdqPoolGet: () => call("cmdq_pool_get", null),
+  cmdqPoolSet: (cfg: { concurrency: number; queueLimit: number; subagentConcurrency: number }) =>
+    call("cmdq_pool_set", cfg),
   /** 子 agent 运行列表（REQ-403）。 */
   subagentRuns: (opts?: { hours?: number; limit?: number }) => call("subagent_runs", opts ?? null),
   /** 子 agent 对话（REQ-397）。 */

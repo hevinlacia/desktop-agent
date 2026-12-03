@@ -6,7 +6,9 @@ import {
   Settings2,
 } from "lucide-react";
 import { useAgentStore } from "@/stores/useAgentStore";
+import { agentClient } from "@/services/agentClient";
 import { cn, formatTokens } from "@/lib/utils";
+import type { CmdqPoolConfigState } from "@shared/protocol";
 import { SessionGroups } from "./SessionGroups";
 
 const COLLAPSE_KEY = "desktop-agent:sidebar-collapsed";
@@ -155,6 +157,11 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
   const [draft, setDraft] = useState(config);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 命令队列并发池（REQ-435）：数据源是本机 worker 的 config（不是桌面端 config），
+  // 所以单独读一次，保存时 worker 即时生效 + 同时写 hub（配置 SSOT）。
+  const [pool, setPool] = useState<CmdqPoolConfigState | null>(null);
+  const [poolSaving, setPoolSaving] = useState(false);
+  const [poolHint, setPoolHint] = useState<string | null>(null);
 
   useEffect(() => {
     void reloadConfig();
@@ -163,6 +170,53 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     setDraft(config);
   }, [config]);
+
+  useEffect(() => {
+    let alive = true;
+    agentClient
+      .cmdqPoolGet()
+      .then((res) => {
+        if (alive) setPool(res);
+      })
+      .catch((e) => {
+        if (alive) setPoolHint(`读队列并发池失败：${e instanceof Error ? e.message : String(e)}`);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 保存并发池：worker 先写（立即生效），再写 hub（心跳下发覆盖，重启后不回落）。 */
+  const savePool = async () => {
+    if (!pool) return;
+    setPoolSaving(true);
+    setPoolHint(null);
+    try {
+      const res = await agentClient.cmdqPoolSet({
+        concurrency: pool.concurrency,
+        queueLimit: pool.queueLimit,
+        subagentConcurrency: pool.subagentConcurrency,
+      });
+      if (!res.workerOk) {
+        setPoolHint(res.error ?? "本机 worker 写入失败（未生效）");
+        return;
+      }
+      // 写后回读对不上 = worker 没接受（多半是 worker 版本老、不认识该配置键）
+      if (res.mismatched && res.mismatched.length > 0) {
+        setPoolHint(`未生效：${res.mismatched.join("；")}`);
+        return;
+      }
+      setPoolHint(
+        res.hubOk
+          ? "已保存：本机 worker 立即生效，hub 已同步（心跳下发给所有节点）"
+          : `已保存：本机已生效；${res.error ?? "hub 未同步"}（下次心跳可能把普通任务槽改回 hub 的值）`,
+      );
+    } catch (e) {
+      setPoolHint(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPoolSaving(false);
+    }
+  };
 
   const save = async () => {
     if (!draft) return;
@@ -319,6 +373,79 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
             </Group>
           </>
         )}
+
+        <Group label="命令队列并发（本机 worker）">
+          <div className="mb-1.5 text-[10px] leading-snug text-ink-muted/70">
+            长命令与子 agent 派发都走本机 cmdq（<code>:7332</code>）。普通任务与子 agent
+            各有一个槽池，互不挤占：子 agent 未超上限就并行跑，普通任务（构建/部署）按
+            「普通任务并行」串行。改完立即生效，同时写 Agent Panel（配置 SSOT，心跳下发所有节点）。
+          </div>
+          {pool ? (
+            <>
+              <label className="mt-1 block text-[11px] text-ink-muted">
+                普通任务并行上限（1~8，1 = 串行）
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  data-role="settings-cmdq-concurrency"
+                  value={pool.concurrency}
+                  onChange={(e) => setPool({ ...pool, concurrency: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] text-ink outline-none focus:border-accent/60"
+                />
+              </label>
+              <label className="mt-2 block text-[11px] text-ink-muted">
+                子 agent 并行上限（0~8，0 = 与普通任务共用槽）
+                <input
+                  type="number"
+                  min={0}
+                  max={8}
+                  data-role="settings-cmdq-subagent-concurrency"
+                  value={pool.subagentConcurrency}
+                  onChange={(e) => setPool({ ...pool, subagentConcurrency: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] text-ink outline-none focus:border-accent/60"
+                />
+                <span className="mt-1 block text-[10px] leading-snug text-ink-muted/60">
+                  并行派发 subagent 时，同时运行不超过这个数，其余排队；不影响普通任务。
+                </span>
+              </label>
+              <label className="mt-2 block text-[11px] text-ink-muted">
+                未完成任务上限（1~100）
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  data-role="settings-cmdq-queue-limit"
+                  value={pool.queueLimit}
+                  onChange={(e) => setPool({ ...pool, queueLimit: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] text-ink outline-none focus:border-accent/60"
+                />
+                <span className="mt-1 block text-[10px] leading-snug text-ink-muted/60">
+                  排队 + 运行中的任务数到这个数就拒收新任务，防止无界堆积。
+                </span>
+              </label>
+              {poolHint && (
+                <div data-role="settings-cmdq-pool-hint" className="mt-1.5 text-[10px] leading-snug text-ink-muted">
+                  {poolHint}
+                </div>
+              )}
+              {pool.error && !pool.ok && (
+                <div className="mt-1 text-[10px] leading-snug text-danger/80">{pool.error}</div>
+              )}
+              <button
+                type="button"
+                data-role="settings-cmdq-pool-save"
+                disabled={poolSaving}
+                onClick={() => void savePool()}
+                className="mt-2 w-full rounded-md bg-accent px-2 py-1 text-[11px] text-white transition hover:bg-accent/85 disabled:opacity-50"
+              >
+                {poolSaving ? "保存中…" : "保存队列并发"}
+              </button>
+            </>
+          ) : (
+            <div className="text-[10px] text-ink-muted/60">读取中…</div>
+          )}
+        </Group>
 
         {draft && (
           <Group label="连接（远程接管）">

@@ -462,7 +462,37 @@ export interface SubagentRunInfo {
   finishedAtMs?: number;
 }
 
-/** 发版冻结状态（REQ-410）：Panel `/api/config` 的 deployFreeze。 */
+/**
+ * cmdq 并发池配置（REQ-435）：桌面端设置页直接读写，不必开浏览器进 Panel 设置页。
+ * 归口：`cmdqConcurrency`（普通任务并行上限）与 `cmdqQueueLimit` 的 SSOT 在 hub，
+ * `cmdqSubagentConcurrency`（子 agent 独立并发槽）在 hub 发版前由本机 worker config 兜底。
+ */
+export interface CmdqPoolConfigState {
+  ok: boolean;
+  /** 普通任务同时运行上限（1~8，默认 1 = FIFO 串行）。 */
+  concurrency: number;
+  /** 未完成任务上限（queued+running，1~100，默认 10）。 */
+  queueLimit: number;
+  /** 子 agent 独立并发槽（0~8，默认 3；0 = 与普通任务共用并发槽）。 */
+  subagentConcurrency: number;
+  error?: string;
+}
+
+/** 并发池保存结果：worker 即时生效与 hub SSOT 写入分开报，便于 UI 说清哪边没成。 */
+export interface CmdqPoolSaveResult {
+  ok: boolean;
+  /** 本机 worker 是否写入成功（不成就没生效）。 */
+  workerOk: boolean;
+  /** hub 是否写入成功（不成仅影响后续心跳下发，当前本机值已生效）。 */
+  hubOk: boolean;
+  hubUrl?: string;
+  /** 写后回读到的实际值（worker 有效配置）。 */
+  applied?: CmdqPoolConfigState;
+  /** 没被接受的值（老 worker 会静默忽略不认识的键，这里点名，例如缺少 REQ-435 支持）。 */
+  mismatched?: string[];
+  error?: string;
+}
+
 /**
  * 需求状态切换弹窗用的数据（REQ-415）：状态流顺序 + 当前状态 + 每个目标状态的阻断门禁摘要。
  * 在 main 侧把 Panel 的 transitions 归约成「到某个状态有哪些 blocking 且 failed 的门禁」。

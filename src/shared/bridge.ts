@@ -91,6 +91,8 @@ export const COMMANDS = [
   "cmdq_list",
   "cmdq_output",
   "cmdq_cancel",
+  "cmdq_pool_get",
+  "cmdq_pool_set",
   "subagent_runs",
   "panel_requirement_diff",
   "panel_git_blame",
@@ -156,6 +158,13 @@ export interface CommandIO {
   subagent_runs: {
     args: { hours?: number; limit?: number } | null;
     result: { ok: boolean; runs: import("./protocol").SubagentRunInfo[]; error?: string };
+  };
+  /** 并发池配置（REQ-435）：读本机 worker 的 cmdq 并发槽（含子 agent 独立槽）。 */
+  cmdq_pool_get: { args: null; result: import("./protocol").CmdqPoolConfigState };
+  /** 并发池配置保存（worker 即时生效 + hub SSOT 下发）。 */
+  cmdq_pool_set: {
+    args: { concurrency: number; queueLimit: number; subagentConcurrency: number };
+    result: import("./protocol").CmdqPoolSaveResult;
   };
   /** 子 agent 对话（REQ-397）：按工具调用开始时间 locate 它的 stdout.jsonl 并还原成条目。 */
   subagent_open: {

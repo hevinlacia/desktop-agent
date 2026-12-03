@@ -18,8 +18,14 @@ import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from 
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
 import { resolveStatusMachine } from "@shared/statusMachine";
-import { fetchDeployFreeze, setDeployFreeze } from "./panel-client";
-import { cancelCmdqTask, listCmdqTasks, readCmdqOutput } from "./cmdqClient";
+import { fetchDeployFreeze, setDeployFreeze, setPanelCmdqPool } from "./panel-client";
+import {
+  cancelCmdqTask,
+  fetchCmdqPoolConfig,
+  listCmdqTasks,
+  readCmdqOutput,
+  saveCmdqPoolConfig,
+} from "./cmdqClient";
 import { listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTranscript } from "./subagentLogs";
 import {
   fetchGitBlame,
@@ -331,6 +337,46 @@ function createHandlers(): CommandHandlers {
     cmdq_list: () => listCmdqTasks(),
     cmdq_output: ({ path, maxBytes }) => readCmdqOutput({ path, maxBytes }),
     cmdq_cancel: ({ id }) => cancelCmdqTask(id),
+    // 并发池（REQ-435）：设置页直接读写。本机 worker 写入立即生效（worker 会 kick 调度器），
+    // 同时写 hub（配置 SSOT，心跳下发覆盖），hub 不可达/未发版不影响本机值。
+    cmdq_pool_get: () => fetchCmdqPoolConfig(),
+    cmdq_pool_set: async ({ concurrency, queueLimit, subagentConcurrency }) => {
+      const worker = await saveCmdqPoolConfig({ concurrency, queueLimit, subagentConcurrency });
+      // 回读校验：写接口对**不认识的配置键**是静默忽略的（老 worker 没有 REQ-435 的字段），
+      // 不校验就会出现「保存成功但没生效」——直接把哪个值没被接受摆出来。
+      const applied = worker.ok ? await fetchCmdqPoolConfig() : null;
+      const mismatched: string[] = [];
+      if (applied?.ok) {
+        if (applied.concurrency !== concurrency) mismatched.push(`普通任务并行=${applied.concurrency}`);
+        if (applied.queueLimit !== queueLimit) mismatched.push(`未完成上限=${applied.queueLimit}`);
+        if (applied.subagentConcurrency !== subagentConcurrency) {
+          mismatched.push(
+            `子 agent 并行=${applied.subagentConcurrency}（本机 worker 版本未含 REQ-435，需先发版）`,
+          );
+        }
+      }
+      const hub = await setPanelCmdqPool({
+        configUrl: getConfig().panelUrl,
+        concurrency,
+        queueLimit,
+        subagentConcurrency,
+      });
+      return {
+        ok: worker.ok,
+        workerOk: worker.ok,
+        hubOk: hub.ok,
+        hubUrl: hub.hubUrl,
+        applied: applied ?? undefined,
+        mismatched,
+        error: worker.ok
+          ? mismatched.length > 0
+            ? `本机 worker 没接受：${mismatched.join("；")}`
+            : hub.ok
+              ? undefined
+              : `hub 未写入（${hub.error ?? "不可达"}）：本机已生效，下次心跳可能覆盖普通任务槽`
+          : worker.error,
+      };
+    },
     // 需求状态切换（REQ-415）：卡片状态胶囊点开弹窗 → 读状态流 / 写状态（via=ui，等价人在 Panel 上点）。
     panel_req_status_flow: async ({ reqId }) => {
       const configUrl = getConfig().panelUrl;

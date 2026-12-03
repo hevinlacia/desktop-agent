@@ -1025,3 +1025,46 @@ export async function fetchGitBlame(
   }
   return { lines };
 }
+
+/**
+ * 写 cmdq 并发池到 hub（配置 SSOT）：心跳响应再下发到 worker 覆盖本机值。
+ *
+ * REQ-435 的 `cmdqSubagentConcurrency` 需要 hub 发版后才认识；旧 hub 会忽略未知字段
+ * （返回 200），所以这里不把缺字段当失败——本机 worker 侧已单独写入并生效。
+ */
+export async function setPanelCmdqPool(opts: {
+  configUrl: string;
+  concurrency: number;
+  queueLimit: number;
+  subagentConcurrency: number;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; hubUrl: string; error?: string }> {
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(`${hubUrl}/api/config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            cmdqConcurrency: opts.concurrency,
+            cmdqQueueLimit: opts.queueLimit,
+            cmdqSubagentConcurrency: opts.subagentConcurrency,
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } finally {
+        clearTimeout(timer);
+      }
+      return { ok: true, hubUrl };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: candidates[0] ?? "", error: lastError };
+}

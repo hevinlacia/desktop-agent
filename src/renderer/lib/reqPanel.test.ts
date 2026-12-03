@@ -47,3 +47,12 @@ describe("requirementPageUrl", () => {
     expect(requirementPageUrl("http://hub:8788", "")).toBeNull();
   });
 });
+
+describe("reqPanelIntervalMs（REQ-428）", () => {
+  it("空绑定走 5s 快轮询，有数据回落 30s", async () => {
+    const { reqPanelIntervalMs, REQ_PANEL_EMPTY_POLL_MS, REQ_PANEL_POLL_MS } = await import("./reqPanel");
+    expect(reqPanelIntervalMs(false)).toBe(REQ_PANEL_EMPTY_POLL_MS);
+    expect(reqPanelIntervalMs(true)).toBe(REQ_PANEL_POLL_MS);
+    expect(REQ_PANEL_EMPTY_POLL_MS).toBeLessThan(REQ_PANEL_POLL_MS);
+  });
+});

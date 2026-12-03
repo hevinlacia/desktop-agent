@@ -4,8 +4,21 @@
  * 从 RequirementPanel 抽出来带单测：轮询时机、stale 判定、需求页 URL 构造。
  */
 
-/** 轮询间隔：会话切换外，页面可见时每 30s 刷一次。 */
+/** 轮询间隔：会话切换外，页面可见时每 30s 刷一次（已有绑定数据时）。 */
 export const REQ_PANEL_POLL_MS = 30_000;
+/**
+ * 「还没看到绑定需求」时的轮询间隔（REQ-428）。
+ *
+ * 绑定动作发生在 agent 跑命令/扩展里，Panel 没有推送通道，桌面端只能轮询。
+ * 空绑定用 30s 轮询 → 实测出现过「开头就绑好了，右侧栏一两分钟后才出现」的体感缺口。
+ * 空态改成 5s 快轮询，拿到数据后自动回到 30s。
+ */
+export const REQ_PANEL_EMPTY_POLL_MS = 5_000;
+
+/** 当前该用的轮询间隔：没有绑定需求时快轮询，有数据后放慢。 */
+export function reqPanelIntervalMs(hasAnyRequirement: boolean): number {
+  return hasAnyRequirement ? REQ_PANEL_POLL_MS : REQ_PANEL_EMPTY_POLL_MS;
+}
 export interface PollGate {
   /** 页面可见才轮询（窗口隐藏时轮询无意义）。 */
   visible: boolean;

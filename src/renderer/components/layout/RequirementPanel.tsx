@@ -19,7 +19,7 @@ import type {
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
-import { pollDue, requirementPageUrl, REQ_PANEL_POLL_MS } from "@/lib/reqPanel";
+import { pollDue, reqPanelIntervalMs, requirementPageUrl } from "@/lib/reqPanel";
 import { CmdqPanel } from "./CmdqPanel";
 
 /** 项目模式下的状态筛选（REQ-394）：需求池动辄几百条，默认只看进行中的。 */
@@ -106,7 +106,8 @@ function formatUpdated(ts: number | undefined): string {
  * 右侧需求信息栏（REQ-345）。
  *
  * - 数据来自主进程代理的 Agent Panel（按当前会话的 sessionId 反查绑定需求）。
- * - 刷新时机：会话切换、展开需求栏、页面从隐藏恢复、页面可见时每 30s（REQ_PANEL_POLL_MS）。
+ * - 刷新时机：会话切换、展开需求栏、页面从隐藏恢复、一轮对话结束、会话改名（绑定会改名），
+ *   以及可见时轮询（空绑定 5s / 有数据 30s，REQ-428）。
  * - 失败容错：拿不到数据时保留上一次的成功结果并标「已过期」（stale），空着比误导强，误导比报错强。
  * - 折叠状态记在 localStorage，默认展开；折叠后是一条窄轨，点箭头展开。
  */
@@ -192,15 +193,22 @@ export function RequirementPanel() {
 
   // 刷新时机（REQ-345）：scope 变 / 展开栏时立即刷；页面可见时每 30s 轮询；
   // 从隐藏恢复时立即刷一次；隐藏或折叠期间 interval 空转（pollDue 拦下，不发请求）。
+  // 轮询间隔随「是否已有数据」变化：空绑定 5s 快轮询（绑定动作发生在 agent 侧，没有推送），
+  // 拿到需求后回落 30s（REQ-428）。
+  const hasAnyRequirement =
+    (projectMode ? (projectBundle?.requirements.length ?? 0) : (bundle?.requirements.length ?? 0)) > 0;
+  const pollIntervalMs = reqPanelIntervalMs(hasAnyRequirement);
+
   useEffect(() => {
     if (!collapsed) void reload({ silent: true });
     const timer = window.setInterval(() => {
       const due = pollDue(Date.now(), lastFetchedRef.current, {
         visible: document.visibilityState === "visible",
         collapsed,
+        intervalMs: pollIntervalMs,
       });
       if (due) void reload({ silent: true });
-    }, REQ_PANEL_POLL_MS);
+    }, pollIntervalMs);
     const onVisibility = () => {
       if (document.visibilityState === "visible" && !collapsed)
         void reload({ silent: true });
@@ -210,7 +218,25 @@ export function RequirementPanel() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [reload, collapsed]);
+  }, [reload, collapsed, pollIntervalMs]);
+
+  /**
+   * 绑定多半发生在「一轮对话」里（agent 跑 `/panel-req-list` 或调面板 API），
+   * 所以本轮结束立刻补拉一次，不用等下一个轮询周期（REQ-428）。
+   * 同理：绑定会把会话改名成「<需求号> <标题>」，名字一变也补拉。
+   */
+  const runningForPanel = useAgentStore((s) => s.running);
+  const sessionNameForPanel = useAgentStore((s) => s.sessionName);
+  const prevRunningRef = useRef(false);
+  useEffect(() => {
+    if (prevRunningRef.current && !runningForPanel) void reload({ silent: true });
+    prevRunningRef.current = runningForPanel;
+  }, [runningForPanel, reload]);
+  useEffect(() => {
+    if (collapsed) return;
+    void reload({ silent: true });
+    // sessionName 变化即触发一次（挂到依赖里，切换会话时也顺带刷新）
+  }, [sessionNameForPanel, collapsed, reload]);
 
   const allRequirements = projectMode
     ? (projectBundle?.requirements ?? [])
@@ -322,6 +348,7 @@ export function RequirementPanel() {
           {panelTab === "req" && (
             <button
               type="button"
+              data-role="req-refresh"
               title="刷新"
               onClick={() => void reload()}
               className="rounded p-1 text-ink-muted transition hover:bg-surface-raised hover:text-ink"

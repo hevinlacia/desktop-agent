@@ -1,0 +1,27 @@
+src/renderer/lib/reqPanel.test.ts
+  86d1d31dcc41b023 50-58
+src/renderer/lib/reqPanel.ts
+  86d1d31dcc41b023 7,9-21
+src/renderer/components/layout/RequirementPanel.tsx
+  86d1d31dcc41b023 22,109-110,196-201,208,211,221-239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "450a6f2fa84d9518143f201890e543e9323cfb77",
+  "prompts": {
+    "86d1d31dcc41b023": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a22a75-65a9-7278-a998-9bade6ba1c2e",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 54,
+      "total_deletions": 6,
+      "accepted_lines": 122,
+      "overriden_lines": 0
+    }
+  }
+}

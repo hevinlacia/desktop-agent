@@ -7,6 +7,7 @@ import { BootErrorBar } from "@/components/layout/BootErrorBar";
 import { DiffDialog } from "@/components/layout/DiffDialog";
 import { RequirementReviewDialog, RequirementReleaseDialog } from "@/components/layout/RequirementInfoDialogs";
 import { HistoryDialog } from "@/components/layout/HistoryDialog";
+import { ProjectRequirementsDialog } from "@/components/layout/ProjectRequirementsDialog";
 import { SubagentView } from "@/components/chat/SubagentView";
 import { ExtensionUiDialog } from "@/components/layout/ExtensionUiDialog";
 import { RequirementPanel } from "@/components/layout/RequirementPanel";
@@ -90,6 +91,8 @@ export default function App() {
           ))}
           {/* REQ-375：历史会话选择器覆盖主对话区（跨分组浏览 + 按所属分组恢复） */}
           {historyView && <HistoryDialog />}
+          {/* REQ-460：项目需求列表（分组头的「项目需求」按钮）覆盖主对话区 */}
+          <ProjectRequirementsDialog />
           {/* REQ-397：子 agent 对话覆盖主区（只读），Esc/「返回主对话」关闭，宿主会话不切 */}
           {subagentView && <SubagentView />}
           {/* REQ-422：扩展对话框（含 ask_user 提问）挂在对话列内 —— 遮罩只盖对话区，

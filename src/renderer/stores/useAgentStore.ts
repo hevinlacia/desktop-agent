@@ -215,6 +215,15 @@ interface AgentStore {
   /** 历史会话选择器（REQ-375）：主区覆盖视图开关。 */
   historyView: boolean;
   /**
+   * 项目需求列表视图（REQ-460）：主区覆盖视图，null=关闭。
+   * 与右侧栏的 `reqScope=project` 是两件事——那边是「随时扫一眼」的窄栏，
+   * 这边是「翻整个需求池」的全量列表（搜索 + 状态筛选，不截断成 80 张卡）。
+   */
+  reqPoolView: { path: string; label: string } | null;
+  /** 打开某个分组目录所属项目的需求列表（分组头的「项目需求」按钮）。 */
+  openReqPool: (path: string, label: string) => void;
+  closeReqPool: () => void;
+  /**
    * Fork 提问视图（REQ-445）：从当前会话位置 fork 出来的旁路会话，覆盖主对话区。
    *
    * 实现上**不是**另开一套消息状态：展开时把宿主顶层的对话字段整体换成 fork 会话的快照
@@ -353,6 +362,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   // localStorage 在 vitest（node 环境）里不存在：读失败就当未折叠（默认展开）。
   reqPanelCollapsed: readCollapsedPref(),
   historyView: false,
+  reqPoolView: null,
   viewMemory: {},
   lastUserImages: null,
   sessionId: null,
@@ -1373,6 +1383,14 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   closeHistoryView() {
     set({ historyView: false });
+  },
+
+  openReqPool(path, label) {
+    set({ reqPoolView: { path, label } });
+  },
+
+  closeReqPool() {
+    set({ reqPoolView: null });
   },
 
   /**

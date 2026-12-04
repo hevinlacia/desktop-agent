@@ -221,6 +221,24 @@ export function groupIdForSuperAgent(
 }
 
 /**
+ * 把 super agent 会话顶到分组列表最前（REQ-459）。
+ *
+ * 它是分组里的常驻编排入口，用户随时要点开看分组状态/派活，所以不该被后面新开的会话挤下去。
+ * 只调整展示顺序，**不动 config 里的 openSessions**：那份顺序还负责"关掉当前会话后切到哪个"
+ * 之类的兜底语义，跟着显示顺序一起变会让行为变得看不懂。
+ */
+export function pinSuperAgentFirst(
+  paths: readonly string[],
+  superPath: string | null | undefined,
+): string[] {
+  if (!superPath) return [...paths];
+  const idx = paths.indexOf(superPath);
+  // 不在列表里（没打开 / 已关闭）就原样返回，绝不凭空插一行。
+  if (idx <= 0) return [...paths];
+  return [superPath, ...paths.slice(0, idx), ...paths.slice(idx + 1)];
+}
+
+/**
  * 设置分组的 super agent。同一分组只会有一条：已有就覆盖（调用方应先做「已存在」判断，
  * 界面上有 super agent 的分组不再提供新建入口，宿主侧也会拦）。
  */

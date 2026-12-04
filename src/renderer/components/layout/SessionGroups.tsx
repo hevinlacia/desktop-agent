@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { AppConfig, SessionGroup } from "@shared/protocol";
-import { activeGroup, addGroup, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, openSession, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
+import { activeGroup, addGroup, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, openSession, pinSuperAgentFirst, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
@@ -397,7 +397,9 @@ export function SessionGroups() {
   // 搜索（REQ-344 ①）：打开列表用展示名匹配；历史列表先过滤再分页，
   // 搜索态不分页（一次给全，头部显命中数、隐藏「加载更多」）。
   const searching = query.trim().length > 0;
-  const openItems = openPaths.map((path) => ({
+  /** 分组内的 super agent 会话顶到最前（REQ-459）：它常驻，是随时要点开的编排入口。 */
+  const superPathOfGroup = group ? superAgentFor(config?.superAgents, group.id) : null;
+  const openItems = pinSuperAgentFirst(openPaths, superPathOfGroup).map((path) => ({
     path,
     name: labelOf(path),
     sessionId: info.byPath.get(path)?.sessionId,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAgentStore, liveToBlocks } from "@/stores/useAgentStore";
+import { latestThinkingMessageIndex } from "@/lib/chatView";
 import { Blocks } from "./MessageBubble";
 import { MessageBubble } from "./MessageBubble";
 import { Bot, Loader2, Sparkles } from "lucide-react";
@@ -144,6 +145,8 @@ export function MessageList() {
             userSeen++;
           }
         }
+        // 最新那段思考默认展开（REQ-452）：切回会话立刻能看到 agent 在想什么。
+        const latestThinking = latestThinkingMessageIndex(all);
         return all.map((m, i) => (
           <MessageBubble
             key={`${m.timestamp}-${i}`}
@@ -153,6 +156,7 @@ export function MessageList() {
             rewindDisabled={running || sessionBusy !== null}
             onRewind={(idx: number) => void useAgentStore.getState().rewindToUserMessage(idx)}
             superAgentSession={superAgentSession}
+            latest={i === latestThinking}
           />
         ));
       })()}

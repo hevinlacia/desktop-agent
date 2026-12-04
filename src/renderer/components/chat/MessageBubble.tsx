@@ -20,6 +20,8 @@ interface MessageBubbleProps {
    * 与用户自己说的话、与普通会话的助手区分开。
    */
   superAgentSession?: boolean;
+  /** 这条是对话里最新一条 assistant 消息（REQ-452）：思考块默认展开。 */
+  latest?: boolean;
 }
 
 /** 用户消息的回退按钮（REQ-372）：双击确认——第一次点进入待确认态，3s 内再点才执行。 */
@@ -74,6 +76,7 @@ export function MessageBubble({
   rewindDisabled,
   onRewind,
   superAgentSession,
+  latest,
 }: MessageBubbleProps) {
   switch (message.role) {
     case "user": {
@@ -146,7 +149,12 @@ export function MessageBubble({
             {superAgentSession && (
               <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-indigo-300/80">Super</div>
             )}
-            <Blocks blocks={message.blocks} toolExec={toolExec} messageTs={message.timestamp} />
+            <Blocks
+              blocks={message.blocks}
+              toolExec={toolExec}
+              messageTs={message.timestamp}
+              {...(latest ? { latest: true } : {})}
+            />
             {message.errorMessage && (
               <div className="mt-1.5 flex items-start gap-1.5 rounded-md border border-danger/40 bg-danger/5 px-2 py-1.5 text-[11.5px] text-danger">
                 <AlertTriangle size={12} className="mt-0.5 shrink-0" />
@@ -216,10 +224,14 @@ interface BlocksProps {
   streaming?: boolean;
   /** 所属消息时间戳：历史卡片没有 toolExec 快照时用它兜底定位子 agent 日志（REQ-401）。 */
   messageTs?: number;
+  /** 这条消息是对话里最新一条 assistant（REQ-452）：思考块默认展开。 */
+  latest?: boolean;
 }
 
 /** 内容块渲染：文本走 Markdown，思考/工具各自成卡。 */
-export function Blocks({ blocks, toolExec, streaming, messageTs }: BlocksProps) {
+export function Blocks({ blocks, toolExec, streaming, messageTs, latest }: BlocksProps) {
+  // 一条消息里可能有多个思考块；默认展开只给「最后一个」（REQ-452），否则一次摊开一堆。
+  const lastThinkingIdx = blocks.reduce((acc, b, i) => (b.type === "thinking" ? i : acc), -1);
   return (
     <>
       {blocks.map((block, i) => {
@@ -238,6 +250,7 @@ export function Blocks({ blocks, toolExec, streaming, messageTs }: BlocksProps) 
               key={`th-${i}`}
               text={block.thinking}
               {...(streaming && isLast ? { streaming: true } : {})}
+              {...(latest && i === lastThinkingIdx ? { defaultOpen: true } : {})}
             />
           );
         }

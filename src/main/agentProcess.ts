@@ -341,6 +341,14 @@ export class AgentProcess {
     return this.send<SlashCommand[]>((id) => ({ id, cmd: "commands" }));
   }
 
+  /**
+   * 重载扩展 / skill / prompt 模板 / 上下文文件（REQ-458）。
+   * pi 的 `/reload` 只做在 TUI 里，桌面端经这条命令落到 `session.reload()`。
+   */
+  reload() {
+    return this.send<SlashCommand[]>((id) => ({ id, cmd: "reload" }));
+  }
+
   /** 切换模型用的可选列表。 */
   models() {
     return this.send<ModelInfo[]>((id) => ({ id, cmd: "models" }));

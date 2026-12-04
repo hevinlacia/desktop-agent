@@ -322,6 +322,8 @@ function createHandlers(): CommandHandlers {
     agent_sessions: () => agent.sessions(),
     agent_sessions_all: ({ cwds }) => agent.sessionsAll(cwds),
     agent_commands: () => agent.commands(),
+    // 桌面端实现的 pi 内置命令（REQ-458）：/reload
+    agent_reload: () => agent.reload(),
     agent_models: () => agent.models(),
     window_minimize: () => minimizeWindow(),
     window_close: () => closeWindow(),

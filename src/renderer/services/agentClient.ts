@@ -110,6 +110,15 @@ export const agentClient = {
   sessionsAll: (cwds: string[]) => call("agent_sessions_all", { cwds }),
   /** 斜杠命令联想用的命令列表（扩展命令 / prompt 模板 / skill）。 */
   commands: () => call("agent_commands"),
+  /**
+   * 重载扩展 / skill / prompt 模板 / 上下文文件（pi 的 `/reload`，REQ-458）。
+   * 返回重载后的命令表，顺手把本地缓存换成新的一份。
+   */
+  reload: async () => {
+    const list = await call("agent_reload");
+    setCommandsCache(list);
+    return list;
+  },
   /** 切换模型用的可选列表（当前有可用凭据的模型）。 */
   models: () => call("agent_models"),
   /** 往前翻页拿更早的消息（REQ-346 首屏只渲染最近一页）。 */
@@ -176,6 +185,11 @@ export type { SessionSummary };
 /** 斜杠命令列表的缓存有效期：扩展和 skill 可能在运行中变化，但不必每次发送都问一遍。 */
 const COMMANDS_TTL_MS = 30_000;
 let commandsCache: { list: SlashCommand[]; fetchedAt: number } | null = null;
+
+/** 用一份新列表顶掉命令缓存（`/reload` 之后命令表可能整个变了，REQ-458）。 */
+export function setCommandsCache(list: SlashCommand[]): void {
+  commandsCache = { list, fetchedAt: Date.now() };
+}
 
 /**
  * 带缓存的命令列表（联想、以及 `send()` 判断「是不是扩展命令」共用）。

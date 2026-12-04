@@ -84,6 +84,8 @@ export const COMMANDS = [
   "agent_sessions",
   "agent_sessions_all",
   "agent_commands",
+  // 桌面端实现的 pi 内置命令（REQ-458）：目前只有 /reload
+  "agent_reload",
   "agent_models",
   "window_minimize",
   "window_close",
@@ -159,6 +161,11 @@ export interface CommandIO {
   agent_sessions_all: { args: { cwds: string[] }; result: SessionSummary[] };
   /** 斜杠命令联想用的命令列表。 */
   agent_commands: { args: null; result: SlashCommand[] };
+  /**
+   * 重载扩展 / skill / prompt 模板 / 上下文文件（pi 的 `/reload`，REQ-458）。
+   * 返回重载后的命令表：联想列表与「是不是扩展命令」判断共用同一份缓存，必须跟着更新。
+   */
+  agent_reload: { args: null; result: SlashCommand[] };
   /** 切换模型用的可选列表：当前有可用凭据的模型。 */
   agent_models: { args: null; result: ModelInfo[] };
   /** 最小化窗口（标题栏按钮）。 */

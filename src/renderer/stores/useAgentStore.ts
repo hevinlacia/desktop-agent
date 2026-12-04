@@ -25,6 +25,7 @@ import type {
   WireImage,
 } from "@shared/protocol";
 import { agentClient, cachedCommands, configClient } from "@/services/agentClient";
+import { matchDesktopBuiltin } from "@shared/desktopCommands";
 import { addGroup, ensureGroups, matchGroupForCwd, openSession, rememberSessionGroup, resolveGroupForSession } from "@shared/session-groups";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
@@ -155,6 +156,11 @@ interface AgentStore {
   restoreSessionToGroup: (path: string, opts?: { name?: string | null; cwd?: string }) => Promise<void>;
   /** 最近一条用户消息的图片原文（ChatMessage.images 只存数量，重发需要原文，REQ-370）。 */
   lastUserImages: WireImage[] | null;
+  /**
+   * 执行桌面端自己实现的 pi 内置命令（REQ-458，目前只有 `reload`）：
+   * 不产生对话消息，结果用界面提示汇报。
+   */
+  runDesktopCommand: (name: string) => Promise<void>;
   /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发（REQ-364）。 */
   sendCore: (text: string, images: WireImage[] | undefined, steerWhileRunning?: boolean) => Promise<void>;
   abort: () => Promise<void>;
@@ -835,12 +841,52 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async send(text, images) {
     const trimmed = text.trim();
     if (!trimmed && !images?.length) return;
+    // 桌面端实现的 pi 内置命令（REQ-458）：/reload 这类命令 pi 只在 TUI 里认，
+    // 直接发下去会变成一条普通用户消息交给模型。所以在这里就分流，不进对话、不跑模型。
+    const builtin = matchDesktopBuiltin(trimmed);
+    if (builtin) {
+      await get().runDesktopCommand(builtin.name);
+      return;
+    }
     const queueKey = get().sessionFile ?? get().sessionId ?? "";
     if (get().running) {
       get().enqueueQueued(queueKey, trimmed, images);
       return;
     }
     await get().sendCore(trimmed, images);
+  },
+
+  /**
+   * 执行桌面端自己实现的 pi 内置命令（REQ-458）。
+   *
+   * 现在只有 `/reload`：重载扩展 / skill / prompt 模板 / 上下文文件。它不产生对话消息，
+   * 用一条界面提示汇报结果，并顺手刷新命令缓存（扩展可能增删了命令）。
+   */
+  async runDesktopCommand(name) {
+    if (name !== "reload") return;
+    // 宿主侧也会拦（pi 的 reload 在流式/压缩中会抛错），这里提前给个可读提示，不发请求。
+    if (get().running) {
+      get().pushNotice("本轮还在运行，等结束再 /reload");
+      return;
+    }
+    if (get().compacting) {
+      get().pushNotice("正在压缩上下文，等结束再 /reload");
+      return;
+    }
+    // fork 视图看的是旁路会话，reload 只会作用在主会话上，容易让人以为「没反应」。
+    if (get().fork?.open) {
+      get().pushNotice("fork 视图里不支持 /reload，回主会话再试");
+      return;
+    }
+    set({ commandRunning: true });
+    try {
+      const commands = await agentClient.reload();
+      get().pushNotice(`已重载扩展、skill 与 prompt 模板（可用命令 ${commands.length} 个）`);
+    } catch (e) {
+      set((s) => ({ messages: [...s.messages, notice(errText(e), "error")] }));
+    } finally {
+      set({ commandRunning: false });
+    }
   },
 
   /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发。 */

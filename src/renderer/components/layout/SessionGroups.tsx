@@ -61,6 +61,8 @@ export function SessionGroups() {
   const sessionId = useAgentStore((s) => s.sessionId);
   const newSession = useAgentStore((s) => s.newSession);
   const toggleHistoryView = useAgentStore((s) => s.toggleHistoryView);
+  /** 分组头「项目需求」按钮：主区铺开这个项目的全部需求（REQ-460）。 */
+  const openReqPool = useAgentStore((s) => s.openReqPool);
   const historyView = useAgentStore((s) => s.historyView);
   /** 全局会话（历史会话不绑定 cwd，所以用跨目录列表）。当前 cwd 列表已并入全局，不再单独拉（REQ-344 ⑥）。 */
   const [allSessions, setAllSessions] = useState<SessionSummary[]>([]);
@@ -542,14 +544,29 @@ export function SessionGroups() {
           <span className="truncate text-[10px] uppercase tracking-wide text-ink-muted/60">
             {group?.label ?? "会话"}
           </span>
-          <button
-            type="button"
-            title="新建会话"
-            onClick={() => void createSession()}
-            className="rounded p-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
-          >
-            <Plus size={12} />
-          </button>
+          <span className="flex shrink-0 items-center gap-0.5">
+            {/* 项目需求（REQ-460）：主区铺开整个需求池（搜索 + 状态筛选），
+                比右侧窄栏看得全；与分组行 hover 里的「项目池」入口互为两种视角。 */}
+            <button
+              type="button"
+              data-role="group-req-list"
+              title={`展开「${group?.label ?? "当前分组"}」这个项目的全部需求（在主对话区）`}
+              onClick={() => {
+                if (group) openReqPool(group.path, group.label);
+              }}
+              className="rounded p-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-accent"
+            >
+              <ClipboardList size={12} />
+            </button>
+            <button
+              type="button"
+              title="新建会话"
+              onClick={() => void createSession()}
+              className="rounded p-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
+            >
+              <Plus size={12} />
+            </button>
+          </span>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-1.5">
           {filteredOpen.length === 0 && (

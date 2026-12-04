@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAgentStore, liveToBlocks } from "@/stores/useAgentStore";
 import { latestThinkingMessageIndex } from "@/lib/chatView";
+import { nextFollowState } from "@/lib/autoscroll";
 import { Blocks } from "./MessageBubble";
 import { MessageBubble } from "./MessageBubble";
 import { Bot, Loader2, Sparkles } from "lucide-react";
@@ -31,21 +32,46 @@ export function MessageList() {
   // 当前会话是不是分组 super agent（REQ-443）：决定助手气泡的头像与标识。
   const superAgentSession = groupIdForSuperAgent(config?.superAgents, sessionFile) !== null;
   const containerRef = useRef<HTMLDivElement>(null);
+  /** 内容容器（ResizeObserver 观察它，异步撑高也能跟随，REQ-455）。 */
+  const contentRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   /** 是否跟随底部（REQ-350）：用户上翻看历史时置 false，流式输出不再拽走视口；滚回底部自动恢复。 */
   const followRef = useRef(true);
   /** 最近一次切会话时刻：切换窗口内不把「内容刚落地」误判为用户上翻（REQ-367）。 */
   const switchedAtRef = useRef(0);
+  /**
+   * 最近一次**程序化**滚动落到的位置（REQ-455）：自己滚到底同样会派发 scroll 事件，
+   * 而此刻「新内容刚进来」经常让距离瞬间超阈值——把这种滚动当成用户上翻，
+   * 跟随就会被永久关闭（实测：长回答流到一半 gap 一路涨到 1432px 再也不跟）。
+   *
+   * 用「位置对得上」而不是「时间窗口」来识别自己滚的：内容每 90ms 就更新一次，
+   * 时间窗口会被不断刷新，用户上翻的事件照样落在窗口里被忽略（实测把她拽回底部）。
+   */
+  const expectedTopRef = useRef(-1);
 
-  // 监听容器滚动：距底部 80px 内算「在底部」。passive 不阻塞滚动线程。
-  useEffect(() => {
-    const el = containerRef.current;
+  /** 贴底滚到底，并记住「这一下是我滚的、落在了哪」。 */
+  const scrollToBottom = useCallback((el: HTMLElement | null = containerRef.current) => {
     if (!el) return;
-    const onScroll = () => {
-      followRef.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 80;
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    el.scrollTop = el.scrollHeight;
+    expectedTopRef.current = el.scrollTop; // 读回真实值（浏览器会钳位）
+  }, []);
+
+  /** 滚动意图只由真实滚动产生（REQ-455）：位置与上次程序化滚动一致 → 不是用户滚动。 */
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const expected = expectedTopRef.current;
+    const programmatic = expected >= 0 && Math.abs(el.scrollTop - expected) < 2;
+    const next = nextFollowState({
+      programmatic,
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    });
+    if (next !== null) {
+      followRef.current = next;
+      // 用户接管后就作废「期望位置」，避免之后恰好滚到同一位置被误判成自己滚的。
+      expectedTopRef.current = -1;
+    }
   }, []);
 
   // 「会话恢复中」加载态（REQ-352 补充轮）：切换已清屏，后端还在池切换/冷加载时
@@ -72,39 +98,46 @@ export function MessageList() {
     followRef.current = true;
     switchedAtRef.current = Date.now();
     bottomRef.current?.scrollIntoView({ block: "end" });
+    scrollToBottom();
     // 双 rAF：等本轮布局与绘制稳定后再补滚（首帧 scrollHeight 未稳时立即滚动只到当时底部）。
     let cancelled = false;
     const raf1 = requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         if (cancelled) return;
         const el = containerRef.current;
-        if (el) el.scrollTop = el.scrollHeight;
+        if (el) scrollToBottom(el);
       });
     });
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf1);
     };
-  }, [sessionId, restoring]);
+  }, [sessionId, restoring, scrollToBottom]);
 
-  // 自动跟随到底部（REQ-350）：只在「用户没有上翻」时滚。
-  // followRef 之外再用 DOM 实时位置复核一次：程序化 scrollTop 与 scroll 事件派发之间
-  // 有窗口期，若仅靠 ref，流式 effect 会在窗口内把刚上翻的视口拽回底部。
-  // 切会话窗口（1.2s）内豁免复核：hydrate 后首帧 scrollTop 必在顶部，
-  // 不豁免会把「内容刚落地」误判成用户上翻、关闭跟随、停在最早消息（REQ-367 根因）。
+  // 自动跟随到底部（REQ-350/REQ-455）：跟随意图只看 followRef——
+  // 它只会被**真实用户滚动**改变（见 handleScroll）。这里绝不能再拿「距底 >80px」判上翻：
+  // 内容刚长了一块的时候，距离天然就超过阈值，据此关跟随正是「原本置底却不跟了」的根因。
   useEffect(() => {
-    const el = containerRef.current;
+    if (restoring) return;
     if (Date.now() - switchedAtRef.current < 1200) {
-      el?.scrollTo({ top: el.scrollHeight });
+      scrollToBottom();
       return;
     }
     if (!followRef.current) return;
-    if (el && el.scrollTop + el.clientHeight < el.scrollHeight - 80) {
-      followRef.current = false;
-      return;
-    }
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [messages.length, live, hasOlder, loadingOlder]);
+    scrollToBottom();
+  }, [messages.length, live, hasOlder, loadingOlder, restoring, scrollToBottom]);
+
+  // 内容高度的异步变化（代码高亮、图片、展开卡片、markdown 补渲染）不会触发上面的 effect，
+  // 用 ResizeObserver 兜住：跟随态就贴底（REQ-455）。
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const ro = new ResizeObserver(() => {
+      if (followRef.current) scrollToBottom();
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [restoring, scrollToBottom]);
 
   const liveBlocks = liveToBlocks(live);
   const hasLive = liveBlocks.length > 0;
@@ -121,9 +154,16 @@ export function MessageList() {
   }
 
   return (
-    <div ref={containerRef} className="flex-1 overflow-y-auto scroll-thin px-3 py-2">
+    <div
+      ref={containerRef}
+      onScroll={handleScroll}
+      className="flex-1 overflow-y-auto scroll-thin px-3 py-2"
+    >
       {messages.length === 0 && !hasLive && olderMessages.length === 0 && <EmptyState />}
 
+      {/* 内容容器（REQ-455）：ResizeObserver 观察它，内容异步撑高时也能贴底跟随。
+          min-h-full 让「空会话」的 EmptyState（h-full + 居中）仍然铺满可视区。 */}
+      <div ref={contentRef} className="flex min-h-full flex-col">
       {hasOlder && (
         <button
           type="button"
@@ -204,6 +244,7 @@ export function MessageList() {
       )}
 
       <div ref={bottomRef} />
+      </div>
     </div>
   );
 }

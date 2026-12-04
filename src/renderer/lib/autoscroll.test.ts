@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AT_BOTTOM_THRESHOLD_PX, isAtBottom } from "./autoscroll";
+import { AT_BOTTOM_THRESHOLD_PX, isAtBottom, nextFollowState } from "./autoscroll";
 
 describe("isAtBottom（REQ-357 思考窗口吸底判定）", () => {
   const H = 288; // max-h-72 容器高度
@@ -26,5 +26,25 @@ describe("isAtBottom（REQ-357 思考窗口吸底判定）", () => {
     const bottom = 1000 - H;
     expect(isAtBottom(bottom - 100, 1000, H, 100)).toBe(true);
     expect(isAtBottom(bottom - 101, 1000, H, 100)).toBe(false);
+  });
+});
+
+describe("对话流贴底跟随（REQ-455）", () => {
+  const base = { scrollTop: 1000, scrollHeight: 2000, clientHeight: 600 };
+
+  it("程序化滚动不改变跟随意图（内容增长被误判成上翻的根因）", () => {
+    expect(nextFollowState({ programmatic: true, ...base, scrollTop: 300 })).toBeNull();
+  });
+
+  it("用户真实上翻（距底远超阈值）→ 关闭跟随", () => {
+    expect(nextFollowState({ programmatic: false, ...base })).toBe(false);
+  });
+
+  it("用户滚回贴底 → 恢复跟随", () => {
+    expect(nextFollowState({ programmatic: false, ...base, scrollTop: 1400 })).toBe(true);
+  });
+
+  it("内容不超高时恒为贴底", () => {
+    expect(nextFollowState({ programmatic: false, scrollTop: 0, scrollHeight: 500, clientHeight: 600 })).toBe(true);
   });
 });

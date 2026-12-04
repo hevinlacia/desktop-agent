@@ -1,4 +1,4 @@
-import { AlertTriangle, Image as ImageIcon, Info, Sparkles, User } from "lucide-react";
+import { AlertTriangle, Bot, Image as ImageIcon, Info, Sparkles, User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn, isTransientStreamError } from "@/lib/utils";
 import type { ChatMessage, ContentBlock } from "@shared/protocol";
@@ -15,6 +15,11 @@ interface MessageBubbleProps {
   /** 回退在运行/切换中禁用。 */
   rewindDisabled?: boolean;
   onRewind?: (indexFromNewest: number) => void;
+  /**
+   * 当前会话是分组 super agent（REQ-443）：助手气泡换成机器人头像 + 「Super」标识，
+   * 与用户自己说的话、与普通会话的助手区分开。
+   */
+  superAgentSession?: boolean;
 }
 
 /** 用户消息的回退按钮（REQ-372）：双击确认——第一次点进入待确认态，3s 内再点才执行。 */
@@ -62,41 +67,69 @@ function RewindButton({
   );
 }
 
-export function MessageBubble({ message, toolExec, rewindFromNewest, rewindDisabled, onRewind }: MessageBubbleProps) {
+export function MessageBubble({
+  message,
+  toolExec,
+  rewindFromNewest,
+  rewindDisabled,
+  onRewind,
+  superAgentSession,
+}: MessageBubbleProps) {
   switch (message.role) {
-    case "user":
+    case "user": {
+      // super agent 派发的指令（REQ-443）：它落在目标会话里就是一条 user 消息，必须显式标明
+      // 「不是你发的」，否则用户回头看会把自己的会话被指挥当成自己说过的话。
+      const fromSuper = message.source === "super";
       return (
-        <div className="group/msg flex gap-2 px-1 py-2" data-role="user">
-          <Avatar className="bg-accent-soft text-accent">
-            <User size={12} />
+        <div
+          className="group/msg flex gap-2 px-1 py-2"
+          data-role={fromSuper ? "super" : "user"}
+        >
+          <Avatar className={fromSuper ? "bg-indigo-500/15 text-indigo-300" : "bg-accent-soft text-accent"}>
+            {fromSuper ? <Bot size={12} /> : <User size={12} />}
           </Avatar>
-          <div
-            data-role="user-text"
-            className="selectable min-w-0 flex-1 whitespace-pre-wrap break-words pt-0.5 text-[13.5px] leading-relaxed"
-          >
-            {message.text}
-            {message.images > 0 && (
-              <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-muted/70">
-                <ImageIcon size={11} />
-                图片 ×{message.images}
-              </span>
+          <div className="min-w-0 flex-1 pt-0.5">
+            {fromSuper && (
+              <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-indigo-300/80">
+                Super 派发
+              </div>
             )}
+            <div
+              data-role="user-text"
+              className={cn(
+                "selectable min-w-0 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed",
+                fromSuper && "border-l-2 border-indigo-400/40 pl-2 text-ink-muted",
+              )}
+            >
+              {message.text}
+              {message.images > 0 && (
+                <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-muted/70">
+                  <ImageIcon size={11} />
+                  图片 ×{message.images}
+                </span>
+              )}
+            </div>
           </div>
-          {rewindFromNewest !== undefined && (
+          {/* 派发的指令不能像用户自己的话那样「编辑重发」：它不属于这个会话的作者 */}
+          {!fromSuper && rewindFromNewest !== undefined && (
             <div className="flex items-start pt-0.5">
               <RewindButton indexFromNewest={rewindFromNewest} disabled={rewindDisabled} onRewind={onRewind} />
             </div>
           )}
         </div>
       );
+    }
 
     case "assistant":
       return (
         <div className="flex gap-2 px-1 py-2" data-role="assistant">
-          <Avatar className="bg-accent text-white">
-            <Sparkles size={12} />
+          <Avatar className={superAgentSession ? "bg-indigo-500 text-white" : "bg-accent text-white"}>
+            {superAgentSession ? <Bot size={12} /> : <Sparkles size={12} />}
           </Avatar>
           <div className="min-w-0 flex-1 pt-0.5">
+            {superAgentSession && (
+              <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-indigo-300/80">Super</div>
+            )}
             <Blocks blocks={message.blocks} toolExec={toolExec} messageTs={message.timestamp} />
             {message.errorMessage && (
               <div className="mt-1.5 flex items-start gap-1.5 rounded-md border border-danger/40 bg-danger/5 px-2 py-1.5 text-[11.5px] text-danger">

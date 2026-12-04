@@ -48,6 +48,8 @@ import type { EarlierMessagesResult } from "@shared/protocol";
 import { mapSessionEvent, toChatMessage, toModelInfo, toSessionSummary } from "./mapping";
 import { createPlainTheme } from "./plain-theme";
 import { clampPoolSize, mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
+import { isWithinGroup, orderSiblingRows, tailSlice, toSiblingRow, type SiblingRow } from "./sibling";
+import { createSuperAgentTools, type SiblingMessageView } from "./super-tools";
 import { scanGroupSessionDirs } from "./sessionScan";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
@@ -98,6 +100,18 @@ export class AgentHost {
   private idleSuspendMs = 0;
   /** 各分组默认会话豁免闲置挂起（REQ-352 软驻留），随 setPoolConfig 热更新。 */
   private idleExempt = new Set<string>();
+
+  // ---- super agent / 跨会话（REQ-443） -----------------------------------
+  /** 分组 super agent 映射（groupId → 会话文件）：靠它判定某会话是不是 super agent。 */
+  private superAgents: Record<string, string> = {};
+  /** 正在创建 super agent 会话（工厂据此给它的 runtime 注入跨会话工具；newSession 期间有效）。 */
+  private pendingSuperCreate = false;
+  /** 跨会话单飞队列：key = 会话文件。用户输入与 super 派发共用，避免两条 prompt 并发插进同一会话。 */
+  private readonly siblingQueues = new Map<string, Promise<unknown>>();
+  /** 被 super agent 持有的会话（已排队/正在派活）：驱逐与闲置挂起都要跳过，否则排队中的派活悬空。 */
+  private readonly heldFiles = new Set<string>();
+  /** super 注入的 user 消息（timestamp+文本为键）：会话文件 → 集合（渲染层据此标「Super 派发」）。 */
+  private readonly injectedTexts = new Map<string, Set<string>>();
   private idleTimer: ReturnType<typeof setInterval> | undefined;
   private agentDir = "";
 
@@ -125,6 +139,8 @@ export class AgentHost {
       services,
       sessionManager: target.sessionManager,
       sessionStartEvent: target.sessionStartEvent,
+      // super agent（REQ-443）：只有它的运行时拿到跨会话工具，普通会话不注入。
+      ...(this.isSuperTarget(target) ? { customTools: this.superTools(target) } : {}),
     });
     return { ...created, services, diagnostics: [] };
   };
@@ -425,6 +441,7 @@ export class AgentHost {
     this.poolSize = clampPoolSize(options.sessionPoolSize);
     this.idleSuspendMs = Math.max(0, Math.floor(options.sessionIdleSuspendMs) || 0);
     this.idleExempt = new Set(options.sessionIdleExemptFiles ?? []);
+    this.superAgents = { ...(options.superAgents ?? {}) };
     // 不持久化时用内存会话：关闭应用即丢弃，不在 pi 的会话目录留文件。
     const sessionManager = options.persistSession
       ? pi.SessionManager.create(cwd)
@@ -497,29 +514,39 @@ export class AgentHost {
     }
 
     if (!opts?.bind) return;
-    await this.session.bindExtensions({
+    await this.bindRuntime(rt);
+  }
+
+  /**
+   * 给一个运行时绑上扩展宿主（不把它接成当前会话）。
+   * 为什么必须和 wire 分开：super agent 派活时要让目标会话的扩展（权限门禁、斜杠命令）真正生效，
+   * 但**不能**把界面当前会话换掉（wire 会改 this.session / this.runtime）。
+   */
+  private async bindRuntime(rt: AgentSessionRuntime) {
+    await rt.session.bindExtensions({
       // uiContext 按「被绑定的会话」归属：后台会话的权限申请也能正确带上它自己的 sessionId。
       uiContext: this.createUiContext(() => ({ id: rt.session.sessionId, file: rt.session.sessionFile ?? null })),
       // 与 pi 的 RPC 模式相同：告诉扩展「没有 TUI」。
       mode: "rpc",
       commandContextActions: {
-        waitForIdle: () => this.session.waitForIdle(),
+        waitForIdle: () => rt.session.waitForIdle(),
+        // 新建 / 切会话是全局动作（真的会换掉界面当前会话），仍走宿主全局入口。
         newSession: (opts) => this.newSession(opts),
         fork: async (entryId, forkOptions) => {
-          const result = await this.runtime.fork(entryId, forkOptions);
+          const result = await rt.fork(entryId, forkOptions);
           return { cancelled: result.cancelled };
         },
         navigateTree: async (targetId, opts) => {
-          const result = await this.session.navigateTree(targetId, opts);
+          const result = await rt.session.navigateTree(targetId, opts);
           return { cancelled: result.cancelled };
         },
         switchSession: (sessionPath) => this.poolSwitch(sessionPath),
-        reload: () => this.session.reload(),
+        reload: () => rt.session.reload(),
       },
       onError: (err) => this.emitError(`扩展错误：${err.error}`),
     });
 
-    for (const d of this.runtime.takeUnreportedDiagnostics()) this.log(diagnosticLevel(d.type), d.message);
+    for (const d of rt.takeUnreportedDiagnostics()) this.log(diagnosticLevel(d.type), d.message);
   }
 
   // ---- 会话常驻池（REQ-346） ---------------------------------------------
@@ -577,7 +604,7 @@ export class AgentHost {
 
   private evictIfNeeded() {
     while (this.pool.size > this.poolSize) {
-      const victim = pickEvict(poolStates(this.pool), this.currentFile);
+      const victim = pickEvict(poolStates(this.pool, this.heldFiles), this.currentFile);
       if (!victim) return; // 全忙或只剩当前：允许暂时超员，忙会话不能杀
       // 先取 entry 再删：disposeRuntime 靠它退订 + dispose（旧实现在删除后查找，永远拿到 undefined）。
       const entry = this.pool.get(victim);
@@ -622,7 +649,7 @@ export class AgentHost {
 
 
   private suspendIdle() {
-    for (const key of pickIdle(poolStates(this.pool), this.currentFile, Date.now(), this.idleSuspendMs, this.idleExempt)) {
+    for (const key of pickIdle(poolStates(this.pool, this.heldFiles), this.currentFile, Date.now(), this.idleSuspendMs, this.idleExempt)) {
       const entry = this.pool.get(key);
       this.pool.delete(key);
       void this.disposeRuntime(key, entry, "idle");
@@ -676,10 +703,14 @@ export class AgentHost {
       case "state":
         return this.state();
       case "prompt":
-        // target=fork：推到旁路会话，主会话照常跑（REQ-445）。
-        return req.target === "fork"
-          ? this.prompt(req.text, req.streamingBehavior, req.images, "fork")
-          : this.prompt(req.text, req.streamingBehavior, req.images);
+        // target=fork：推到旁路会话，主会话照常跑（REQ-445）。fork 是另一个会话，
+        // 不进下面那条按「当前会话文件」串行的队列（否则会和主会话的提交互相排队）。
+        if (req.target === "fork") return this.prompt(req.text, req.streamingBehavior, req.images, "fork");
+        // 与 super agent 的派发共用一条单飞队列（REQ-443）：两条 prompt 同时插进同一会话的
+        // leaf 会互相踩（消息顺序与 leaf 都对不上）。这里只串行「提交」，不串行整轮运行。
+        return this.enqueueSibling(this.currentFile ?? this.session.sessionId, () =>
+          this.prompt(req.text, req.streamingBehavior, req.images),
+        );
       case "abort":
         if (req.target === "fork") {
           if (this.fork) await this.fork.runtime.session.abort();
@@ -716,6 +747,20 @@ export class AgentHost {
         this.evictIfNeeded();
         this.suspendIdle();
         return null;
+      }
+      case "setSuperAgents":
+        this.superAgents = { ...req.superAgents };
+        return null;
+      case "newSuperAgent": {
+        // 工厂靠这个标记给新会话注入跨会话工具（新会话此刻还没有会话文件）。
+        this.pendingSuperCreate = true;
+        try {
+          const result = await this.newSession({ cwd: req.cwd });
+          if (result.cancelled) throw new Error("super agent 会话被扩展取消");
+          return { sessionFile: this.session.sessionFile ?? null };
+        } finally {
+          this.pendingSuperCreate = false;
+        }
       }
       case "earlierMessages":
         return this.earlierMessages(req.fromEnd, req.count);
@@ -802,7 +847,15 @@ export class AgentHost {
   }
 
   private mappedMessages(session: AgentSession = this.session): ChatMessage[] {
-    return session.messages.map(toChatMessage).filter((m): m is ChatMessage => m !== null);
+    const file = session.sessionFile ?? null;
+    return session.messages
+      .map(toChatMessage)
+      .filter((m): m is ChatMessage => m !== null)
+      .map((m) =>
+        // super agent 派发的指令在目标会话里就是一条 user 消息（REQ-443）：hydrate 时标上来源，
+        // 渲染层据此换成「Super 派发」样式，而不是冒充用户自己说的话。
+        m.role === "user" && file && this.isInjected(file, m.text, m.timestamp) ? { ...m, source: "super" as const } : m,
+      );
   }
 
   /** 往前翻页拿更早的消息（MessageList 顶部「加载更早」）。 */
@@ -810,6 +863,331 @@ export class AgentHost {
     const mapped = this.mappedMessages();
     const page = pageSlice(mapped, fromEnd, count);
     return { messages: page.items, hasMore: page.hasMore, total: mapped.length };
+  }
+
+  // ---- super agent / 跨会话（REQ-443） -----------------------------------
+
+  /**
+   * 该 runtime 是不是 super agent（创建时判定，决定注入跨会话工具）。
+   * 两个来源：正在建 super 会话（新会话此刻还没有文件），或这个文件已在配置的 super 映射里。
+   */
+  private isSuperTarget(target: { sessionManager: { getSessionFile(): string | undefined } }): boolean {
+    if (this.pendingSuperCreate) return true;
+    const file = target.sessionManager.getSessionFile();
+    return Boolean(file && Object.values(this.superAgents).includes(file));
+  }
+
+  /** super agent 的跨会话工具集：分组 = 它自己会话的 cwd。 */
+  private superTools(target: { cwd: string; sessionManager: { getSessionId(): string } }) {
+    return createSuperAgentTools({
+      groupPath: target.cwd,
+      selfId: () => target.sessionManager.getSessionId(),
+      listSiblings: async () => {
+        const rows = await this.siblingRows(target.cwd);
+        const selfId = target.sessionManager.getSessionId();
+        return rows.filter((r) => r.sessionId !== selfId);
+      },
+      readSibling: (row, limit, skipFromEnd) => this.siblingMessages(row.path, limit, skipFromEnd),
+      askSibling: (row, text) => this.askSibling(row.path, text),
+      abortSibling: (row) => this.abortSibling(row.path),
+      spawnSession: (opts) => this.siblingSpawn(target.cwd, opts),
+    });
+  }
+
+  /** 某个会话的实时状态（池内 runtime + 按会话归属的待答对话框）。 */
+  private siblingState(path: string): { running: boolean; pendingKind: "question" | "permission" | null } {
+    const rt = this.freshPoolEntry(path)?.runtime;
+    if (!rt) return { running: false, pendingKind: null };
+    const pendings = [...this.pendingDialogs.values()].filter((d) => d.sessionId === rt.session.sessionId);
+    return {
+      running: rt.session.isStreaming || rt.session.isCompacting,
+      pendingKind: pendingDialogsKind(pendings),
+    };
+  }
+
+  /**
+   * 分组内会话行。用轻量扫描（只读头尾）+ 名字索引 + 实时状态，**不**碰 sessionsAll 的缓存
+   * （那是渲染层列表用的，键是「全部分组」，这里混写会把它打乱）。
+   */
+  private async siblingRows(groupPath: string): Promise<SiblingRow[]> {
+    const scanned = await scanGroupSessionDirs(this.agentDir, [groupPath]);
+    const list = mergeNameIndexRows(scanned, [...this.nameIndexByPath.values()]);
+    // 池内会话补进来（REQ-443）：pi 只在会话有了第一条消息才落盘，刚建的空会话扫不到，
+    // 但它确实在池里活着——super agent 要能找到它，否则「新建 → 派活」这条路是断的。
+    const known = new Set(list.map((s) => s.path));
+    const prefix = groupPath.replace(/\/+$/, "");
+    for (const [key, entry] of this.pool) {
+      if (known.has(key)) continue;
+      const session = entry.runtime.session;
+      const cwd = entry.runtime.cwd || session.sessionManager.getCwd();
+      if (!(cwd === prefix || cwd.startsWith(prefix + "/"))) continue;
+      list.push({
+        path: key,
+        sessionId: session.sessionId,
+        cwd,
+        name: session.sessionName ?? null,
+        modifiedMs: Date.now(),
+        sizeBytes: 0,
+        messageCount: session.messages.length,
+      });
+    }
+    return orderSiblingRows(list.map((s) => toSiblingRow(s, this.siblingState(s.path))));
+  }
+
+  /**
+   * 读某会话最近消息（带 entryId 与注入标记）。
+   * 池内有运行时就用活的 sessionManager（含未落盘条目）；否则只读打开文件——**不为读而建 runtime**。
+   */
+  private async siblingMessages(
+    path: string,
+    limit: number,
+    skipFromEnd: number,
+  ): Promise<{ items: SiblingMessageView[]; hasMore: boolean; total: number }> {
+    const rt = this.freshPoolEntry(path)?.runtime;
+    if (!rt && !fs.existsSync(path)) {
+      throw new Error(`这个会话还没有落盘（没发过任何消息）：${path}。先在界面里给它发一条消息，或换一个会话`);
+    }
+    const manager = rt?.session.sessionManager ?? this.pi.SessionManager.open(path);
+    const views: SiblingMessageView[] = [];
+    for (const entry of manager.getEntries()) {
+      if (entry.type !== "message") continue;
+      const mapped = toChatMessage(entry.message as never);
+      if (!mapped) continue;
+      if (mapped.role === "user") {
+        views.push({
+          entryId: entry.id,
+          role: "user",
+          text: mapped.text,
+          timestamp: mapped.timestamp,
+          ...(this.isInjected(path, mapped.text, mapped.timestamp) ? { injected: true } : {}),
+        });
+      } else if (mapped.role === "assistant") {
+        const text = mapped.blocks
+          .filter((b): b is Extract<(typeof mapped.blocks)[number], { type: "text" }> => b.type === "text")
+          .map((b) => b.text)
+          .join("\n");
+        if (text.trim()) views.push({ entryId: entry.id, role: "assistant", text, timestamp: mapped.timestamp });
+      } else if (mapped.role === "system" || mapped.role === "notice") {
+        views.push({ entryId: entry.id, role: mapped.role, text: mapped.text, timestamp: mapped.timestamp });
+      }
+    }
+    const page = tailSlice(views, limit, skipFromEnd);
+    return { items: page.items, hasMore: page.hasMore, total: views.length };
+  }
+
+  /**
+   * 跨会话单飞队列：同一会话的「提交」串行（用户输入与 super 派发共用一条）。
+   * 只串行提交、不串行整轮运行——目标在跑时 pi 自己会把下一条按 followUp 排进队列。
+   */
+  private enqueueSibling<T>(key: string, task: () => Promise<T>): Promise<T> {
+    this.heldFiles.add(key);
+    const prev = this.siblingQueues.get(key) ?? Promise.resolve();
+    const run = prev.then(task, task);
+    const next = run.finally(() => {
+      if (this.siblingQueues.get(key) === next) {
+        this.siblingQueues.delete(key);
+        this.heldFiles.delete(key);
+      }
+    });
+    this.siblingQueues.set(key, next);
+    return next;
+  }
+
+  /** 冷加载一个会话 runtime 用于派活（**不**接成界面当前会话）。 */
+  private async ensureSiblingRuntime(path: string): Promise<AgentSessionRuntime> {
+    const hit = this.freshPoolEntry(path);
+    if (hit) {
+      hit.lastUsedAt = Date.now();
+      return hit.runtime;
+    }
+    // pi 只在会话有了第一条消息才落文件：没落盘的会话打不开，直接给可执行的提示。
+    if (!fs.existsSync(path)) {
+      throw new Error(`这个会话还没有落盘（没发过任何消息）：${path}。先在界面里给它发一条消息，或换一个会话`);
+    }
+    const sm = this.pi.SessionManager.open(path);
+    const rt = await this.pi.createAgentSessionRuntime(this.createRuntime, {
+      cwd: sm.getCwd(),
+      agentDir: this.agentDir,
+      sessionManager: sm,
+      sessionStartEvent: { type: "session_start", reason: "resume" },
+    });
+    // 后台会话永远不是「当前」运行时：只有真被接成当前时才需要 rebind。
+    rt.setRebindSession(() => (rt === this.runtime ? this.rebind() : Promise.resolve()));
+    this.pool.set(path, { runtime: rt, lastUsedAt: Date.now(), unsub: this.subscribeRuntime(rt) });
+    // 必须绑扩展：权限门禁/斜杠命令对这条会话要真正生效（但不动界面当前会话）。
+    await this.bindRuntime(rt);
+    this.evictIfNeeded();
+    this.log("info", `super 派活：冷加载会话入池 ${path}（池 ${this.pool.size}/${this.poolSize}）`);
+    return rt;
+  }
+
+  /** 把一条指令派发到另一个会话：不等完成，只回报受理结果与目标当前状态。 */
+  private async askSibling(
+    path: string,
+    text: string,
+  ): Promise<{
+    accepted: PromptOutcome | "blocked";
+    blocked?: "question" | "permission";
+    running: boolean;
+    pendingKind: "question" | "permission" | null;
+  }> {
+    const body = text.trim();
+    if (!body) throw new Error("派发内容为空");
+    // 卡在授权/提问的会话不派（REQ-443 P1）：prompt 只会排在对话框后面，用户不点就永远不动，
+    // 而 super agent 不许代答——直接如实回报，让它把这条转达给用户。
+    const before = this.siblingState(path);
+    if (before.pendingKind) {
+      return { accepted: "blocked" as const, blocked: before.pendingKind, running: before.running, pendingKind: before.pendingKind };
+    }
+    this.heldFiles.add(path);
+    try {
+      const rt = await this.ensureSiblingRuntime(path);
+      const busy = rt.session.isStreaming || rt.session.isCompacting;
+      const accepted = await this.enqueueSibling(path, () =>
+        this.promptOn(rt.session, body, busy ? "followUp" : undefined),
+      );
+      // 只有真的开跑了才去认领注入来源：排队中的那条还没落盘，认领会标错人。
+      if (accepted === "started") await this.recordInjection(path, rt, body);
+      const state = this.siblingState(path);
+      return { accepted, running: state.running, pendingKind: state.pendingKind };
+    } finally {
+      if (!this.siblingQueues.has(path)) this.heldFiles.delete(path);
+    }
+  }
+
+  /**
+   * 在分组目录里新建一个**普通** agent 会话（REQ-443 P1），可选立刻派一条任务。
+   *
+   * 为什么由宿主建而不是让 super agent 自己 bash 调 pi：只有宿主能把新会话挂进常驻池、
+   * 绑扩展、登记进侧栏，并且能让它的状态点立刻亮起来。新建的会话**不接成界面当前会话**
+   * （用户还在跟 super agent 说话），完成后广播 `siblingSessionCreated` 让侧栏登记。
+   */
+  private async siblingSpawn(
+    groupPath: string,
+    opts: { cwd?: string; name?: string; task?: string },
+  ): Promise<{ sessionId: string; sessionFile: string; cwd: string; dispatched: boolean }> {
+    const cwd = (opts.cwd?.trim() || groupPath).replace(/\/+$/, "");
+    if (!isWithinGroup(groupPath, cwd)) {
+      throw new Error(`只能在当前分组目录内新建会话（分组：${groupPath}，收到：${cwd}）`);
+    }
+    const sm = this.pi.SessionManager.create(cwd);
+    const rt = await this.pi.createAgentSessionRuntime(this.createRuntime, {
+      cwd: sm.getCwd(),
+      agentDir: this.agentDir,
+      sessionManager: sm,
+      sessionStartEvent: { type: "session_start", reason: "new" },
+    });
+    const file = rt.session.sessionFile ?? null;
+    if (!file) throw new Error("新建会话失败：宿主没有拿到会话文件（大概是 pi 的会话目录不可写）");
+    rt.setRebindSession(() => (rt === this.runtime ? this.rebind() : Promise.resolve()));
+    this.pool.set(file, { runtime: rt, lastUsedAt: Date.now(), unsub: this.subscribeRuntime(rt) });
+    await this.bindRuntime(rt);
+    this.evictIfNeeded();
+
+    const name = opts.name?.trim();
+    if (name) {
+      try {
+        rt.session.setSessionName(name);
+      } catch (err) {
+        this.log("warn", `新会话命名失败（忽略）：${errorMessage(err)}`);
+      }
+    }
+
+    const task = opts.task?.trim();
+    let dispatched = false;
+    if (task) {
+      const busy = rt.session.isStreaming || rt.session.isCompacting;
+      const accepted = await this.enqueueSibling(file, () =>
+        this.promptOn(rt.session, task, busy ? "followUp" : undefined),
+      );
+      // 只有真开跑了才认领注入来源（排队中的那条还没落盘）。
+      if (accepted === "started") await this.recordInjection(file, rt, task);
+      dispatched = true;
+    }
+
+    this.invalidateSessionsCache();
+    this.emit({
+      type: "siblingSessionCreated",
+      createdSessionId: rt.session.sessionId,
+      sessionFile: file,
+      cwd,
+      name: name ?? null,
+    });
+    this.log("info", `super agent 新建会话：${file}（cwd=${cwd}${task ? "，已派活" : ""}）`);
+    return { sessionId: rt.session.sessionId, sessionFile: file, cwd, dispatched };
+  }
+
+  private async abortSibling(path: string): Promise<{ ok: boolean; error?: string }> {
+    const rt = this.freshPoolEntry(path)?.runtime;
+    if (!rt) return { ok: false, error: "没有加载运行时（它没在跑，无需中止）" };
+    if (!rt.session.isStreaming && !rt.session.isCompacting) return { ok: false, error: "当前没有在跑的任务" };
+    await rt.session.abort();
+    return { ok: true };
+  }
+
+  /**
+   * 记下「这条用户消息是 super agent 派发的」。
+   * 键用 timestamp + 文本：state() 走的是 session.messages（没有 entryId），对齐键比把
+   * entryId 一路塞进协议更省事；文本对不上的宁可先不标，也不能标错人。
+   */
+  /**
+   * 注入来源索引的惰性加载：先看内存，第一次访问某会话时读它的自定义条目补上。
+   * 记录本身写在会话文件里（`desktop.superInjection`），所以重启后来源标识不会丢。
+   */
+  private ensureInjectionIndex(path: string): void {
+    if (this.injectedTexts.has(path)) return;
+    const set = new Set<string>();
+    try {
+      for (const entry of this.pi.SessionManager.open(path).getEntries()) {
+        if (entry.type !== "custom" || entry.customType !== SUPER_INJECTION_ENTRY) continue;
+        const data = entry.data as { text?: unknown; timestamp?: unknown } | undefined;
+        if (typeof data?.text === "string" && typeof data.timestamp === "number") {
+          set.add(injectionKey(data.text, data.timestamp));
+        }
+      }
+    } catch {
+      // 文件还不存在（会话没发过消息）/读失败：当作没有注入记录，不阻断 hydrate。
+    }
+    this.injectedTexts.set(path, set);
+  }
+
+  private async recordInjection(path: string, rt: AgentSessionRuntime, text: string): Promise<void> {
+    // preflightResult 在「消息已备好、首个请求还没发」时就 resolve，那一刻 user 条目可能刚写进去
+    // 也可能还差一拍：轮询几拍再认领，宁可先不标也不能标错人（标错 = 把用户自己的话伪装成派发）。
+    const want = text.trim();
+    const deadline = Date.now() + 3000;
+    do {
+      const entries = rt.session.sessionManager.getEntries();
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const entry = entries[i];
+        if (!entry || entry.type !== "message") continue;
+        const mapped = toChatMessage(entry.message as never);
+        if (mapped?.role !== "user") continue;
+        if (mapped.text.trim() !== want) break; // 最后一条 user 不是它 → 还没落盘，等下一拍
+        const key = injectionKey(mapped.text, mapped.timestamp);
+        const set = this.injectedTexts.get(path) ?? new Set<string>();
+        set.add(key);
+        this.injectedTexts.set(path, set);
+        // 落成会话自定义条目（REQ-443 P1）：重启后读回来，来源标识不依赖内存。
+        try {
+          rt.session.sessionManager.appendCustomEntry(SUPER_INJECTION_ENTRY, {
+            text: mapped.text,
+            timestamp: mapped.timestamp,
+            by: this.session.sessionId,
+          });
+        } catch (err) {
+          this.log("warn", `注入来源落盘失败（这次仍按内存标记）：${errorMessage(err)}`);
+        }
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    } while (Date.now() < deadline);
+    this.log("warn", `super 派发已受理，但没认领到注入消息（${path}）：界面上会显示成普通用户消息`);
+  }
+
+  private isInjected(path: string, text: string, timestamp: number): boolean {
+    this.ensureInjectionIndex(path);
+    return this.injectedTexts.get(path)?.has(injectionKey(text, timestamp)) ?? false;
   }
 
   /**
@@ -822,9 +1200,22 @@ export class AgentHost {
     images?: WireImage[],
     target?: "fork",
   ): Promise<PromptOutcome> {
-    // target=fork：推到旁路会话（REQ-445），主会话一摇头不动。
+    // target=fork：推到旁路会话（REQ-445），主会话一动不动。
     const session = target === "fork" ? this.fork?.runtime.session : this.session;
     if (!session) throw new Error("fork 会话不存在（未创建或已释放）");
+    return this.promptOn(session, text, streamingBehavior, images);
+  }
+
+  /**
+   * 对**指定会话对象**提交一轮输入（REQ-443）：当前会话与 super agent 派活的目标会话共用这套
+   * 受理语义（preflightResult 尽早拿结果，不等整轮结束）。REQ-445 的 fork 旁路会话也走这里。
+   */
+  private promptOn(
+    session: AgentSession,
+    text: string,
+    streamingBehavior?: "steer" | "followUp",
+    images?: WireImage[],
+  ): Promise<PromptOutcome> {
     return new Promise<PromptOutcome>((resolve) => {
       let done = false;
       const settle = (outcome: PromptOutcome) => {
@@ -1252,15 +1643,27 @@ function fileSize(path: string): number {
   }
 }
 
-export function poolStates(pool: ReadonlyMap<string, { runtime: AgentSessionRuntime; lastUsedAt: number }>): Map<string, PoolEntryState> {
+export function poolStates(
+  pool: ReadonlyMap<string, { runtime: AgentSessionRuntime; lastUsedAt: number }>,
+  held?: ReadonlySet<string>,
+): Map<string, PoolEntryState> {
   const out = new Map<string, PoolEntryState>();
   for (const [key, value] of pool) {
     out.set(key, {
       lastUsedAt: value.lastUsedAt,
       busy: value.runtime.session.isStreaming || value.runtime.session.isCompacting,
+      // super agent 持有的会话（REQ-443）：排队期间不忙，但同样不能驱逐/挂起。
+      ...(held?.has(key) ? { held: true } : {}),
     });
   }
   return out;
+}
+
+/** super agent 注入来源在会话文件里的自定义条目类型（REQ-443）。 */
+const SUPER_INJECTION_ENTRY = "desktop.superInjection";
+
+function injectionKey(text: string, timestamp: number): string {
+  return `${timestamp}:${text.trim()}`;
 }
 
 export function errorMessage(err: unknown): string {

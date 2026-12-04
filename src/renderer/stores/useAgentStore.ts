@@ -25,7 +25,7 @@ import type {
   WireImage,
 } from "@shared/protocol";
 import { agentClient, cachedCommands, configClient } from "@/services/agentClient";
-import { addGroup, ensureGroups, openSession, rememberSessionGroup, resolveGroupForSession } from "@shared/session-groups";
+import { addGroup, ensureGroups, matchGroupForCwd, openSession, rememberSessionGroup, resolveGroupForSession } from "@shared/session-groups";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
 export interface LiveBlock {
@@ -449,6 +449,28 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         messages: s.messages.filter((m) => m.role === "notice" && m.timestamp >= keepFrom),
       }));
       void get().refreshSession();
+      return;
+    }
+    if (event.type === "siblingSessionCreated") {
+      // super agent 在分组里新开了会话（REQ-443 P1）：登记进它所属分组的打开清单，
+      // 让侧栏立刻出现这一行；不切当前会话（用户还在跟 super agent 说话）。
+      void (async () => {
+        try {
+          const cfg = await configClient.get();
+          const st = ensureGroups(
+            { groups: cfg.groups, activeGroupId: cfg.activeGroupId, openSessions: cfg.openSessions },
+            cfg.cwd,
+          );
+          const group = matchGroupForCwd(st.groups, event.cwd);
+          if (!group) return;
+          await get().registerSessionFile(event.sessionFile, group.id);
+          get().pushNotice(
+            `super agent 在「${group.label}」新建了会话${event.name ? `「${event.name}」` : ""}：点侧栏即可接手`,
+          );
+        } catch {
+          // 登记失败不影响对话；用户仍能在历史会话里找到它。
+        }
+      })();
       return;
     }
     if (event.type === "sessionStatus") {

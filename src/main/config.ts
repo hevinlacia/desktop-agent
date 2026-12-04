@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolveConfig } from "../shared/config";
+import { pruneSuperAgents } from "../shared/session-groups";
 import type { AppConfig } from "../shared/protocol";
 
 let current: AppConfig = resolveConfig(null, os.homedir());
@@ -38,6 +39,20 @@ export function loadConfig(): LoadedConfig {
   if (!isDirectory(config.cwd)) {
     warnings.push(`配置的工作目录不存在：${config.cwd}，已改用 ${os.homedir()}`);
     config = { ...config, cwd: os.homedir() };
+  }
+
+  // super agent 对账（REQ-443）：pi 只在会话有了第一条消息才落文件，所以「建了但没用过」的
+  // super agent 在下次启动时文件仍不存在——留着就是一条指向不存在会话的死映射，启动时清掉。
+  const prunedSuper = pruneSuperAgents(
+    config.superAgents,
+    config.groups.map((g) => g.id),
+    (p) => fs.existsSync(p),
+  );
+  if (prunedSuper !== config.superAgents) {
+    const dropped = Object.keys(config.superAgents).filter((k) => !(k in prunedSuper));
+    warnings.push(`已清理失效的 super agent 绑定：${dropped.join("、")}`);
+    config = { ...config, superAgents: prunedSuper };
+    writeConfig(config);
   }
 
   current = config;

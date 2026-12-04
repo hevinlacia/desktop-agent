@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useAgentStore, liveToBlocks } from "@/stores/useAgentStore";
 import { Blocks } from "./MessageBubble";
 import { MessageBubble } from "./MessageBubble";
-import { Loader2, Sparkles } from "lucide-react";
+import { Bot, Loader2, Sparkles } from "lucide-react";
+import { groupIdForSuperAgent } from "@shared/session-groups";
 
 /**
  * 对话流。
@@ -24,6 +25,10 @@ export function MessageList() {
   const toolExec = useAgentStore((s) => s.toolExec);
   const pendingSessionFile = useAgentStore((s) => s.pendingSessionFile);
   const sessionId = useAgentStore((s) => s.sessionId);
+  const sessionFile = useAgentStore((s) => s.sessionFile);
+  const config = useAgentStore((s) => s.config);
+  // 当前会话是不是分组 super agent（REQ-443）：决定助手气泡的头像与标识。
+  const superAgentSession = groupIdForSuperAgent(config?.superAgents, sessionFile) !== null;
   const containerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   /** 是否跟随底部（REQ-350）：用户上翻看历史时置 false，流式输出不再拽走视口；滚回底部自动恢复。 */
@@ -147,14 +152,17 @@ export function MessageList() {
             rewindFromNewest={m.role === "user" ? rewindIdx.get(i) : undefined}
             rewindDisabled={running || sessionBusy !== null}
             onRewind={(idx: number) => void useAgentStore.getState().rewindToUserMessage(idx)}
+            superAgentSession={superAgentSession}
           />
         ));
       })()}
 
       {hasLive && (
         <div className="flex gap-2 px-1 py-2">
-          <div className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-accent text-white">
-            <Sparkles size={12} />
+          <div
+            className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-full text-white ${superAgentSession ? "bg-indigo-500" : "bg-accent"}`}
+          >
+            {superAgentSession ? <Bot size={12} /> : <Sparkles size={12} />}
           </div>
           <div className="min-w-0 flex-1 pt-0.5">
             <Blocks blocks={liveBlocks} toolExec={toolExec} streaming={running} />

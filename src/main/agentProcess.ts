@@ -289,6 +289,16 @@ export class AgentProcess {
     return this.send<void>((id) => ({ id, cmd: "setPoolConfig", poolSize, idleSuspendMs, idleExemptFiles }));
   }
 
+  /** 同步 super agent 映射（REQ-443）：宿主靠它判定某会话是不是 super agent。 */
+  setSuperAgents(superAgents: Record<string, string>) {
+    return this.send<void>((id) => ({ id, cmd: "setSuperAgents", superAgents }));
+  }
+
+  /** 在分组目录里新建 super agent 会话（宿主会给它的运行时注入跨会话工具）。 */
+  newSuperAgent(cwd: string) {
+    return this.send<NewSessionResult>((id) => ({ id, cmd: "newSuperAgent", cwd }));
+  }
+
   /** 往前翻页拿更早的消息（REQ-346 首屏只渲染最近一页）。 */
   earlierMessages(fromEnd: number, count: number) {
     return this.send<EarlierMessagesResult>((id) => ({ id, cmd: "earlierMessages", fromEnd, count }));

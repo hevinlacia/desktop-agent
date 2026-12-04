@@ -13,6 +13,11 @@ import {
   pruneMissing,
   rememberSessionGroup,
   removeGroup,
+  clearSuperAgent,
+  groupIdForSuperAgent,
+  pruneSuperAgents,
+  setSuperAgent,
+  superAgentFor,
   resolveGroupForSession,
   SESSION_GROUP_MEMORY_MAX,
   renameGroup,
@@ -294,5 +299,46 @@ describe("rememberSessionGroup（REQ-408）", () => {
     expect(Object.keys(m)).toHaveLength(SESSION_GROUP_MEMORY_MAX);
     expect(m["/s/0.jsonl"]).toBeUndefined();
     expect(m[`/s/${SESSION_GROUP_MEMORY_MAX + 4}.jsonl`]).toBe("wms");
+  });
+});
+
+describe("super agent 映射（REQ-443）", () => {
+  it("同组唯一：写入即覆盖，不产生第二条", () => {
+    const m1 = setSuperAgent(undefined, "wms-1", "/s/super-a.jsonl");
+    expect(superAgentFor(m1, "wms-1")).toBe("/s/super-a.jsonl");
+    const m2 = setSuperAgent(m1, "wms-1", "/s/super-b.jsonl");
+    expect(Object.keys(m2)).toEqual(["wms-1"]);
+    expect(superAgentFor(m2, "wms-1")).toBe("/s/super-b.jsonl");
+  });
+
+  it("没有 super agent 时返回 null（分组头据此显示「+ Super」）", () => {
+    expect(superAgentFor(undefined, "wms-1")).toBeNull();
+    expect(superAgentFor({}, "wms-1")).toBeNull();
+    expect(superAgentFor({ "wms-1": "  " }, "wms-1")).toBeNull();
+    expect(superAgentFor({ "wms-1": "/s/a.jsonl" }, null)).toBeNull();
+  });
+
+  it("按会话路径反查分组（身份判定）", () => {
+    const m = { "wms-1": "/s/a.jsonl", tools: "/s/b.jsonl" };
+    expect(groupIdForSuperAgent(m, "/s/b.jsonl")).toBe("tools");
+    expect(groupIdForSuperAgent(m, "/s/c.jsonl")).toBeNull();
+    expect(groupIdForSuperAgent(m, null)).toBeNull();
+  });
+
+  it("清空单组映射，其他组不受影响", () => {
+    const m = { "wms-1": "/s/a.jsonl", tools: "/s/b.jsonl" };
+    expect(clearSuperAgent(m, "wms-1")).toEqual({ tools: "/s/b.jsonl" });
+    // 本来就没有：引用不变（调用方据此跳过持久化）
+    expect(clearSuperAgent(m, "nope")).toBe(m);
+  });
+
+  it("对账：分组已删 / 会话文件已消失的条目被清掉", () => {
+    const m = { "wms-1": "/s/a.jsonl", tools: "/s/gone.jsonl", dead: "/s/x.jsonl" };
+    const next = pruneSuperAgents(m, ["wms-1", "tools"], (p) => p === "/s/a.jsonl");
+    expect(next).toEqual({ "wms-1": "/s/a.jsonl" });
+    // 全部有效：引用不变，不触发无意义写盘
+    const keep = { "wms-1": "/s/a.jsonl" };
+    expect(pruneSuperAgents(keep, ["wms-1"], () => true)).toBe(keep);
+    expect(pruneSuperAgents(undefined, [], () => true)).toEqual({});
   });
 });

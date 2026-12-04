@@ -91,6 +91,33 @@ session 对象会换成另一个文件。踩过的两个坑：
 - 现在三道防线：`wire()` 同步 `currentFile`；`rebind()` 清掉所有指向同一 runtime 的旧 key；
   `poolSwitch` 用 `freshPoolEntry` 校验「key == runtime 当前的 sessionFile」，不新鲜就按未命中冷加载。
 
+## 分组 super agent（REQ-443）
+
+分组里可以有一个**常驻 super agent 会话**（`config.superAgents: groupId → sessionFile`，同组唯一）。
+它的身份**不看会话名**（用户随时能改名），只看这份映射；应用启动时会把「分组已删除 / 会话文件
+不存在」的条目清掉（pi 只在会话有第一条消息时才落文件，所以建了但没用过的会话在重启后会被回收）。
+
+它本质仍是普通 pi 会话，区别只有这几点：
+
+1. **工具集**：创建它的 runtime 时用 `customTools` 注入 `group_sessions / session_read / session_ask /
+   session_abort`（`src/agent/super-tools.ts`），普通会话不注入——否则任何会话都能指挥别的会话。
+2. **跨会话层**（`host.ts` 的 super agent 段）：读别人走轻量扫描 + `SessionManager.open`（不为读而建
+   runtime）；派活才冷加载 runtime 入池，且**不接成界面当前会话**（`bindRuntime` 只绑扩展、不动
+   `this.session`）。冷加载会话用 `held` 标记，`pickEvict`/`pickIdle` 都会跳过它——否则排队中的
+   派活会被池驱逐变成悬空 prompt。
+3. **身份区分**：派活落到目标会话就是一条 `user` 消息，宿主按「timestamp+文本」记下注入来源，
+   `agent_state` 里带 `source: "super"`，渲染层换成「Super 派发」气泡；super 会话自己的助手消息
+   用机器人头像 + `SUPER` 标识。
+
+4. **新建会话**（P1）：`session_spawn` 由宿主建 runtime（不接成当前会话）、挂进池、绑扩展，再广播
+   `siblingSessionCreated`，渲染层按 `cwd` 匹配分组把它登记进打开清单——用户点侧栏就能接手。
+   `cwd` 只能落在分组目录内（`isWithinGroup`），越界拒绝。
+
+三条硬约束：**同一会话的提交串行**（用户输入与 super 派发共用 `enqueueSibling` 单飞队列，只串行
+提交不串行整轮运行）；**不代答权限/提问对话框**——目标卡在授权/提问时 `session_ask` 直接拒绝派发并
+如实回报，由用户去点；**注入来源落盘**——派发落成的那条 user 消息旁边会 append 一条
+`custom` 条目（`customType: "desktop.superInjection"`），重启后读回来仍然标「Super 派发」。
+
 ## 需求代码差异
 
 右侧需求栏每张卡片有「差异」入口，打开的是一个**只读快照查看器**（`DiffDialog`），

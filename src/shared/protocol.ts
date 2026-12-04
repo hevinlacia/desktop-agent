@@ -47,6 +47,18 @@ export type AgentEvent =
   /** 需要用户在 UI 上作答的扩展对话框（权限确认等）。 */
   | { type: "extensionUi"; sessionId: string; request: ExtensionUiRequest }
   /**
+   * super agent 在分组里新建了一个普通会话（REQ-443 P1）：让侧栏把它登记进分组的打开清单，
+   * 用户点开就能接手。`sessionId` 是发起的 super 会话（保证不被会话过滤丢掉）。
+   */
+  | {
+      type: "siblingSessionCreated";
+      sessionId: string;
+      createdSessionId: string;
+      sessionFile: string;
+      cwd: string;
+      name?: string | null;
+    }
+  /**
    * 池内任意会话的运行状态变化（REQ-346 修复轮四）：后台会话的事件不转发，
    * 只广播轻量状态，侧栏用它画运行中/申请权限的圆点。在 sessionId 过滤之前处理。
    */
@@ -99,7 +111,17 @@ export interface WireImage {
 
 /** 会话消息（已归一，前端直接渲染）。 */
 export type ChatMessage =
-  | { role: "user"; text: string; images: number; timestamp: number }
+  | {
+      role: "user";
+      text: string;
+      images: number;
+      timestamp: number;
+      /**
+       * 这条用户消息是谁写的（REQ-443）：`user` = 用户自己，`super` = 分组 super agent 派发的指令。
+       * 缺失视为 `user`（历史消息、普通会话都没有这个字段）。
+       */
+      source?: "user" | "super";
+    }
   | {
       role: "assistant";
       blocks: ContentBlock[];
@@ -337,6 +359,13 @@ export interface AppConfig {
   activeGroupId: string | null;
   /** 每个分组「打开」的会话（session 文件路径，最近活跃在前）；不在清单里的进历史会话。 */
   openSessions: Record<string, string[]>;
+  /**
+   * 分组级 super agent（REQ-443）：groupId → super agent 会话文件路径，同一分组最多一条。
+   *
+   * 身份唯一真源就是这份映射（不靠会话名/名字前缀——用户随时能改名）。
+   * 用户删掉会话文件后由应用侧对账清空该条，不留下指向不存在会话的坏状态。
+   */
+  superAgents: Record<string, string>;
   /**
    * 会话归属记忆（REQ-408）：会话文件 → 它上次所在的分组 id。
    *

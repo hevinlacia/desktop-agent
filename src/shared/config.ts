@@ -28,6 +28,7 @@ export function defaultConfig(homeDir: string): AppConfig {
     groups: [],
     activeGroupId: null,
     openSessions: {},
+    superAgents: {},
     sessionGroupMemory: {},
     sessionPoolSize: DEFAULT_SESSION_POOL_SIZE,
     sessionIdleSuspendMinutes: DEFAULT_SESSION_IDLE_SUSPEND_MINUTES,
@@ -55,8 +56,10 @@ export function resolveConfig(raw: unknown, homeDir: string): AppConfig {
     groups: groups(raw.groups),
     activeGroupId: text(raw.activeGroupId) ?? null,
     openSessions: openSessions(raw.openSessions),
+    // 分组级 super agent（REQ-443）：groupId → 会话文件路径。失效对账在应用侧做。
+    superAgents: stringMap(raw.superAgents),
     // 会话归属记忆（REQ-408）：路径 → 分组 id；脏数据整体丢弃即可（只是提示信息）。
-    sessionGroupMemory: sessionGroupMemory(raw.sessionGroupMemory),
+    sessionGroupMemory: stringMap(raw.sessionGroupMemory),
     // 池大小夹到 [1, 50]；闲置分钟允许 0（= 不挂起），上限 24h 够用了
     sessionPoolSize: num(raw.sessionPoolSize, d.sessionPoolSize, 1, MAX_SESSION_POOL_SIZE),
     sessionIdleSuspendMinutes: num(raw.sessionIdleSuspendMinutes, d.sessionIdleSuspendMinutes, 0, 1440),
@@ -136,9 +139,8 @@ function groups(v: unknown): SessionGroup[] {
   return out;
 }
 
-/** 打开会话清单：只保留「groupId → 字符串数组」这一种形状。 */
-/** 会话归属记忆（REQ-408）：只保留 string→string 的条目。 */
-function sessionGroupMemory(v: unknown): Record<string, string> {
+/** 只保留「string → 非空 string」的条目（会话归属记忆、super agent 映射共用）。 */
+function stringMap(v: unknown): Record<string, string> {
   if (!isRecord(v)) return {};
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(v)) {

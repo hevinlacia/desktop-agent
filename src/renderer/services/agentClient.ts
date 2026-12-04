@@ -89,6 +89,10 @@ export const agentClient = {
   forkState: () => call("agent_fork_state"),
   /** 新建会话；传 cwd = 所属分组路径（REQ-409），不传沿用当前 runtime cwd。 */
   newSession: (cwd?: string) => call("agent_new_session", cwd ? { cwd } : undefined),
+  /** 在分组目录新建 super agent 会话（REQ-443）：宿主会给它注入跨会话工具。 */
+  newSuperAgent: (cwd: string) => call("agent_new_super_agent", { cwd }),
+  /** 同步 super agent 映射（新建/清除后调用，宿主据此判定身份）。 */
+  setSuperAgents: (superAgents: Record<string, string>) => call("agent_set_super_agents", { superAgents }),
   switchSession: (sessionPath: string) => call("agent_switch_session", { sessionPath }),
   stats: () => call("agent_stats"),
   setModel: (provider: string, modelId: string, persist?: boolean) => call("agent_set_model", { provider, modelId, persist }),

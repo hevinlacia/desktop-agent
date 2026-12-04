@@ -189,6 +189,79 @@ export function matchGroupForCwd(groups: SessionGroup[], cwd?: string): SessionG
   return best;
 }
 
+/**
+ * 分组级 super agent（REQ-443）。
+ *
+ * 模型：一个分组（= 工作目录）最多一个常驻 super agent 会话，身份唯一真源是 config
+ * 里的 `groupId → sessionPath` 映射（不靠会话名：用户随时能改名）。这里只放纯函数，
+ * 读写 config 与建会话由调用方负责。
+ */
+export type SuperAgentMap = Record<string, string>;
+
+/** 该分组的 super agent 会话路径；没有返回 null。 */
+export function superAgentFor(
+  superAgents: SuperAgentMap | undefined,
+  groupId: string | null | undefined,
+): string | null {
+  if (!groupId) return null;
+  const hit = superAgents?.[groupId];
+  return hit && hit.trim() ? hit : null;
+}
+
+/** 会话文件属于哪个分组的 super agent（身份判定/入口高亮用）；不是 super 返回 null。 */
+export function groupIdForSuperAgent(
+  superAgents: SuperAgentMap | undefined,
+  sessionPath: string | null | undefined,
+): string | null {
+  if (!sessionPath || !superAgents) return null;
+  for (const [groupId, path] of Object.entries(superAgents)) {
+    if (path === sessionPath) return groupId;
+  }
+  return null;
+}
+
+/**
+ * 设置分组的 super agent。同一分组只会有一条：已有就覆盖（调用方应先做「已存在」判断，
+ * 界面上有 super agent 的分组不再提供新建入口，宿主侧也会拦）。
+ */
+export function setSuperAgent(
+  superAgents: SuperAgentMap | undefined,
+  groupId: string,
+  sessionPath: string,
+): SuperAgentMap {
+  return { ...(superAgents ?? {}), [groupId]: sessionPath };
+}
+
+export function clearSuperAgent(superAgents: SuperAgentMap | undefined, groupId: string): SuperAgentMap {
+  if (!superAgents?.[groupId]) return superAgents ?? {};
+  const next = { ...superAgents };
+  delete next[groupId];
+  return next;
+}
+
+/**
+ * 对账：分组已删除，或 super agent 的会话文件已不存在 → 清掉那条映射。
+ * 返回原对象（引用不变）表示无需写入，调用方可据此跳过持久化。
+ */
+export function pruneSuperAgents(
+  superAgents: SuperAgentMap | undefined,
+  groupIds: Iterable<string>,
+  exists: (path: string) => boolean,
+): SuperAgentMap {
+  if (!superAgents) return {};
+  const keep = new Set(groupIds);
+  let changed = false;
+  const next: SuperAgentMap = {};
+  for (const [groupId, path] of Object.entries(superAgents)) {
+    if (!keep.has(groupId) || !path || !exists(path)) {
+      changed = true;
+      continue;
+    }
+    next[groupId] = path;
+  }
+  return changed ? next : superAgents;
+}
+
 /** 历史会话候选：排除已打开的；给 cwdPrefix 时只留该目录（含子目录）下的会话（REQ-368 分组联动）。 */
 export function historySessions<T extends { path: string; modifiedMs?: number; cwd?: string }>(
   all: T[],

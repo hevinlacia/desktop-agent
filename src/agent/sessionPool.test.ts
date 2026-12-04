@@ -124,3 +124,26 @@ describe("mergeNameIndexRows 权威名字索引合并（REQ-352）", () => {
     expect(out[1]).toMatchObject({ name: "新会话", messageCount: 5 });
   });
 });
+
+describe("super agent 持有的会话（REQ-443 held）", () => {
+  const held = (lastUsedAt: number): PoolEntryState => ({ lastUsedAt, busy: false, held: true });
+
+  it("pickEvict：held 的会话不被驱逐（排队中的派活会话不能死）", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["held", held(100)],
+      ["free", entry(200)],
+    ]);
+    // held 是最久未用的，本来会被选中；现在应退回 free
+    expect(pickEvict(entries, null)).toBe("free");
+    expect(pickEvict(new Map([["held", held(100)]]), null)).toBeNull();
+  });
+
+  it("pickIdle：held 的会话不被闲置挂起（不忙但要保活）", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["held", held(0)],
+      ["idle", entry(10)],
+    ]);
+    expect(pickIdle(entries, null, 1_000_000, 1000)).toEqual(["idle"]);
+    expect(pickIdle(new Map([["held", held(0)]]), null, 1_000_000, 1000)).toEqual([]);
+  });
+});

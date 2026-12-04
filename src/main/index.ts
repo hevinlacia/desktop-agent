@@ -306,6 +306,8 @@ function createHandlers(): CommandHandlers {
     agent_new_session: (args) => agent.newSession(args?.cwd),
     agent_switch_session: ({ sessionPath }) => agent.switchSession(sessionPath),
     agent_set_pool_config: ({ poolSize, idleSuspendMs }) => agent.setPoolConfig(poolSize, idleSuspendMs),
+    agent_set_super_agents: ({ superAgents }) => agent.setSuperAgents(superAgents),
+    agent_new_super_agent: ({ cwd }) => agent.newSuperAgent(cwd),
     agent_earlier_messages: ({ fromEnd, count }) => agent.earlierMessages(fromEnd, count),
     agent_user_messages: () => agent.userMessages(),
     agent_navigate_to_message: ({ entryId }) => agent.navigateToMessage(entryId),
@@ -555,6 +557,12 @@ function applyConfig(next: AppConfig): AppConfig {
       .setPoolConfig(saved.sessionPoolSize, saved.sessionIdleSuspendMinutes * 60_000, exemptSessionFiles(saved))
       .catch((err: unknown) => sendBootError(`会话池参数下发失败：${errorMessage(err)}`));
   }
+  // super agent 映射变化（REQ-443）：宿主据此判定身份并决定注入哪套工具，热推即可（不重启）。
+  if (JSON.stringify(saved.superAgents ?? {}) !== JSON.stringify(prev.superAgents ?? {})) {
+    void agent
+      .setSuperAgents(saved.superAgents ?? {})
+      .catch((err: unknown) => sendBootError(`super agent 映射下发失败：${errorMessage(err)}`));
+  }
   return saved;
 }
 
@@ -581,6 +589,7 @@ function agentOptions(cfg: AppConfig): AgentInitOptions {
     sessionPoolSize: cfg.sessionPoolSize,
     sessionIdleSuspendMs: cfg.sessionIdleSuspendMinutes * 60_000,
     sessionIdleExemptFiles: exemptSessionFiles(cfg),
+    superAgents: cfg.superAgents ?? {},
   };
 }
 

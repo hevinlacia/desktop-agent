@@ -68,6 +68,8 @@ export const COMMANDS = [
   "agent_new_session",
   "agent_switch_session",
   "agent_set_pool_config",
+  "agent_set_super_agents",
+  "agent_new_super_agent",
   "agent_earlier_messages",
   "agent_user_messages",
   "agent_navigate_to_message",
@@ -133,6 +135,10 @@ export interface CommandIO {
   agent_set_thinking_level: { args: { level: string }; result: void };
   /** 调整会话常驻池参数（设置页保存后主进程推送，不重启 Agent）。 */
   agent_set_pool_config: { args: { poolSize: number; idleSuspendMs: number }; result: void };
+  /** 同步分组 super agent 映射（REQ-443）：新建/清除后让宿主重新判定身份。 */
+  agent_set_super_agents: { args: { superAgents: Record<string, string> }; result: void };
+  /** 在分组目录新建 super agent 会话（REQ-443），返回新会话文件供持久化映射。 */
+  agent_new_super_agent: { args: { cwd: string }; result: NewSessionResult };
   /** 会话消息往前翻页（REQ-346 首屏只渲染最近一页）。 */
   agent_earlier_messages: { args: { fromEnd: number; count: number }; result: EarlierMessagesResult };
   /** 会话回退（REQ-372）：当前会话全部用户消息（entryId+文本，会话顺序）。 */

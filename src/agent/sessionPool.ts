@@ -10,6 +10,12 @@ export interface PoolEntryState {
   lastUsedAt: number;
   /** 正在跑任务（流式/压缩）的会话不能驱逐或挂起。 */
   busy: boolean;
+  /**
+   * 被 super agent 持有（REQ-443）：已排队或正在派活的会话。
+   * 这种会话可能一时不 busy（在排队），但运行时一旦被驱逐，排队中的 prompt 就悬空了，
+   * 所以驱逐与闲置挂起都要跳过它。
+   */
+  held?: boolean;
 }
 
 /**
@@ -23,7 +29,7 @@ export function pickEvict(
   let victim: string | null = null;
   let oldest = Number.POSITIVE_INFINITY;
   for (const [key, entry] of entries) {
-    if (key === currentKey || entry.busy) continue;
+    if (key === currentKey || entry.busy || entry.held) continue;
     if (entry.lastUsedAt < oldest) {
       oldest = entry.lastUsedAt;
       victim = key;
@@ -47,7 +53,7 @@ export function pickIdle(
   if (idleMs <= 0) return [];
   const idle: Array<{ key: string; lastUsedAt: number }> = [];
   for (const [key, entry] of entries) {
-    if (key === currentKey || entry.busy || exempt.has(key)) continue;
+    if (key === currentKey || entry.busy || entry.held || exempt.has(key)) continue;
     if (now - entry.lastUsedAt >= idleMs) idle.push({ key, lastUsedAt: entry.lastUsedAt });
   }
   return idle.sort((a, b) => a.lastUsedAt - b.lastUsedAt).map((e) => e.key);

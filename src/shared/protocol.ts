@@ -99,7 +99,17 @@ export interface WireImage {
 
 /** 会话消息（已归一，前端直接渲染）。 */
 export type ChatMessage =
-  | { role: "user"; text: string; images: number; timestamp: number }
+  | {
+      role: "user";
+      text: string;
+      images: number;
+      timestamp: number;
+      /**
+       * 这条用户消息是谁写的（REQ-443）：`user` = 用户自己，`super` = 分组 super agent 派发的指令。
+       * 缺失视为 `user`（历史消息、普通会话都没有这个字段）。
+       */
+      source?: "user" | "super";
+    }
   | {
       role: "assistant";
       blocks: ContentBlock[];
@@ -337,6 +347,13 @@ export interface AppConfig {
   activeGroupId: string | null;
   /** 每个分组「打开」的会话（session 文件路径，最近活跃在前）；不在清单里的进历史会话。 */
   openSessions: Record<string, string[]>;
+  /**
+   * 分组级 super agent（REQ-443）：groupId → super agent 会话文件路径，同一分组最多一条。
+   *
+   * 身份唯一真源就是这份映射（不靠会话名/名字前缀——用户随时能改名）。
+   * 用户删掉会话文件后由应用侧对账清空该条，不留下指向不存在会话的坏状态。
+   */
+  superAgents: Record<string, string>;
   /**
    * 会话归属记忆（REQ-408）：会话文件 → 它上次所在的分组 id。
    *

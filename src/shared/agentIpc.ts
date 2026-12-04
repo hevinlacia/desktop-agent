@@ -28,6 +28,11 @@ export interface AgentInitOptions {
   sessionIdleSuspendMs: number;
   /** 各分组默认会话（openSessions[0]）豁免闲置挂起（REQ-352 软驻留）。 */
   sessionIdleExemptFiles?: string[];
+  /**
+   * 分组级 super agent 映射（REQ-443）：groupId → 会话文件路径。
+   * 宿主靠它判断「这个会话是不是 super agent」，从而决定是否给它的运行时注入跨会话工具。
+   */
+  superAgents?: Record<string, string>;
 }
 
 export type LogLevel = "info" | "warn" | "error";
@@ -61,6 +66,13 @@ export type AgentRequest =
   | { id: number; cmd: "setModel"; provider: string; modelId: string; persist?: boolean }
   | { id: number; cmd: "setThinkingLevel"; level: string }
   | { id: number; cmd: "setPoolConfig"; poolSize: number; idleSuspendMs: number; idleExemptFiles: string[] }
+  /** 同步 super agent 映射（REQ-443）：配置变更或新建 super agent 后由主进程下发。 */
+  | { id: number; cmd: "setSuperAgents"; superAgents: Record<string, string> }
+  /**
+   * 在分组内建 super agent 会话（REQ-443）：宿主以该目录新建会话，并为它的 runtime 注入
+   * 跨会话工具；返回新会话文件，调用方负责持久化 groupId → sessionFile 映射。
+   */
+  | { id: number; cmd: "newSuperAgent"; cwd: string }
   | { id: number; cmd: "earlierMessages"; fromEnd: number; count: number }
   | { id: number; cmd: "userMessages" }
   | { id: number; cmd: "navigateToMessage"; entryId: string }
@@ -86,6 +98,8 @@ export interface AgentReplies {
   setModel: null;
   setThinkingLevel: null;
   setPoolConfig: null;
+  setSuperAgents: null;
+  newSuperAgent: NewSessionResult;
   earlierMessages: EarlierMessagesResult;
   userMessages: { entryId: string; text: string }[];
   navigateToMessage: { editorText: string | null };

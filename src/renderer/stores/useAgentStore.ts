@@ -249,7 +249,12 @@ interface AgentStore {
   /** 切需求栏范围；切到项目模式时顺带展开面板（REQ-394）。 */
   setReqScope: (scope: { kind: "session" } | { kind: "project"; path: string; label: string }) => void;
   setReqPanelCollapsed: (collapsed: boolean) => void;
-  /** 分组行「需求」按钮：看这个分组目录所属项目的需求池（不切组，不重启 Agent）。 */
+  /**
+   * 把右侧需求栏切到「某分组目录所属项目的需求池」（不切组，不重启 Agent）。
+   *
+   * 没有界面入口了（REQ-461 去掉了分组行 hover 里那个按钮，全量列表由主区的
+   * `reqPoolView` 承担）；这个视图与动作保留着，将来要有别的入口（托盘/标题栏）直接复用。
+   */
   openGroupRequirements: (path: string, label: string) => void;
   /** 打开子 agent 对话视图（REQ-397）；running=该工具是否还在跑。 */
   openSubagentView: (opts: {

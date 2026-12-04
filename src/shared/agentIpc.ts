@@ -64,6 +64,11 @@ export type AgentRequest =
   /** 跨所有工作目录的会话（历史会话用：历史不绑定 cwd）。 */
   | { id: number; cmd: "sessionsAll"; cwds: string[] }
   | { id: number; cmd: "commands" }
+  /**
+   * pi 内置命令 `/reload` 的桌面实现（REQ-458）：重载扩展、skill、prompt 模板与上下文文件。
+   * pi 只把这条命令做在 TUI 里，SDK 的 prompt() 不认识，所以桌面端单开一条通道。
+   */
+  | { id: number; cmd: "reload" }
   | { id: number; cmd: "models" }
   | { id: number; cmd: "stats" }
   | { id: number; cmd: "setModel"; provider: string; modelId: string; persist?: boolean }
@@ -100,6 +105,8 @@ export interface AgentReplies {
   switchSession: null;
   sessions: SessionSummary[];
   commands: SlashCommand[];
+  /** 重载后刷新过的命令表（扩展/skill/模板可能变了）。 */
+  reload: SlashCommand[];
   models: ModelInfo[];
   stats: SessionStats;
   setModel: null;

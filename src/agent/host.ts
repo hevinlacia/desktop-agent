@@ -808,6 +808,8 @@ export class AgentHost {
         return await this.sessionsAll(req.cwds);
       case "commands":
         return this.commands();
+      case "reload":
+        return this.reloadSession();
       case "models":
         return this.models();
       case "stats":
@@ -1500,6 +1502,30 @@ export class AgentHost {
     ];
   }
 
+  /**
+   * 重载扩展 / skill / prompt 模板 / 上下文文件（REQ-458）——pi 的 `/reload` 的桌面实现。
+   *
+   * pi 把 `/reload` 实现在 TUI 交互模式里（`handleReloadCommand`），SDK 的 `prompt()` 不认识它，
+   * 直接发下去会被当成普通用户消息交给模型。这里直接调 `session.reload()`：
+   * 它会在同一个会话对象上重建扩展运行时（bindings 是会话级状态，会自动套到新 runner 上），
+   * 重放 `session_shutdown` / `session_start`，并重新发现 skill/模板/上下文文件。
+   *
+   * 返回重载后的命令表：渲染层的命令联想与「是不是扩展命令」判断共用缓存，必须一起刷新。
+   */
+  private async reloadSession(): Promise<SlashCommand[]> {
+    const s = this.session;
+    // pi 自己在同样条件下抛错（流式/压缩中），提前给出可读的中文原因。
+    if (s.isStreaming) throw new Error("本轮还在运行，等结束再 /reload");
+    if (s.isCompacting) throw new Error("正在压缩上下文，等结束再 /reload");
+    // 旧扩展实例马上作废：把它们挂着的对话框按「取消」结掉，否则那些 promise 永远不结算，
+    // 界面上的对话框点了也只会石沉大海。
+    this.cancelPendingDialogs(s.sessionId);
+    const t0 = Date.now();
+    await s.reload();
+    this.log("info", `已重载扩展 / skill / 模板 / 上下文文件（${Date.now() - t0}ms）`);
+    return this.commands();
+  }
+
   private stats(): SessionStats {
     const s = this.session.getSessionStats();
     return {
@@ -1743,6 +1769,19 @@ export class AgentHost {
 
   private resolveDialog(response: ExtensionUiResponse) {
     this.pendingDialogs.get(response.id)?.settle(response);
+  }
+
+  /**
+   * 把某个会话还没答的对话框全部按「取消」结掉（REQ-458 重载用）。
+   * 只结算宿主侧的 promise（扩展侧按「用户取消」继续），界面上的卡片会被用户点掉或随
+   * 下一次 state() 清空，不在这里主动推事件。
+   */
+  private cancelPendingDialogs(sessionId: string) {
+    for (const dialog of [...this.pendingDialogs.values()]) {
+      if (dialog.sessionId === sessionId) {
+        dialog.settle({ kind: "cancelled", id: dialog.request.id });
+      }
+    }
   }
 
   // ---- 工具 -------------------------------------------------------------

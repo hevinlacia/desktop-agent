@@ -299,11 +299,14 @@ export type PromptOutcome = "started" | "queued" | "handled";
  * 斜杠命令联想的一项，与 pi 自带 RPC 模式的 get_commands 同源：
  * 扩展注册的命令、prompt 模板、skill（名字带 `skill:` 前缀）。
  * 联想只负责把命令名补进输入框；回车提交仍走普通 prompt()，由 pi 自己识别并执行 / 展开。
+ *
+ * `builtin` 是例外：pi 的内置命令（`/reload` 等）只做在 TUI 交互模式里、SDK 的 prompt()
+ * 根本不认识，桌面端自己实现（见 REQ-458 与 `shared/desktopCommands.ts`）。
  */
 export interface SlashCommand {
   name: string;
   description: string;
-  source: "extension" | "prompt" | "skill";
+  source: "extension" | "prompt" | "skill" | "builtin";
   /** 参数提示，例如 `<provider:model>`；没有就不带。 */
   argumentHint?: string;
 }

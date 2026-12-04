@@ -4,6 +4,7 @@ import { useAgentStore, type QueuedMessage } from "@/stores/useAgentStore";
 import { cachedCommands } from "@/services/agentClient";
 import { MAX_IMAGES, addImages, imageFilesFromDataTransfer, wireToPendingImage, type PendingImage } from "@/lib/images";
 import { mergeRecalledText } from "@/lib/draft";
+import { DESKTOP_BUILTIN_COMMANDS } from "@shared/desktopCommands";
 import type { SlashCommand, WireImage } from "@shared/protocol";
 import { CommandSuggestions } from "./CommandSuggestions";
 import { ModelPicker } from "@/components/layout/ModelPicker";
@@ -56,7 +57,12 @@ export function InputBox() {
   /** 正在输入的命令词（不含斜杠）；没在输命令时为 null。 */
   const query = commandQuery(text, caret);
   const matches = useMemo(
-    () => (query === null ? [] : filterCommands(commands?.list ?? [], query)),
+    () =>
+      query === null
+        ? []
+        : // 桌面端自己实现的 pi 内置命令（REQ-458，如 /reload）排在最前：
+          // pi 的 get_commands 里没有它们（那是 TUI 层的东西），但不列出来用户就搜不到。
+          filterCommands([...DESKTOP_BUILTIN_COMMANDS, ...(commands?.list ?? [])], query),
     [query, commands],
   );
   const open = query !== null && matches.length > 0 && !dismissed;

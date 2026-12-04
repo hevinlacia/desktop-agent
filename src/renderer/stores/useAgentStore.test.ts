@@ -544,3 +544,59 @@ describe("useAgentStore Fork 提问视图（REQ-445）", () => {
     expect(useAgentStore.getState().fork?.open).toBe(false);
   });
 });
+
+describe("useAgentStore 上下文指标跟着会话走（REQ-453）", () => {
+  const bigStats = {
+    userMessages: 10,
+    assistantMessages: 10,
+    toolCalls: 5,
+    totalMessages: 20,
+    tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0, totalTokens: 6 },
+    costTotal: 0,
+    contextUsage: { tokens: 250_000, contextWindow: 1_024_000, percent: 24.4 },
+  };
+
+  beforeEach(() => {
+    vi.mocked(agentClient.switchSession).mockResolvedValue(undefined as never);
+    vi.mocked(agentClient.state).mockResolvedValue({
+      sessionId: "session-2",
+      sessionFile: "/s/session-2.jsonl",
+      sessionName: "短会话",
+      cwd: "/w",
+      model: null,
+      defaultModel: null,
+      thinkingLevel: "off",
+      isStreaming: false,
+      isCompacting: false,
+      messages: [],
+      messagesTotal: 0,
+      pendingUi: null,
+      toolExecs: [],
+    } as never);
+  });
+
+  it("切会话时清掉旧会话的 stats（不显示错的百分比）", async () => {
+    useAgentStore.setState({
+      sessionId: "session-1",
+      sessionFile: "/s/session-1.jsonl",
+      stats: bigStats as never,
+      sessionBusy: null,
+      pendingSessionFile: null,
+    });
+    const switching = useAgentStore.getState().switchSession("/s/session-2.jsonl");
+    // 切会话的即时重置块必须把指标一起清掉（否则切换瞬间还是旧会话的数字）
+    await Promise.resolve();
+    expect(useAgentStore.getState().stats?.contextUsage?.percent).not.toBe(24.4);
+    await switching;
+  });
+
+  it("切会话成功后按新会话刷新指标（refreshStats 被打到）", async () => {
+    vi.mocked(agentClient.stats).mockClear();
+    vi.mocked(agentClient.stats).mockResolvedValue({ contextUsage: { tokens: 0, contextWindow: 1_024_000, percent: 0 } } as never);
+    useAgentStore.setState({ sessionId: "session-1", sessionFile: "/s/session-1.jsonl", sessionBusy: null });
+    await useAgentStore.getState().switchSession("/s/session-2.jsonl");
+    await Promise.resolve();
+    expect(agentClient.stats).toHaveBeenCalled();
+    expect(useAgentStore.getState().stats?.contextUsage?.percent).toBe(0);
+  });
+});

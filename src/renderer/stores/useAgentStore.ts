@@ -926,6 +926,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     set(hydrate(state));
     const file = info.sessionFile ?? state.sessionFile;
     if (file) await get().registerSessionFile(file);
+    // 新会话的指标立刻取一次（REQ-453）：否则「上下文占用」要等这一轮跑完才出现。
+    void get().refreshStats();
   },
 
   async switchSession(path, knownName) {
@@ -967,6 +969,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       olderMessages: [],
       hasOlder: false,
       loadingOlder: false,
+      // 预估的上下文占用/吞吐是「上一条会话」的数字（REQ-453）：切换窗口期先清掉，
+      // 否则冷加载那 1-2 秒里还是旧会话的百分比。真值由切换完成后的 refreshStats 补上。
+      stats: null,
+      lastUsage: null,
       // 视图记忆（REQ-382）：A 的覆盖视图存档，恢复 B 上次的视图状态（无存档=对话流）。
       // hydrate 的类型 Pick 虽含 reqView/historyView，但运行时对象没有这两个键——切会话清视图
       // 必须在这里显式做，别指望 hydrate。
@@ -980,6 +986,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       await agentClient.switchSession(path);
       const state = await agentClient.state();
       set({ ...hydrate(state), pendingSessionFile: null, sessionBusy: null });
+      // 指标按新会话取一次（REQ-453）：hydrate 只是清空，不清就永远是空的/旧的值。
+      void get().refreshStats();
       // 切回有排队消息的会话且已不在运行：继续送入（REQ-364）。
       void get().drainQueued(get().sessionFile ?? get().sessionId ?? "");
     } catch (e) {
@@ -1049,6 +1057,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       const keepFrom = Date.now() - NOTICE_KEEP_MS;
       const notices = get().messages.filter((m) => m.role === "notice" && m.timestamp >= keepFrom);
       set({ ...next, messages: [...(next.messages ?? []), ...notices] });
+      // 指标跟着刷新（REQ-453）：扩展发起的切换同样要显示目标会话自己的数字。
+      void get().refreshStats();
     } catch (e) {
       set((s) => ({ messages: [...s.messages, notice(errText(e), "error")] }));
     }
@@ -1513,6 +1523,11 @@ function hydrate(state: SessionState): Partial<AgentStore> {
     sessionId: state.sessionId,
     sessionFile: state.sessionFile,
     sessionName: state.sessionName,
+    // 会话级指标必须跟着会话走（REQ-453）：stats 是「当前会话」的上下文占用/吞吐快照，
+    // 之前没在这里清，切到别的会话后输入框仍显示上一个会话的百分比（用户实测 25% 串到新会话），
+    // 而且 refreshStats 只在 bootstrap/runSettled 调，所以会一直错到新会话跑完一轮。
+    stats: null,
+    lastUsage: null,
     cwd: state.cwd,
     model: state.model,
     defaultModel: state.defaultModel,

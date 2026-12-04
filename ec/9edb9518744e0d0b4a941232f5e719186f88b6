@@ -1,0 +1,23 @@
+src/renderer/components/layout/SuperGroupStatusBar.tsx
+  01bb4dc8f1a33123 1-112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "ec9edb9518744e0d0b4a941232f5e719186f88b6",
+  "prompts": {
+    "01bb4dc8f1a33123": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a23bbb-5576-7739-9726-aa4e7f23b62a",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 112,
+      "total_deletions": 0,
+      "accepted_lines": 112,
+      "overriden_lines": 0
+    }
+  }
+}

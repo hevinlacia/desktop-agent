@@ -97,7 +97,7 @@ session 对象会换成另一个文件。踩过的两个坑：
 它的身份**不看会话名**（用户随时能改名），只看这份映射；应用启动时会把「分组已删除 / 会话文件
 不存在」的条目清掉（pi 只在会话有第一条消息时才落文件，所以建了但没用过的会话在重启后会被回收）。
 
-它本质仍是普通 pi 会话，区别只有三点：
+它本质仍是普通 pi 会话，区别只有这几点：
 
 1. **工具集**：创建它的 runtime 时用 `customTools` 注入 `group_sessions / session_read / session_ask /
    session_abort`（`src/agent/super-tools.ts`），普通会话不注入——否则任何会话都能指挥别的会话。
@@ -109,8 +109,14 @@ session 对象会换成另一个文件。踩过的两个坑：
    `agent_state` 里带 `source: "super"`，渲染层换成「Super 派发」气泡；super 会话自己的助手消息
    用机器人头像 + `SUPER` 标识。
 
-两条硬约束：**同一会话的提交串行**（用户输入与 super 派发共用 `enqueueSibling` 单飞队列，只串行
-提交不串行整轮运行）；**不代答权限/提问对话框**——目标卡住时工具只回报「卡在授权」，由用户去点。
+4. **新建会话**（P1）：`session_spawn` 由宿主建 runtime（不接成当前会话）、挂进池、绑扩展，再广播
+   `siblingSessionCreated`，渲染层按 `cwd` 匹配分组把它登记进打开清单——用户点侧栏就能接手。
+   `cwd` 只能落在分组目录内（`isWithinGroup`），越界拒绝。
+
+三条硬约束：**同一会话的提交串行**（用户输入与 super 派发共用 `enqueueSibling` 单飞队列，只串行
+提交不串行整轮运行）；**不代答权限/提问对话框**——目标卡在授权/提问时 `session_ask` 直接拒绝派发并
+如实回报，由用户去点；**注入来源落盘**——派发落成的那条 user 消息旁边会 append 一条
+`custom` 条目（`customType: "desktop.superInjection"`），重启后读回来仍然标「Super 派发」。
 
 ## 需求代码差异
 

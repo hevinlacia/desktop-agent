@@ -154,6 +154,17 @@ function ambiguous(rows: readonly SiblingRow[]): SiblingMatch {
   };
 }
 
+/**
+ * cwd 是否落在分组目录内（含子目录）。super agent 只允许在自己分组里新建会话，
+ * 越界一律拒绝——否则模型一句 `cwd: "/etc"` 就能在任意目录开会话。
+ */
+export function isWithinGroup(groupPath: string, cwd: string): boolean {
+  const root = groupPath.replace(/\/+$/, "");
+  const target = cwd.replace(/\/+$/, "");
+  if (!root) return false;
+  return target === root || target.startsWith(root + "/");
+}
+
 /** SessionSummary + 池内状态 → 一行（host 侧拼装用；纯函数便于单测）。 */
 export function toSiblingRow(
   summary: SessionSummary,

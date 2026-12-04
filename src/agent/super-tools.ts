@@ -43,8 +43,23 @@ export interface SiblingApi {
   selfId: () => string;
   listSiblings: () => Promise<SiblingRow[]>;
   readSibling: (row: SiblingRow, limit: number, skipFromEnd: number) => Promise<{ items: SiblingMessageView[]; hasMore: boolean; total: number }>;
-  askSibling: (row: SiblingRow, text: string) => Promise<{ accepted: PromptOutcome; running: boolean; pendingKind: "question" | "permission" | null }>;
+  askSibling: (
+    row: SiblingRow,
+    text: string,
+  ) => Promise<{
+    accepted: PromptOutcome | "blocked";
+    blocked?: "question" | "permission";
+    running: boolean;
+    pendingKind: "question" | "permission" | null;
+  }>;
   abortSibling: (row: SiblingRow) => Promise<{ ok: boolean; error?: string }>;
+  /** 在分组目录里新建普通 agent 会话（可选立刻派活）。cwd 越界由宿主拒绝。 */
+  spawnSession: (opts: { cwd?: string; name?: string; task?: string }) => Promise<{
+    sessionId: string;
+    sessionFile: string;
+    cwd: string;
+    dispatched: boolean;
+  }>;
 }
 
 function textResult(text: string): { content: Array<{ type: "text"; text: string }>; details: Record<string, never> } {
@@ -164,6 +179,13 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
       const hit = await resolve(p.ref ?? "");
       if ("error" in hit) return textResult(hit.error);
       const result = await api.askSibling(hit.row, body);
+      if (result.accepted === "blocked") {
+        const why = result.blocked === "permission" ? "等用户授权（危险操作确认）" : "等用户回答问题";
+        return textResult(
+          `没派发：「${hit.row.name ?? "(未命名)"}」正卡在${why}，须由用户处理，我不代答，也不会硬塞指令。\n`
+            + `把这个情况汇报给用户（说明是哪个会话、卡在什么上），等用户处理完再派。`,
+        );
+      }
       const accepted =
         result.accepted === "queued"
           ? "已排队（目标正在跑，指令排在当前轮之后）"
@@ -173,6 +195,39 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
       return textResult(
         `已派发到「${hit.row.name ?? "(未命名)"}」（id=${hit.row.sessionId.slice(0, 8)}）：${accepted}；当前状态：${describeState(result)}。\n`
           + `我不等它跑完。要看进展稍后 session_read 读一次，有结论再汇报给用户。`,
+      );
+    },
+  };
+
+  const sessionSpawn: ToolDefinition = {
+    name: "session_spawn",
+    label: "Spawn a session in this group",
+    description:
+      "在**本分组**里新建一个普通 agent 会话（会出现在侧栏该分组下），可选立刻给它派一条任务。"
+      + "适合「这事开个新会话去做」的场合：新会话有自己的上下文，不污染已有会话；"
+      + "用户同意代他开新会话时再用（cwd 只能在本分组目录内，越界会被拒）。",
+    promptSnippet: "在本分组新建一个普通 agent 会话并按需派活",
+    promptGuidelines: [
+      "开新会话是会产生可见副作用的动作：用户明确说「开个新会话做 X」或同意后再用，不要自己开会话。",
+      "name 给一句能看懂的短标题（≤30 字），用户在侧栏要能认出来。",
+      "task 写成一条自包含的指令：新会话没有当前对话的上下文。",
+    ],
+    parameters: Type.Object({
+      name: Type.Optional(Type.String({ description: "新会话标题（侧栏展示，≤30 字）" })),
+      task: Type.Optional(Type.String({ description: "立刻派给它的任务（自包含，新会话看不到我们这边的上下文）" })),
+      cwd: Type.Optional(Type.String({ description: "子目录（默认 = 分组目录本身；只能落在分组目录内）" })),
+    }),
+    async execute(_id, params) {
+      const p = params as { name?: string; task?: string; cwd?: string };
+      const created = await api.spawnSession({
+        ...(p.name?.trim() ? { name: p.name.trim().slice(0, 30) } : {}),
+        ...(p.task?.trim() ? { task: p.task.trim() } : {}),
+        ...(p.cwd?.trim() ? { cwd: p.cwd.trim() } : {}),
+      });
+      return textResult(
+        `已在分组内新建会话「${p.name?.trim() || "(未命名)"}」（id=${created.sessionId.slice(0, 8)}，cwd=${created.cwd}）`
+          + `${created.dispatched ? "，任务已派发（不等到完成，稍后可 session_read 看进展）" : "，还没派任务"}。\n`
+          + `侧栏会立刻出现这一行；用户想接手就直接点它。`,
       );
     },
   };
@@ -196,5 +251,5 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
     },
   };
 
-  return [groupSessions, sessionRead, sessionAsk, sessionAbort];
+  return [groupSessions, sessionRead, sessionAsk, sessionSpawn, sessionAbort];
 }

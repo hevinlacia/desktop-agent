@@ -6,6 +6,7 @@ import {
   describeSiblingRow,
   matchSiblingRef,
   normalizeId,
+  isWithinGroup,
   orderSiblingRows,
   renderSiblingRows,
   SIBLING_TAIL_DEFAULT,
@@ -95,6 +96,20 @@ describe("matchSiblingRef", () => {
     const miss = matchSiblingRef("不存在的会话", rows);
     expect(miss.ok).toBe(false);
     expect(miss.ok === false && miss.error).toContain("没找到会话");
+  });
+});
+
+describe("isWithinGroup（super agent 新建会话的目录边界）", () => {
+  it("分组目录本身与子目录放行", () => {
+    expect(isWithinGroup("/home/u/tools", "/home/u/tools")).toBe(true);
+    expect(isWithinGroup("/home/u/tools/", "/home/u/tools/sub/dir/")).toBe(true);
+  });
+
+  it("兄弟目录 / 上级 / 前缀相似目录一律拒绝", () => {
+    expect(isWithinGroup("/home/u/tools", "/home/u/tools-other")).toBe(false);
+    expect(isWithinGroup("/home/u/tools", "/home/u")).toBe(false);
+    expect(isWithinGroup("/home/u/tools", "/etc")).toBe(false);
+    expect(isWithinGroup("", "/home/u")).toBe(false);
   });
 });
 

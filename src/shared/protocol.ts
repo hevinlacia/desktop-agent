@@ -47,6 +47,18 @@ export type AgentEvent =
   /** 需要用户在 UI 上作答的扩展对话框（权限确认等）。 */
   | { type: "extensionUi"; sessionId: string; request: ExtensionUiRequest }
   /**
+   * super agent 在分组里新建了一个普通会话（REQ-443 P1）：让侧栏把它登记进分组的打开清单，
+   * 用户点开就能接手。`sessionId` 是发起的 super 会话（保证不被会话过滤丢掉）。
+   */
+  | {
+      type: "siblingSessionCreated";
+      sessionId: string;
+      createdSessionId: string;
+      sessionFile: string;
+      cwd: string;
+      name?: string | null;
+    }
+  /**
    * 池内任意会话的运行状态变化（REQ-346 修复轮四）：后台会话的事件不转发，
    * 只广播轻量状态，侧栏用它画运行中/申请权限的圆点。在 sessionId 过滤之前处理。
    */

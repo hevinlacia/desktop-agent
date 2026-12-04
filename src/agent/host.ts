@@ -48,7 +48,7 @@ import type { EarlierMessagesResult } from "@shared/protocol";
 import { mapSessionEvent, toChatMessage, toModelInfo, toSessionSummary } from "./mapping";
 import { createPlainTheme } from "./plain-theme";
 import { clampPoolSize, mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
-import { orderSiblingRows, tailSlice, toSiblingRow, type SiblingRow } from "./sibling";
+import { isWithinGroup, orderSiblingRows, tailSlice, toSiblingRow, type SiblingRow } from "./sibling";
 import { createSuperAgentTools, type SiblingMessageView } from "./super-tools";
 import { scanGroupSessionDirs } from "./sessionScan";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
@@ -890,6 +890,7 @@ export class AgentHost {
       readSibling: (row, limit, skipFromEnd) => this.siblingMessages(row.path, limit, skipFromEnd),
       askSibling: (row, text) => this.askSibling(row.path, text),
       abortSibling: (row) => this.abortSibling(row.path),
+      spawnSession: (opts) => this.siblingSpawn(target.cwd, opts),
     });
   }
 
@@ -1024,9 +1025,20 @@ export class AgentHost {
   private async askSibling(
     path: string,
     text: string,
-  ): Promise<{ accepted: PromptOutcome; running: boolean; pendingKind: "question" | "permission" | null }> {
+  ): Promise<{
+    accepted: PromptOutcome | "blocked";
+    blocked?: "question" | "permission";
+    running: boolean;
+    pendingKind: "question" | "permission" | null;
+  }> {
     const body = text.trim();
     if (!body) throw new Error("派发内容为空");
+    // 卡在授权/提问的会话不派（REQ-443 P1）：prompt 只会排在对话框后面，用户不点就永远不动，
+    // 而 super agent 不许代答——直接如实回报，让它把这条转达给用户。
+    const before = this.siblingState(path);
+    if (before.pendingKind) {
+      return { accepted: "blocked" as const, blocked: before.pendingKind, running: before.running, pendingKind: before.pendingKind };
+    }
     this.heldFiles.add(path);
     try {
       const rt = await this.ensureSiblingRuntime(path);
@@ -1043,6 +1055,68 @@ export class AgentHost {
     }
   }
 
+  /**
+   * 在分组目录里新建一个**普通** agent 会话（REQ-443 P1），可选立刻派一条任务。
+   *
+   * 为什么由宿主建而不是让 super agent 自己 bash 调 pi：只有宿主能把新会话挂进常驻池、
+   * 绑扩展、登记进侧栏，并且能让它的状态点立刻亮起来。新建的会话**不接成界面当前会话**
+   * （用户还在跟 super agent 说话），完成后广播 `siblingSessionCreated` 让侧栏登记。
+   */
+  private async siblingSpawn(
+    groupPath: string,
+    opts: { cwd?: string; name?: string; task?: string },
+  ): Promise<{ sessionId: string; sessionFile: string; cwd: string; dispatched: boolean }> {
+    const cwd = (opts.cwd?.trim() || groupPath).replace(/\/+$/, "");
+    if (!isWithinGroup(groupPath, cwd)) {
+      throw new Error(`只能在当前分组目录内新建会话（分组：${groupPath}，收到：${cwd}）`);
+    }
+    const sm = this.pi.SessionManager.create(cwd);
+    const rt = await this.pi.createAgentSessionRuntime(this.createRuntime, {
+      cwd: sm.getCwd(),
+      agentDir: this.agentDir,
+      sessionManager: sm,
+      sessionStartEvent: { type: "session_start", reason: "new" },
+    });
+    const file = rt.session.sessionFile ?? null;
+    if (!file) throw new Error("新建会话失败：宿主没有拿到会话文件（大概是 pi 的会话目录不可写）");
+    rt.setRebindSession(() => (rt === this.runtime ? this.rebind() : Promise.resolve()));
+    this.pool.set(file, { runtime: rt, lastUsedAt: Date.now(), unsub: this.subscribeRuntime(rt) });
+    await this.bindRuntime(rt);
+    this.evictIfNeeded();
+
+    const name = opts.name?.trim();
+    if (name) {
+      try {
+        rt.session.setSessionName(name);
+      } catch (err) {
+        this.log("warn", `新会话命名失败（忽略）：${errorMessage(err)}`);
+      }
+    }
+
+    const task = opts.task?.trim();
+    let dispatched = false;
+    if (task) {
+      const busy = rt.session.isStreaming || rt.session.isCompacting;
+      const accepted = await this.enqueueSibling(file, () =>
+        this.promptOn(rt.session, task, busy ? "followUp" : undefined),
+      );
+      // 只有真开跑了才认领注入来源（排队中的那条还没落盘）。
+      if (accepted === "started") await this.recordInjection(file, rt, task);
+      dispatched = true;
+    }
+
+    this.invalidateSessionsCache();
+    this.emit({
+      type: "siblingSessionCreated",
+      createdSessionId: rt.session.sessionId,
+      sessionFile: file,
+      cwd,
+      name: name ?? null,
+    });
+    this.log("info", `super agent 新建会话：${file}（cwd=${cwd}${task ? "，已派活" : ""}）`);
+    return { sessionId: rt.session.sessionId, sessionFile: file, cwd, dispatched };
+  }
+
   private async abortSibling(path: string): Promise<{ ok: boolean; error?: string }> {
     const rt = this.freshPoolEntry(path)?.runtime;
     if (!rt) return { ok: false, error: "没有加载运行时（它没在跑，无需中止）" };
@@ -1056,6 +1130,27 @@ export class AgentHost {
    * 键用 timestamp + 文本：state() 走的是 session.messages（没有 entryId），对齐键比把
    * entryId 一路塞进协议更省事；文本对不上的宁可先不标，也不能标错人。
    */
+  /**
+   * 注入来源索引的惰性加载：先看内存，第一次访问某会话时读它的自定义条目补上。
+   * 记录本身写在会话文件里（`desktop.superInjection`），所以重启后来源标识不会丢。
+   */
+  private ensureInjectionIndex(path: string): void {
+    if (this.injectedTexts.has(path)) return;
+    const set = new Set<string>();
+    try {
+      for (const entry of this.pi.SessionManager.open(path).getEntries()) {
+        if (entry.type !== "custom" || entry.customType !== SUPER_INJECTION_ENTRY) continue;
+        const data = entry.data as { text?: unknown; timestamp?: unknown } | undefined;
+        if (typeof data?.text === "string" && typeof data.timestamp === "number") {
+          set.add(injectionKey(data.text, data.timestamp));
+        }
+      }
+    } catch {
+      // 文件还不存在（会话没发过消息）/读失败：当作没有注入记录，不阻断 hydrate。
+    }
+    this.injectedTexts.set(path, set);
+  }
+
   private async recordInjection(path: string, rt: AgentSessionRuntime, text: string): Promise<void> {
     // preflightResult 在「消息已备好、首个请求还没发」时就 resolve，那一刻 user 条目可能刚写进去
     // 也可能还差一拍：轮询几拍再认领，宁可先不标也不能标错人（标错 = 把用户自己的话伪装成派发）。
@@ -1069,9 +1164,20 @@ export class AgentHost {
         const mapped = toChatMessage(entry.message as never);
         if (mapped?.role !== "user") continue;
         if (mapped.text.trim() !== want) break; // 最后一条 user 不是它 → 还没落盘，等下一拍
+        const key = injectionKey(mapped.text, mapped.timestamp);
         const set = this.injectedTexts.get(path) ?? new Set<string>();
-        set.add(injectionKey(mapped.text, mapped.timestamp));
+        set.add(key);
         this.injectedTexts.set(path, set);
+        // 落成会话自定义条目（REQ-443 P1）：重启后读回来，来源标识不依赖内存。
+        try {
+          rt.session.sessionManager.appendCustomEntry(SUPER_INJECTION_ENTRY, {
+            text: mapped.text,
+            timestamp: mapped.timestamp,
+            by: this.session.sessionId,
+          });
+        } catch (err) {
+          this.log("warn", `注入来源落盘失败（这次仍按内存标记）：${errorMessage(err)}`);
+        }
         return;
       }
       await new Promise((r) => setTimeout(r, 150));
@@ -1080,6 +1186,7 @@ export class AgentHost {
   }
 
   private isInjected(path: string, text: string, timestamp: number): boolean {
+    this.ensureInjectionIndex(path);
     return this.injectedTexts.get(path)?.has(injectionKey(text, timestamp)) ?? false;
   }
 
@@ -1551,6 +1658,9 @@ export function poolStates(
   }
   return out;
 }
+
+/** super agent 注入来源在会话文件里的自定义条目类型（REQ-443）。 */
+const SUPER_INJECTION_ENTRY = "desktop.superInjection";
 
 function injectionKey(text: string, timestamp: number): string {
   return `${timestamp}:${text.trim()}`;

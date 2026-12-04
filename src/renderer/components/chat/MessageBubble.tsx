@@ -1,4 +1,4 @@
-import { AlertTriangle, Bot, Image as ImageIcon, Info, Sparkles, User } from "lucide-react";
+import { AlertTriangle, Bot, Clock, Image as ImageIcon, Info, Sparkles, User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn, isTransientStreamError } from "@/lib/utils";
 import type { ChatMessage, ContentBlock } from "@shared/protocol";
@@ -80,18 +80,33 @@ export function MessageBubble({
       // super agent 派发的指令（REQ-443）：它落在目标会话里就是一条 user 消息，必须显式标明
       // 「不是你发的」，否则用户回头看会把自己的会话被指挥当成自己说过的话。
       const fromSuper = message.source === "super";
+      // 定时巡检（REQ-443 P2）：应用自己发起的那轮，既不是用户说的也不是派发的，灰色标识。
+      const fromPatrol = message.source === "patrol";
       return (
         <div
           className="group/msg flex gap-2 px-1 py-2"
-          data-role={fromSuper ? "super" : "user"}
+          data-role={fromSuper ? "super" : fromPatrol ? "patrol" : "user"}
         >
-          <Avatar className={fromSuper ? "bg-indigo-500/15 text-indigo-300" : "bg-accent-soft text-accent"}>
-            {fromSuper ? <Bot size={12} /> : <User size={12} />}
+          <Avatar
+            className={
+              fromSuper
+                ? "bg-indigo-500/15 text-indigo-300"
+                : fromPatrol
+                  ? "bg-surface-sunken text-ink-muted"
+                  : "bg-accent-soft text-accent"
+            }
+          >
+            {fromSuper ? <Bot size={12} /> : fromPatrol ? <Clock size={12} /> : <User size={12} />}
           </Avatar>
           <div className="min-w-0 flex-1 pt-0.5">
-            {fromSuper && (
-              <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-indigo-300/80">
-                Super 派发
+            {(fromSuper || fromPatrol) && (
+              <div
+                className={cn(
+                  "mb-0.5 text-[10px] font-medium uppercase tracking-wide",
+                  fromSuper ? "text-indigo-300/80" : "text-ink-muted/60",
+                )}
+              >
+                {fromSuper ? "Super 派发" : "定时巡检"}
               </div>
             )}
             <div
@@ -99,6 +114,7 @@ export function MessageBubble({
               className={cn(
                 "selectable min-w-0 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed",
                 fromSuper && "border-l-2 border-indigo-400/40 pl-2 text-ink-muted",
+                fromPatrol && "text-ink-muted/80",
               )}
             >
               {message.text}
@@ -111,7 +127,7 @@ export function MessageBubble({
             </div>
           </div>
           {/* 派发的指令不能像用户自己的话那样「编辑重发」：它不属于这个会话的作者 */}
-          {!fromSuper && rewindFromNewest !== undefined && (
+          {!fromSuper && !fromPatrol && rewindFromNewest !== undefined && (
             <div className="flex items-start pt-0.5">
               <RewindButton indexFromNewest={rewindFromNewest} disabled={rewindDisabled} onRewind={onRewind} />
             </div>

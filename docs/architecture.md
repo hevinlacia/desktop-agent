@@ -113,10 +113,22 @@ session 对象会换成另一个文件。踩过的两个坑：
    `siblingSessionCreated`，渲染层按 `cwd` 匹配分组把它登记进打开清单——用户点侧栏就能接手。
    `cwd` 只能落在分组目录内（`isWithinGroup`），越界拒绝。
 
+5. **分组状态条**（P2）：super 会话里，对话区与输入框之间挂一条 `SuperGroupStatusBar`——直接查宿主
+   `agent_super_group_status`（纯扫描 + 池内状态，5s 轮询，**不烧模型**），显示运行/等授权/等回答/空闲
+   计数，卡住或运行中的会话给可点 chip（点了就切过去）。模型那边的 `group_sessions` 只用于它自己判断
+   与写文字汇报。
+6. **定时巡检**（P2）：`config.superAgent`（开关 / 间隔 / 并发上限，设置页「分组 super agent」）。宿主
+   每 30s 醒一次按间隔判断（`patrolDue` 纯函数），只对**空闲**的 super agent 派一条固定巡检指令，忙就
+   跳过这一轮；默认关闭——每轮巡检都是一次真实模型调用。巡检消息来源标 `patrol`，渲染成「定时巡检」。
+7. **派活并发上限**（P2）：同时运行中的被派活会话超过 `maxConcurrent` 时，`session_ask` 直接回报「忙」
+   并让 super agent 转告用户，不排队吊死（排队的 prompt 用户在界面上看不见）。
+
 三条硬约束：**同一会话的提交串行**（用户输入与 super 派发共用 `enqueueSibling` 单飞队列，只串行
 提交不串行整轮运行）；**不代答权限/提问对话框**——目标卡在授权/提问时 `session_ask` 直接拒绝派发并
 如实回报，由用户去点；**注入来源落盘**——派发落成的那条 user 消息旁边会 append 一条
-`custom` 条目（`customType: "desktop.superInjection"`），重启后读回来仍然标「Super 派发」。
+`custom` 条目（`customType: "desktop.superInjection"`，带 `kind: super|patrol`），重启后读回来仍然标
+「Super 派发 / 定时巡检」；当前会话被注入时另发 `injectionMarked` 事件即时改标识（两条事件顺序不定，
+渲染层两边都得接）。
 
 ## 需求代码差异
 

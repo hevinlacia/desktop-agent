@@ -47,6 +47,18 @@ export type AgentEvent =
   /** 需要用户在 UI 上作答的扩展对话框（权限确认等）。 */
   | { type: "extensionUi"; sessionId: string; request: ExtensionUiRequest }
   /**
+   * super agent 的注入消息已认领（REQ-443 P2）：给**正在看的会话**补来源标识。
+   * 注入发生在目标会话里，若目标正好是当前会话，消息会经 messageCommitted 先上屏（没有 source），
+   * 这条事件负责把它标成「Super 派发 / 定时巡检」，不用等下次 hydrate。
+   */
+  | {
+      type: "injectionMarked";
+      sessionId: string;
+      text: string;
+      timestamp: number;
+      source: "super" | "patrol";
+    }
+  /**
    * super agent 在分组里新建了一个普通会话（REQ-443 P1）：让侧栏把它登记进分组的打开清单，
    * 用户点开就能接手。`sessionId` 是发起的 super 会话（保证不被会话过滤丢掉）。
    */
@@ -117,10 +129,11 @@ export type ChatMessage =
       images: number;
       timestamp: number;
       /**
-       * 这条用户消息是谁写的（REQ-443）：`user` = 用户自己，`super` = 分组 super agent 派发的指令。
+       * 这条用户消息是谁写的（REQ-443）：`user` = 用户自己，`super` = 分组 super agent 派发的指令，
+       * `patrol` = super agent 的定时巡检（应用自己发起）。
        * 缺失视为 `user`（历史消息、普通会话都没有这个字段）。
        */
-      source?: "user" | "super";
+      source?: "user" | "super" | "patrol";
     }
   | {
       role: "assistant";
@@ -330,6 +343,40 @@ export interface ModelRef {
   id: string;
 }
 
+/** 分组 super agent 的运行参数（REQ-443 P2）。 */
+export interface SuperAgentConfig {
+  /** 定时巡检：让 super agent 自己定期看一遍组内状态（会产生模型调用，默认关）。 */
+  patrolEnabled: boolean;
+  /** 巡检间隔（分钟），clamp 到 [5, 1440]。 */
+  patrolIntervalMinutes: number;
+  /** 同时运行中的「被派活会话」上限，0 = 不限；超限时 session_ask 直接回报忙，不排队吊死。 */
+  maxConcurrent: number;
+}
+
+/** 「分组状态」卡片的数据（REQ-443 P2）：纯查询，不触发模型。 */
+export interface SuperGroupStatus {
+  groupPath: string;
+  total: number;
+  running: number;
+  waitingPermission: number;
+  waitingQuestion: number;
+  /** 卡住/运行中的会话（最多 8 条），点击可切过去。 */
+  attention: Array<{
+    path: string;
+    sessionId: string;
+    name: string | null;
+    running: boolean;
+    pendingKind: "question" | "permission" | null;
+    modifiedMs: number;
+  }>;
+}
+
+export const DEFAULT_SUPER_AGENT_CONFIG: SuperAgentConfig = {
+  patrolEnabled: false,
+  patrolIntervalMinutes: 30,
+  maxConcurrent: 3,
+};
+
 export interface AppConfig {
   /** Agent 工作目录：工具 cwd、项目资源发现、会话按此目录分组。 */
   cwd: string;
@@ -380,6 +427,11 @@ export interface AppConfig {
    * 会话常驻池大小（REQ-346）：最近用过的会话各持一个完整运行时驻留后台，池内切换瞬时。
    * 内存代价与池大小成正比，闲置挂起负责实际占用收敛。
    */
+  /**
+   * 分组 super agent 的运行参数（REQ-443 P2）：定时巡检与派活并发上限。
+   * 巡检会真实调用模型（每个启用巡检的 super agent 每轮一次），默认关闭。
+   */
+  superAgent: SuperAgentConfig;
   sessionPoolSize: number;
   /** 闲置挂起分钟数：池内会话超过这个时长未使用就释放运行时（0 = 不挂起）。回切走一次冷加载。 */
   sessionIdleSuspendMinutes: number;

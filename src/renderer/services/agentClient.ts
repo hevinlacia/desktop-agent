@@ -11,6 +11,7 @@ import type {
   PanelDiffBundle,
   PromptOutcome,
   SessionSummary,
+  SuperAgentConfig,
   SlashCommand,
   WireImage,
 } from "@shared/protocol";
@@ -93,6 +94,10 @@ export const agentClient = {
   newSuperAgent: (cwd: string) => call("agent_new_super_agent", { cwd }),
   /** 同步 super agent 映射（新建/清除后调用，宿主据此判定身份）。 */
   setSuperAgents: (superAgents: Record<string, string>) => call("agent_set_super_agents", { superAgents }),
+  /** super agent 运行参数（巡检开关/间隔、派活并发上限），即时生效。 */
+  setSuperConfig: (superAgent: SuperAgentConfig) => call("agent_set_super_config", { superAgent }),
+  /** 分组状态摘要（「分组状态」卡片）：纯查询，不触发模型。 */
+  superGroupStatus: (cwd: string) => call("agent_super_group_status", { cwd }),
   switchSession: (sessionPath: string) => call("agent_switch_session", { sessionPath }),
   stats: () => call("agent_stats"),
   setModel: (provider: string, modelId: string, persist?: boolean) => call("agent_set_model", { provider, modelId, persist }),

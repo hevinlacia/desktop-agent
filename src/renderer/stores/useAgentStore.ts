@@ -74,6 +74,12 @@ interface AgentStore {
   hasOlder: boolean;
   /** 正在拉更早的消息。 */
   loadingOlder: boolean;
+  /**
+   * super 注入来源标记（REQ-443 P2）：key = `${timestamp}:${text}`。
+   * 为什么要本地留一份：injectionMarked 与 messageCommitted 两条事件顺序不确定，
+   * 标记先到时消息还没上屏，等它落地再补来源（重启后由宿主 hydrate 带出，不依赖这份内存）。
+   */
+  injectionMarks: Record<string, "super" | "patrol">;
   /** 池内各会话的运行状态（key = sessionFile，内存会话退化为 sessionId）：侧栏状态点用。 */
   sessionStatuses: Record<
     string,
@@ -290,6 +296,11 @@ function readCollapsedPref(): boolean {
   }
 }
 
+/** 注入来源标记的键（与宿主 host.ts 的 injectionKey 同构）。 */
+function injectionKey(text: string, timestamp: number): string {
+  return `${timestamp}:${text.trim()}`;
+}
+
 function upsertLive(live: LiveBlock[], next: LiveBlock): LiveBlock[] {
   const idx = live.findIndex(
     (b) =>
@@ -326,6 +337,7 @@ function resetLiveBuffer() {
 }
 
 export const useAgentStore = create<AgentStore>((set, get) => ({
+  injectionMarks: {},
   uiDeferredId: null,
   reqView: null,
   reqScope: { kind: "session" },
@@ -449,6 +461,19 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         messages: s.messages.filter((m) => m.role === "notice" && m.timestamp >= keepFrom),
       }));
       void get().refreshSession();
+      return;
+    }
+    if (event.type === "injectionMarked") {
+      // super 注入的消息可能还没上屏（injectionMarked 与 messageCommitted 是两条独立事件，
+      // 谁先到不确定，REQ-443 P2 实测两种顺序都出现过）：先记标记，再给已存在的消息补标识。
+      const key = injectionKey(event.text, event.timestamp);
+      const mark = (list: ChatMessage[]) =>
+        list.map((m) => (m.role === "user" && injectionKey(m.text, m.timestamp) === key ? { ...m, source: event.source } : m));
+      set((s) => ({
+        injectionMarks: { ...s.injectionMarks, [key]: event.source },
+        messages: mark(s.messages),
+        olderMessages: mark(s.olderMessages),
+      }));
       return;
     }
     if (event.type === "siblingSessionCreated") {
@@ -654,11 +679,21 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
       case "messageCommitted":
         resetLiveBuffer();
-        set((s) => ({
-          // assistant 消息落地后清空对应 live 缓冲，避免重影。
-          messages: [...s.messages, event.message],
-          live: event.message.role === "assistant" ? [] : s.live,
-        }));
+        set((s) => {
+          // 注入来源（REQ-443 P2）：标记可能先到（injectionMarked），这里落地时补上。
+          const incoming =
+            event.message.role === "user"
+              ? (() => {
+                  const src = s.injectionMarks[injectionKey(event.message.text, event.message.timestamp)];
+                  return src ? { ...event.message, source: src } : event.message;
+                })()
+              : event.message;
+          return {
+            // assistant 消息落地后清空对应 live 缓冲，避免重影。
+            messages: [...s.messages, incoming],
+            live: event.message.role === "assistant" ? [] : s.live,
+          };
+        });
         break;
 
       case "sessionInfo":

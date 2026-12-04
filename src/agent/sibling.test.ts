@@ -6,6 +6,7 @@ import {
   describeSiblingRow,
   matchSiblingRef,
   normalizeId,
+  patrolDue,
   isWithinGroup,
   orderSiblingRows,
   renderSiblingRows,
@@ -96,6 +97,22 @@ describe("matchSiblingRef", () => {
     const miss = matchSiblingRef("不存在的会话", rows);
     expect(miss.ok).toBe(false);
     expect(miss.ok === false && miss.error).toContain("没找到会话");
+  });
+});
+
+describe("patrolDue（定时巡检到点判断）", () => {
+  const MIN = 60_000;
+  it("从没巡检过视为到点", () => {
+    expect(patrolDue(0, Date.now(), 30 * MIN)).toBe(true);
+  });
+  it("没到间隔不巡检；到了就巡检", () => {
+    const now = 10_000_000;
+    expect(patrolDue(now - 29 * MIN, now, 30 * MIN)).toBe(false);
+    expect(patrolDue(now - 30 * MIN, now, 30 * MIN)).toBe(true);
+  });
+  it("间隔非法（<=0）永不巡检", () => {
+    expect(patrolDue(0, Date.now(), 0)).toBe(false);
+    expect(patrolDue(0, Date.now(), -1)).toBe(false);
   });
 });
 

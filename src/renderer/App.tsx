@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { MessageList } from "@/components/chat/MessageList";
 import { ForkBar } from "@/components/chat/ForkBar";
 import { InputBox } from "@/components/input/InputBox";
+import { SuperGroupStatusBar } from "@/components/layout/SuperGroupStatusBar";
 import { BootErrorBar } from "@/components/layout/BootErrorBar";
 import { DiffDialog } from "@/components/layout/DiffDialog";
 import { RequirementReviewDialog, RequirementReleaseDialog } from "@/components/layout/RequirementInfoDialogs";
@@ -76,6 +77,8 @@ export default function App() {
           {/* REQ-445：Fork 提问时顶部挂一条状态条（对话区内容已整体换成 fork 会话） */}
           {forkOpen && <ForkBar />}
           <MessageList />
+          {/* REQ-443 P2：super agent 会话顶部挂「分组状态」条（纯查询，不烧模型） */}
+          <SuperGroupStatusBar />
           <InputBox />
           {/* REQ-366/371：需求视图（差异/审查/上线）覆盖主对话区（不卸载对话流，滚动位置保留） */}
           {reqView && (reqView.kind === "diff" ? (

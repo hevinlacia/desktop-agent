@@ -29,6 +29,8 @@ import type { AgentSession, AgentSessionRuntime, CreateAgentSessionRuntimeFactor
 import type {
   AgentEvent,
   SessionIndexRow,
+  SuperAgentConfig,
+  SuperGroupStatus,
   ToolExecSnapshot,
   AgentEventBody,
   ChatMessage,
@@ -48,10 +50,10 @@ import type { EarlierMessagesResult } from "@shared/protocol";
 import { mapSessionEvent, toChatMessage, toModelInfo, toSessionSummary } from "./mapping";
 import { createPlainTheme } from "./plain-theme";
 import { clampPoolSize, mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
-import { isWithinGroup, orderSiblingRows, tailSlice, toSiblingRow, type SiblingRow } from "./sibling";
+import { isWithinGroup, orderSiblingRows, patrolDue, tailSlice, toSiblingRow, type SiblingRow } from "./sibling";
 import { createSuperAgentTools, type SiblingMessageView } from "./super-tools";
 import { scanGroupSessionDirs } from "./sessionScan";
-import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
+import { DEFAULT_SUPER_AGENT_CONFIG, SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
 type ExtensionBindings = Parameters<AgentSession["bindExtensions"]>[0];
 type ExtensionUIContext = NonNullable<ExtensionBindings["uiContext"]>;
@@ -110,8 +112,17 @@ export class AgentHost {
   private readonly siblingQueues = new Map<string, Promise<unknown>>();
   /** 被 super agent 持有的会话（已排队/正在派活）：驱逐与闲置挂起都要跳过，否则排队中的派活悬空。 */
   private readonly heldFiles = new Set<string>();
-  /** super 注入的 user 消息（timestamp+文本为键）：会话文件 → 集合（渲染层据此标「Super 派发」）。 */
-  private readonly injectedTexts = new Map<string, Set<string>>();
+  /**
+   * super 注入的 user 消息（timestamp+文本为键）：会话文件 → 来源（`super` 派发 / `patrol` 定时巡检）。
+   * 渲染层据此标「Super 派发」而不是冒充用户自己说的话。
+   */
+  private readonly injectedTexts = new Map<string, Map<string, "super" | "patrol">>();
+  /** super agent 运行参数（REQ-443 P2）：巡检开关/间隔、派活并发上限。 */
+  private superConfig: SuperAgentConfig = { ...DEFAULT_SUPER_AGENT_CONFIG };
+  /** 巡检定时器（每 30s 醒一次，按间隔判断是否到点）。 */
+  private patrolTimer: ReturnType<typeof setInterval> | undefined;
+  /** 各 super agent 上次巡检时间：groupId → ms（进程内，重启后重新计）。 */
+  private readonly patrolLastAt = new Map<string, number>();
   private idleTimer: ReturnType<typeof setInterval> | undefined;
   private agentDir = "";
 
@@ -442,6 +453,8 @@ export class AgentHost {
     this.idleSuspendMs = Math.max(0, Math.floor(options.sessionIdleSuspendMs) || 0);
     this.idleExempt = new Set(options.sessionIdleExemptFiles ?? []);
     this.superAgents = { ...(options.superAgents ?? {}) };
+    this.superConfig = { ...DEFAULT_SUPER_AGENT_CONFIG, ...(options.superAgent ?? {}) };
+    this.startPatrolTimer();
     // 不持久化时用内存会话：关闭应用即丢弃，不在 pi 的会话目录留文件。
     const sessionManager = options.persistSession
       ? pi.SessionManager.create(cwd)
@@ -751,6 +764,14 @@ export class AgentHost {
       case "setSuperAgents":
         this.superAgents = { ...req.superAgents };
         return null;
+      case "setSuperConfig":
+        this.superConfig = { ...DEFAULT_SUPER_AGENT_CONFIG, ...req.superAgent };
+        // 间隔/开关变了就从现在重新计时（不立刻触发一轮，避免保存设置就烧一次模型）。
+        this.patrolLastAt.clear();
+        this.startPatrolTimer();
+        return null;
+      case "superGroupStatus":
+        return this.superGroupStatus(req.cwd);
       case "newSuperAgent": {
         // 工厂靠这个标记给新会话注入跨会话工具（新会话此刻还没有会话文件）。
         this.pendingSuperCreate = true;
@@ -854,7 +875,12 @@ export class AgentHost {
       .map((m) =>
         // super agent 派发的指令在目标会话里就是一条 user 消息（REQ-443）：hydrate 时标上来源，
         // 渲染层据此换成「Super 派发」样式，而不是冒充用户自己说的话。
-        m.role === "user" && file && this.isInjected(file, m.text, m.timestamp) ? { ...m, source: "super" as const } : m,
+        m.role === "user" && file
+          ? (() => {
+              const src = this.injectionSourceOf(file, m.text, m.timestamp);
+              return src ? { ...m, source: src } : m;
+            })()
+          : m,
       );
   }
 
@@ -959,7 +985,7 @@ export class AgentHost {
           role: "user",
           text: mapped.text,
           timestamp: mapped.timestamp,
-          ...(this.isInjected(path, mapped.text, mapped.timestamp) ? { injected: true } : {}),
+          ...(this.injectionSourceOf(path, mapped.text, mapped.timestamp) === "super" ? { injected: true } : {}),
         });
       } else if (mapped.role === "assistant") {
         const text = mapped.blocks
@@ -1026,7 +1052,7 @@ export class AgentHost {
     path: string,
     text: string,
   ): Promise<{
-    accepted: PromptOutcome | "blocked";
+    accepted: PromptOutcome | "blocked" | "busy";
     blocked?: "question" | "permission";
     running: boolean;
     pendingKind: "question" | "permission" | null;
@@ -1038,6 +1064,12 @@ export class AgentHost {
     const before = this.siblingState(path);
     if (before.pendingKind) {
       return { accepted: "blocked" as const, blocked: before.pendingKind, running: before.running, pendingKind: before.pendingKind };
+    }
+    // 并发上限（REQ-443 P2）：同时跑的被派活会话太多会把机器与模型配额打满。
+    // 超限直接回报忙，让 super agent 汇报而不是排队吊死（排队的 prompt 用户看不见）。
+    const limit = this.superConfig.maxConcurrent;
+    if (limit > 0 && this.runningSiblingCount() >= limit) {
+      return { accepted: "busy" as const, running: true, pendingKind: null };
     }
     this.heldFiles.add(path);
     try {
@@ -1117,6 +1149,89 @@ export class AgentHost {
     return { sessionId: rt.session.sessionId, sessionFile: file, cwd, dispatched };
   }
 
+  /** 分组状态摘要（REQ-443 P2）：纯查询，不触发模型，供「分组状态」卡片轮询。 */
+  private async superGroupStatus(groupPath: string): Promise<SuperGroupStatus> {
+    const rows = await this.siblingRows(groupPath);
+    const selfId = this.session.sessionId;
+    const others = rows.filter((r) => r.sessionId !== selfId);
+    const attention = others
+      .filter((r) => r.pendingKind !== null || r.running)
+      .slice(0, 8)
+      .map((r) => ({
+        path: r.path,
+        sessionId: r.sessionId,
+        name: r.name,
+        running: r.running,
+        pendingKind: r.pendingKind,
+        modifiedMs: r.modifiedMs,
+      }));
+    return {
+      groupPath,
+      total: others.length,
+      running: others.filter((r) => r.running).length,
+      waitingPermission: others.filter((r) => r.pendingKind === "permission").length,
+      waitingQuestion: others.filter((r) => r.pendingKind === "question").length,
+      attention,
+    };
+  }
+
+  /** 当前正在跑的「被派活会话」数（并发上限用；不含 super 自己）。 */
+  private runningSiblingCount(): number {
+    const self = this.session.sessionId;
+    let n = 0;
+    for (const { runtime } of this.pool.values()) {
+      if (runtime.session.sessionId === self) continue;
+      if (runtime.session.isStreaming || runtime.session.isCompacting) n += 1;
+    }
+    return n;
+  }
+
+  // ---- 定时巡检（REQ-443 P2） -------------------------------------------
+
+  /**
+   * 巡检定时器：每 30s 醒一次，按配置的间隔判断哪些分组的 super agent 该巡检了。
+   * 只对**空闲**的 super agent 派巡检指令（正在跑就跳过这一轮，不排队堆积）；
+   * 间隔为 0 / 开关关闭时什么都不做。默认关闭——巡检每轮都是一次真实模型调用。
+   */
+  private startPatrolTimer(): void {
+    if (this.patrolTimer) return;
+    this.patrolTimer = setInterval(() => void this.patrolTick(), 30_000);
+    this.patrolTimer.unref?.();
+  }
+
+  private async patrolTick(): Promise<void> {
+    const cfg = this.superConfig;
+    if (!cfg.patrolEnabled) return;
+    const intervalMs = Math.max(5, cfg.patrolIntervalMinutes) * 60_000;
+    const now = Date.now();
+    for (const [groupId, file] of Object.entries(this.superAgents)) {
+      if (!patrolDue(this.patrolLastAt.get(groupId) ?? 0, now, intervalMs)) continue;
+      this.patrolLastAt.set(groupId, now);
+      try {
+        await this.patrolSuperAgent(file);
+      } catch (err) {
+        this.log("warn", `巡检失败（${file}）：${errorMessage(err)}`);
+      }
+    }
+  }
+
+  /** 给某个 super agent 派一条巡检指令；忙就跳过（下一轮再来）。 */
+  private async patrolSuperAgent(file: string): Promise<void> {
+    if (!fs.existsSync(file)) return;
+    const hit = this.freshPoolEntry(file);
+    if (hit?.runtime.session.isStreaming || hit?.runtime.session.isCompacting) return;
+    const rt = hit?.runtime ?? (await this.ensureSiblingRuntime(file));
+    const text = PATROL_PROMPT;
+    this.heldFiles.add(file);
+    try {
+      const accepted = await this.enqueueSibling(file, () => this.promptOn(rt.session, text));
+      if (accepted === "started") await this.recordInjection(file, rt, text, "patrol");
+      this.log("info", `巡检已派发：${file}（${accepted}）`);
+    } finally {
+      if (!this.siblingQueues.has(file)) this.heldFiles.delete(file);
+    }
+  }
+
   private async abortSibling(path: string): Promise<{ ok: boolean; error?: string }> {
     const rt = this.freshPoolEntry(path)?.runtime;
     if (!rt) return { ok: false, error: "没有加载运行时（它没在跑，无需中止）" };
@@ -1136,22 +1251,27 @@ export class AgentHost {
    */
   private ensureInjectionIndex(path: string): void {
     if (this.injectedTexts.has(path)) return;
-    const set = new Set<string>();
+    const index = new Map<string, "super" | "patrol">();
     try {
       for (const entry of this.pi.SessionManager.open(path).getEntries()) {
         if (entry.type !== "custom" || entry.customType !== SUPER_INJECTION_ENTRY) continue;
-        const data = entry.data as { text?: unknown; timestamp?: unknown } | undefined;
+        const data = entry.data as { text?: unknown; timestamp?: unknown; kind?: unknown } | undefined;
         if (typeof data?.text === "string" && typeof data.timestamp === "number") {
-          set.add(injectionKey(data.text, data.timestamp));
+          index.set(injectionKey(data.text, data.timestamp), data.kind === "patrol" ? "patrol" : "super");
         }
       }
     } catch {
       // 文件还不存在（会话没发过消息）/读失败：当作没有注入记录，不阻断 hydrate。
     }
-    this.injectedTexts.set(path, set);
+    this.injectedTexts.set(path, index);
   }
 
-  private async recordInjection(path: string, rt: AgentSessionRuntime, text: string): Promise<void> {
+  private async recordInjection(
+    path: string,
+    rt: AgentSessionRuntime,
+    text: string,
+    kind: "super" | "patrol" = "super",
+  ): Promise<void> {
     // preflightResult 在「消息已备好、首个请求还没发」时就 resolve，那一刻 user 条目可能刚写进去
     // 也可能还差一拍：轮询几拍再认领，宁可先不标也不能标错人（标错 = 把用户自己的话伪装成派发）。
     const want = text.trim();
@@ -1165,19 +1285,26 @@ export class AgentHost {
         if (mapped?.role !== "user") continue;
         if (mapped.text.trim() !== want) break; // 最后一条 user 不是它 → 还没落盘，等下一拍
         const key = injectionKey(mapped.text, mapped.timestamp);
-        const set = this.injectedTexts.get(path) ?? new Set<string>();
-        set.add(key);
-        this.injectedTexts.set(path, set);
+        const index = this.injectedTexts.get(path) ?? new Map<string, "super" | "patrol">();
+        index.set(key, kind);
+        this.injectedTexts.set(path, index);
         // 落成会话自定义条目（REQ-443 P1）：重启后读回来，来源标识不依赖内存。
         try {
           rt.session.sessionManager.appendCustomEntry(SUPER_INJECTION_ENTRY, {
             text: mapped.text,
             timestamp: mapped.timestamp,
+            kind,
             by: this.session.sessionId,
           });
         } catch (err) {
           this.log("warn", `注入来源落盘失败（这次仍按内存标记）：${errorMessage(err)}`);
         }
+        // 目标会话可能正是用户当前在看的那个（定时巡检就是）：那条消息已经经 messageCommitted
+        // 上屏且没有 source，这里补一条事件让渲染层立刻改标识，不必等下次 hydrate。
+        this.emit(
+          { type: "injectionMarked", text: mapped.text, timestamp: mapped.timestamp, source: kind },
+          rt.session.sessionId,
+        );
         return;
       }
       await new Promise((r) => setTimeout(r, 150));
@@ -1185,9 +1312,9 @@ export class AgentHost {
     this.log("warn", `super 派发已受理，但没认领到注入消息（${path}）：界面上会显示成普通用户消息`);
   }
 
-  private isInjected(path: string, text: string, timestamp: number): boolean {
+  private injectionSourceOf(path: string, text: string, timestamp: number): "super" | "patrol" | null {
     this.ensureInjectionIndex(path);
-    return this.injectedTexts.get(path)?.has(injectionKey(text, timestamp)) ?? false;
+    return this.injectedTexts.get(path)?.get(injectionKey(text, timestamp)) ?? null;
   }
 
   /**
@@ -1658,6 +1785,11 @@ export function poolStates(
   }
   return out;
 }
+
+/** 巡检指令（REQ-443 P2）：固定文本，只让它看状态、只报变化，避免每轮都长篇汇报。 */
+const PATROL_PROMPT =
+  "（定时巡检）用 group_sessions 看一眼本组状态：只汇报**有变化的**或卡在授权/提问的会话；"
+  + "都没变化就只回一句「组内无变化」，不要做其它动作、不要重复列举全部会话。";
 
 /** super agent 注入来源在会话文件里的自定义条目类型（REQ-443）。 */
 const SUPER_INJECTION_ENTRY = "desktop.superInjection";

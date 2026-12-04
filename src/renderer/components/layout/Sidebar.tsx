@@ -356,6 +356,64 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
                   最近用过的会话各驻留一个完整运行时，池内切换瞬时（不重建）；代价是内存。保存立即生效。
                 </span>
               </label>
+              <div className="mt-3 border-t border-border-subtle pt-2">
+                <div className="text-[11px] text-ink-muted">分组 super agent（REQ-443）</div>
+                <label className="mt-1 flex items-center gap-1.5 text-[11px]">
+                  <input
+                    type="checkbox"
+                    data-role="settings-super-patrol"
+                    checked={draft.superAgent.patrolEnabled}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        superAgent: { ...draft.superAgent, patrolEnabled: e.target.checked },
+                      })
+                    }
+                    className="size-3 accent-[var(--color-accent)]"
+                  />
+                  定时巡检（让它自己定期看组内状态）
+                </label>
+                <label className="mt-1 block text-[11px] text-ink-muted">
+                  巡检间隔（分钟）
+                  <input
+                    type="number"
+                    min={5}
+                    max={1440}
+                    data-role="settings-super-patrol-interval"
+                    value={draft.superAgent.patrolIntervalMinutes}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        superAgent: { ...draft.superAgent, patrolIntervalMinutes: Number(e.target.value) },
+                      })
+                    }
+                    className="mt-1 w-full rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] text-ink outline-none focus:border-accent/60"
+                  />
+                  <span className="mt-1 block text-[10px] leading-snug text-ink-muted/60">
+                    每轮巡检都会真实调用一次模型，默认关闭；只对空闲的 super agent 派，忙就跳过这一轮。
+                  </span>
+                </label>
+                <label className="mt-2 block text-[11px] text-ink-muted">
+                  同时运行中的派活会话上限（0 = 不限）
+                  <input
+                    type="number"
+                    min={0}
+                    max={8}
+                    data-role="settings-super-concurrency"
+                    value={draft.superAgent.maxConcurrent}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        superAgent: { ...draft.superAgent, maxConcurrent: Number(e.target.value) },
+                      })
+                    }
+                    className="mt-1 w-full rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] text-ink outline-none focus:border-accent/60"
+                  />
+                  <span className="mt-1 block text-[10px] leading-snug text-ink-muted/60">
+                    超限时 super agent 的派活会直接回报「达上限」，不会排队吊死；保存立即生效。
+                  </span>
+                </label>
+              </div>
               <label className="mt-2 block text-[11px] text-ink-muted">
                 闲置挂起（分钟，0 = 不挂起）
                 <input

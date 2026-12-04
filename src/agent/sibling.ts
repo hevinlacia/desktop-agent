@@ -155,6 +155,15 @@ function ambiguous(rows: readonly SiblingRow[]): SiblingMatch {
 }
 
 /**
+ * 巡检到点判断（REQ-443 P2）：从没巡检过（lastAt=0）视为到点；间隔按分钟换算成毫秒。
+ * 抽成纯函数是为了让「开关关了 / 间隔非法 / 刚巡检过」这三条分支能被单测覆盖。
+ */
+export function patrolDue(lastAt: number, now: number, intervalMs: number): boolean {
+  if (!(intervalMs > 0)) return false;
+  return now - lastAt >= intervalMs;
+}
+
+/**
  * cwd 是否落在分组目录内（含子目录）。super agent 只允许在自己分组里新建会话，
  * 越界一律拒绝——否则模型一句 `cwd: "/etc"` 就能在任意目录开会话。
  */

@@ -308,6 +308,8 @@ function createHandlers(): CommandHandlers {
     agent_set_pool_config: ({ poolSize, idleSuspendMs }) => agent.setPoolConfig(poolSize, idleSuspendMs),
     agent_set_super_agents: ({ superAgents }) => agent.setSuperAgents(superAgents),
     agent_new_super_agent: ({ cwd }) => agent.newSuperAgent(cwd),
+    agent_set_super_config: ({ superAgent }) => agent.setSuperConfig(superAgent),
+    agent_super_group_status: ({ cwd }) => agent.superGroupStatus(cwd),
     agent_earlier_messages: ({ fromEnd, count }) => agent.earlierMessages(fromEnd, count),
     agent_user_messages: () => agent.userMessages(),
     agent_navigate_to_message: ({ entryId }) => agent.navigateToMessage(entryId),
@@ -557,6 +559,12 @@ function applyConfig(next: AppConfig): AppConfig {
       .setPoolConfig(saved.sessionPoolSize, saved.sessionIdleSuspendMinutes * 60_000, exemptSessionFiles(saved))
       .catch((err: unknown) => sendBootError(`会话池参数下发失败：${errorMessage(err)}`));
   }
+  // super agent 运行参数变化（REQ-443 P2）：巡检定时器与并发上限即时生效。
+  if (JSON.stringify(saved.superAgent ?? {}) !== JSON.stringify(prev.superAgent ?? {})) {
+    void agent
+      .setSuperConfig(saved.superAgent)
+      .catch((err: unknown) => sendBootError(`super agent 参数下发失败：${errorMessage(err)}`));
+  }
   // super agent 映射变化（REQ-443）：宿主据此判定身份并决定注入哪套工具，热推即可（不重启）。
   if (JSON.stringify(saved.superAgents ?? {}) !== JSON.stringify(prev.superAgents ?? {})) {
     void agent
@@ -590,6 +598,7 @@ function agentOptions(cfg: AppConfig): AgentInitOptions {
     sessionIdleSuspendMs: cfg.sessionIdleSuspendMinutes * 60_000,
     sessionIdleExemptFiles: exemptSessionFiles(cfg),
     superAgents: cfg.superAgents ?? {},
+    superAgent: cfg.superAgent,
   };
 }
 

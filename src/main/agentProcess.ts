@@ -19,6 +19,8 @@ import type {
   SessionStats,
   SessionSummary,
   SlashCommand,
+  SuperAgentConfig,
+  SuperGroupStatus,
   WireImage,
 } from "../shared/protocol";
 import type { AgentInitOptions, AgentRequest, AgentStatus, AgentToMain, LogLevel } from "../shared/agentIpc";
@@ -297,6 +299,16 @@ export class AgentProcess {
   /** 在分组目录里新建 super agent 会话（宿主会给它的运行时注入跨会话工具）。 */
   newSuperAgent(cwd: string) {
     return this.send<NewSessionResult>((id) => ({ id, cmd: "newSuperAgent", cwd }));
+  }
+
+  /** super agent 运行参数（REQ-443 P2）：即时生效，不重启。 */
+  setSuperConfig(superAgent: SuperAgentConfig) {
+    return this.send<void>((id) => ({ id, cmd: "setSuperConfig", superAgent }));
+  }
+
+  /** 分组状态摘要（REQ-443 P2）：纯查询，不触发模型。 */
+  superGroupStatus(cwd: string) {
+    return this.send<SuperGroupStatus>((id) => ({ id, cmd: "superGroupStatus", cwd }));
   }
 
   /** 往前翻页拿更早的消息（REQ-346 首屏只渲染最近一页）。 */

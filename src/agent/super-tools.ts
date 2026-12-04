@@ -47,7 +47,7 @@ export interface SiblingApi {
     row: SiblingRow,
     text: string,
   ) => Promise<{
-    accepted: PromptOutcome | "blocked";
+    accepted: PromptOutcome | "blocked" | "busy";
     blocked?: "question" | "permission";
     running: boolean;
     pendingKind: "question" | "permission" | null;
@@ -179,6 +179,12 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
       const hit = await resolve(p.ref ?? "");
       if ("error" in hit) return textResult(hit.error);
       const result = await api.askSibling(hit.row, body);
+      if (result.accepted === "busy") {
+        return textResult(
+          "没派发：同时运行中的会话已达并发上限。等其中一些跑完再派（可以先 group_sessions 看谁在跑），"
+            + "并把「因并发上限暂缓」这件事告诉用户。",
+        );
+      }
       if (result.accepted === "blocked") {
         const why = result.blocked === "permission" ? "等用户授权（危险操作确认）" : "等用户回答问题";
         return textResult(

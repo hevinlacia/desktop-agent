@@ -1,6 +1,8 @@
 import type {
   AgentEvent,
   AppConfig,
+  SuperAgentConfig,
+  SuperGroupStatus,
   EarlierMessagesResult,
   ExtensionUiResponse,
   ForkSessionInfo,
@@ -70,6 +72,8 @@ export const COMMANDS = [
   "agent_set_pool_config",
   "agent_set_super_agents",
   "agent_new_super_agent",
+  "agent_set_super_config",
+  "agent_super_group_status",
   "agent_earlier_messages",
   "agent_user_messages",
   "agent_navigate_to_message",
@@ -139,6 +143,10 @@ export interface CommandIO {
   agent_set_super_agents: { args: { superAgents: Record<string, string> }; result: void };
   /** 在分组目录新建 super agent 会话（REQ-443），返回新会话文件供持久化映射。 */
   agent_new_super_agent: { args: { cwd: string }; result: NewSessionResult };
+  /** super agent 运行参数（REQ-443 P2）：巡检开关/间隔、派活并发上限，即时生效。 */
+  agent_set_super_config: { args: { superAgent: SuperAgentConfig }; result: void };
+  /** 分组状态摘要（REQ-443 P2）：super 会话里的「分组状态」卡片轮询它。 */
+  agent_super_group_status: { args: { cwd: string }; result: SuperGroupStatus };
   /** 会话消息往前翻页（REQ-346 首屏只渲染最近一页）。 */
   agent_earlier_messages: { args: { fromEnd: number; count: number }; result: EarlierMessagesResult };
   /** 会话回退（REQ-372）：当前会话全部用户消息（entryId+文本，会话顺序）。 */

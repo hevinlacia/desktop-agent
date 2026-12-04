@@ -1,4 +1,5 @@
-import type { AppConfig, RemoteConfig, ServeConfig, SessionGroup } from "./protocol";
+import type { AppConfig, RemoteConfig, ServeConfig, SessionGroup, SuperAgentConfig } from "./protocol";
+import { DEFAULT_SUPER_AGENT_CONFIG } from "./protocol";
 
 /** 窗口尺寸下限，创建窗口时作为 minWidth / minHeight，也是 resize 的夹取下限。 */
 export const MIN_WINDOW = { width: 420, height: 56 } as const;
@@ -29,6 +30,7 @@ export function defaultConfig(homeDir: string): AppConfig {
     activeGroupId: null,
     openSessions: {},
     superAgents: {},
+    superAgent: { ...DEFAULT_SUPER_AGENT_CONFIG },
     sessionGroupMemory: {},
     sessionPoolSize: DEFAULT_SESSION_POOL_SIZE,
     sessionIdleSuspendMinutes: DEFAULT_SESSION_IDLE_SUSPEND_MINUTES,
@@ -58,6 +60,8 @@ export function resolveConfig(raw: unknown, homeDir: string): AppConfig {
     openSessions: openSessions(raw.openSessions),
     // 分组级 super agent（REQ-443）：groupId → 会话文件路径。失效对账在应用侧做。
     superAgents: stringMap(raw.superAgents),
+    // super agent 运行参数（REQ-443 P2）：巡检默认关（会产生模型调用），并发上限 0 = 不限。
+    superAgent: superAgentConfig(raw.superAgent),
     // 会话归属记忆（REQ-408）：路径 → 分组 id；脏数据整体丢弃即可（只是提示信息）。
     sessionGroupMemory: stringMap(raw.sessionGroupMemory),
     // 池大小夹到 [1, 50]；闲置分钟允许 0（= 不挂起），上限 24h 够用了
@@ -137,6 +141,16 @@ function groups(v: unknown): SessionGroup[] {
     out.push({ id, path, label: text(item.label) ?? path.replace(/[/\\]+$/, "").split(/[/\\]+/).pop() ?? path });
   }
   return out;
+}
+
+function superAgentConfig(v: unknown): SuperAgentConfig {
+  const d = DEFAULT_SUPER_AGENT_CONFIG;
+  if (!isRecord(v)) return { ...d };
+  return {
+    patrolEnabled: bool(v.patrolEnabled, d.patrolEnabled),
+    patrolIntervalMinutes: num(v.patrolIntervalMinutes, d.patrolIntervalMinutes, 5, 1440),
+    maxConcurrent: num(v.maxConcurrent, d.maxConcurrent, 0, 8),
+  };
 }
 
 /** 只保留「string → 非空 string」的条目（会话归属记忆、super agent 映射共用）。 */

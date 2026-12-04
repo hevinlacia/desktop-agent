@@ -85,3 +85,32 @@ describe("会话常驻池配置（REQ-346）", () => {
     expect(junk.sessionIdleSuspendMinutes).toBe(10);
   });
 });
+
+describe("super agent 运行参数（REQ-443 P2）", () => {
+  it("缺省：巡检关闭、30 分钟、并发 3", () => {
+    const cfg = resolveConfig({}, "/home/u");
+    expect(cfg.superAgent).toEqual({ patrolEnabled: false, patrolIntervalMinutes: 30, maxConcurrent: 3 });
+    expect(cfg.superAgents).toEqual({});
+  });
+
+  it("越界/脏值逐项回退默认（不改写用户值）", () => {
+    const cfg = resolveConfig(
+      { superAgent: { patrolEnabled: true, patrolIntervalMinutes: 1, maxConcurrent: 99 } },
+      "/home/u",
+    );
+    expect(cfg.superAgent.patrolEnabled).toBe(true);
+    expect(cfg.superAgent.patrolIntervalMinutes).toBe(30); // 越界（<5）→ 回默认 30
+    expect(cfg.superAgent.maxConcurrent).toBe(3); // 越界（>8）→ 回默认 3
+    const ok = resolveConfig({ superAgent: { patrolIntervalMinutes: 5, maxConcurrent: 0 } }, "/home/u");
+    expect(ok.superAgent.patrolIntervalMinutes).toBe(5);
+    expect(ok.superAgent.maxConcurrent).toBe(0);
+    const junk = resolveConfig({ superAgent: "开" }, "/home/u");
+    expect(junk.superAgent.patrolEnabled).toBe(false);
+    expect(junk.superAgent.maxConcurrent).toBe(3);
+  });
+
+  it("superAgents 只收 string→非空字符串（失效映射由应用侧对账清）", () => {
+    const cfg = resolveConfig({ superAgents: { a: "/s/a.jsonl", b: "", c: 5 } }, "/home/u");
+    expect(cfg.superAgents).toEqual({ a: "/s/a.jsonl" });
+  });
+});

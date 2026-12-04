@@ -1,0 +1,23 @@
+src/renderer/components/layout/ProjectRequirementsDialog.tsx
+  c68f9ff1c595f181 1-305
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "4d1f0903cfc03a90388ccec60322ce4d9bec1436",
+  "prompts": {
+    "c68f9ff1c595f181": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24016-23bc-758d-b132-d43b0094bfde",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 305,
+      "total_deletions": 0,
+      "accepted_lines": 305,
+      "overriden_lines": 0
+    }
+  }
+}

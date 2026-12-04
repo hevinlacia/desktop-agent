@@ -1,0 +1,27 @@
+src/shared/desktopCommands.ts
+  c68f9ff1c595f181 1-36
+src/shared/protocol.ts
+  c68f9ff1c595f181 302-304,309
+src/shared/desktopCommands.test.ts
+  c68f9ff1c595f181 1-26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "581d4d33651061a466a706983441eeb5e185e89d",
+  "prompts": {
+    "c68f9ff1c595f181": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24016-23bc-758d-b132-d43b0094bfde",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 66,
+      "total_deletions": 1,
+      "accepted_lines": 66,
+      "overriden_lines": 0
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bot,
   Check,
   ClipboardList,
   FolderPlus,
@@ -12,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { AppConfig, SessionGroup } from "@shared/protocol";
-import { activeGroup, addGroup, closeSession, ensureGroups, filterSessions, groupRunState, historySessions, openSession, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, type GroupState } from "@shared/session-groups";
+import { activeGroup, addGroup, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, openSession, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
@@ -182,7 +183,7 @@ export function SessionGroups() {
    * 会被旧值写回去，表现为「新建分组没反应」）。
    */
   const persist = useCallback(
-    async (next: GroupState, opts?: { switchCwd?: boolean }) => {
+    async (next: GroupState, opts?: { switchCwd?: boolean; patch?: Partial<AppConfig> }) => {
       setBusy(true);
       try {
         const base = await configClient.get();
@@ -193,6 +194,8 @@ export function SessionGroups() {
           activeGroupId: next.activeGroupId,
           openSessions: next.openSessions,
           ...(target ? { cwd: target.path } : {}),
+          // 同一次写入要落的其他字段（REQ-443：super agent 映射）
+          ...(opts?.patch ?? {}),
         };
         await saveConfig(merged);
       } finally {
@@ -280,6 +283,67 @@ export function SessionGroups() {
     await useAgentStore.getState().createSessionInActiveGroup();
   }, []);
 
+  /**
+   * 建/打开分组的 super agent（REQ-443）。
+   * 同组唯一：已有映射就只切过去，绝不新建第二个（宿主侧也会按配置再判定一次身份）。
+   */
+  const openSuperAgent = useCallback(
+    async (groupId: string) => {
+      if (!state) return;
+      const target = state.groups.find((g) => g.id === groupId);
+      if (!target) return;
+      const notify = (m: string) => useAgentStore.getState().pushNotice(m);
+      const base = await configClient.get();
+      const existing = superAgentFor(base.superAgents, groupId);
+      if (existing) {
+        await switchSession(existing);
+        return;
+      }
+      setBusy(true);
+      try {
+        const { sessionFile } = await agentClient.newSuperAgent(target.path);
+        if (!sessionFile) throw new Error("宿主没有返回 super agent 的会话文件");
+        // 顺序很重要：先让宿主拿到映射（它靠这个判定身份并注入跨会话工具），再落配置。
+        const fresh = await configClient.get();
+        const superAgents = setSuperAgent(fresh.superAgents, groupId, sessionFile);
+        await agentClient.setSuperAgents(superAgents);
+        const st: GroupState = {
+          groups: fresh.groups,
+          activeGroupId: fresh.activeGroupId,
+          openSessions: fresh.openSessions,
+        };
+        const next = { ...openSession(st, groupId, sessionFile), activeGroupId: groupId };
+        await persist(next, {
+          switchCwd: true,
+          patch: {
+            superAgents,
+            sessionGroupMemory: rememberSessionGroup(fresh.sessionGroupMemory, sessionFile, groupId),
+          },
+        });
+        await switchSession(sessionFile, "Super Agent");
+        notify(`已为「${target.label}」创建 super agent：跟它说要盯哪些会话就行`);
+      } catch (e) {
+        notify(`创建 super agent 失败：${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [state, persist, switchSession],
+  );
+
+  /** 解除分组与 super agent 的绑定（会话本身保留，仍可在打开清单里继续用）。 */
+  const releaseSuperAgent = useCallback(
+    async (groupId: string) => {
+      if (!state) return;
+      const base = await configClient.get();
+      const superAgents = clearSuperAgent(base.superAgents, groupId);
+      await agentClient.setSuperAgents(superAgents).catch(() => {});
+      await persist(state, { patch: { superAgents } });
+      useAgentStore.getState().pushNotice("已解除该分组的 super agent 绑定（会话还在，可继续当普通会话用）");
+    },
+    [state, persist],
+  );
+
   const commitRename = useCallback(
     async (groupId: string, label: string) => {
       if (!state) return;
@@ -295,7 +359,13 @@ export function SessionGroups() {
       const target = state.groups.find((g) => g.id === groupId);
       if (!target || state.groups.length <= 1) return;
       const next = removeGroup(state, groupId);
-      await persist(next);
+      // 分组没了，它的 super agent 映射也要跟着清（REQ-443）：留着就是指向不存在的分组。
+      const base = await configClient.get();
+      const superAgents = clearSuperAgent(base.superAgents, groupId);
+      if (superAgents !== base.superAgents) {
+        await agentClient.setSuperAgents(superAgents).catch(() => {});
+      }
+      await persist(next, { patch: { superAgents } });
       // 删的是激活分组：removeGroup 已把激活指到剩余第一个；那边有打开的会话就切过去
       // （pi 跟随会话自己的 cwd，不重启），没有就提示用户「新建会话会以该目录启动」。
       if (state.activeGroupId === groupId && next.activeGroupId) {
@@ -452,6 +522,13 @@ export function SessionGroups() {
               }
               onRename={(label) => void commitRename(g.id, label)}
               onDelete={() => void deleteGroup(g.id)}
+              superAgent={superAgentFor(config?.superAgents, g.id)}
+              superActive={
+                Boolean(superAgentFor(config?.superAgents, g.id)) &&
+                currentFile === superAgentFor(config?.superAgents, g.id)
+              }
+              onSuper={() => void openSuperAgent(g.id)}
+              onReleaseSuper={() => void releaseSuperAgent(g.id)}
             />
           ))}
         </div>
@@ -496,6 +573,7 @@ export function SessionGroups() {
               }
               onOpen={() => void openInApp(path)}
               onClose={() => void closeInApp(path)}
+              superAgent={groupIdForSuperAgent(config?.superAgents, path) !== null}
             />
           ))}
         </div>
@@ -583,6 +661,10 @@ function GroupRow({
   onPick,
   onRename,
   onDelete,
+  superAgent,
+  superActive,
+  onSuper,
+  onReleaseSuper,
 }: {
   group: SessionGroup;
   active: boolean;
@@ -596,6 +678,12 @@ function GroupRow({
   onPick: () => void;
   onRename: (label: string) => void;
   onDelete: () => void;
+  /** 该分组的 super agent 会话路径（REQ-443）：有值 = 已有 super，入口改为「打开」。 */
+  superAgent?: string | null;
+  /** 当前会话就是这个 super agent（入口高亮）。 */
+  superActive?: boolean;
+  onSuper: () => void;
+  onReleaseSuper: () => void;
 }) {
   // REQ-394：分组 → 右侧需求栏的「项目需求池」视图（不打开网页、不切组、不重启 Agent）。
   const openGroupRequirements = useAgentStore((s) => s.openGroupRequirements);
@@ -706,6 +794,31 @@ function GroupRow({
           </>
         ) : (
           <>
+            {/* super agent（REQ-443）：没建 = 「+」新建；已建 = 打开它（Shift 点击解除绑定）。
+                同组唯一由数据模型保证，这里只负责不提供第二个入口。 */}
+            <button
+              type="button"
+              data-group-super={superAgent ? "on" : "off"}
+              title={
+                superAgent
+                  ? `打开「${group.label}」的 super agent（Shift+点击：解除绑定）`
+                  : `为「${group.label}」创建 super agent（同组唯一）`
+              }
+              onClick={(e) => {
+                if (superAgent && e.shiftKey) onReleaseSuper();
+                else onSuper();
+              }}
+              className={cn(
+                "rounded p-0.5 transition hover:bg-surface-sunken",
+                superActive
+                  ? "text-indigo-400"
+                  : superAgent
+                    ? "text-ink-muted hover:text-indigo-400"
+                    : "text-ink-muted/60 hover:text-indigo-400",
+              )}
+            >
+              <Bot size={11} />
+            </button>
             <button
               type="button"
               data-group-requirements
@@ -744,6 +857,7 @@ function SessionRow({
   subtitle,
   active,
   status,
+  superAgent,
   onOpen,
   onClose,
 }: {
@@ -752,6 +866,8 @@ function SessionRow({
   active?: boolean;
   /** 池内实时状态：运行中绿点、申请权限黄点（REQ-346 修复轮四）。 */
   status?: { running: boolean; permission: boolean; pendingKind?: "question" | "permission" | null };
+  /** 这条是分组的 super agent 会话（REQ-443）：行上加个机器人标记，与普通会话区分。 */
+  superAgent?: boolean;
   onOpen: () => void;
   onClose?: () => void;
 }) {
@@ -782,7 +898,15 @@ function SessionRow({
       )}
     >
       <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
-        <MessageSquare size={10} className={cn("shrink-0", active ? "text-accent" : "text-ink-muted/50")} />
+        {superAgent ? (
+          <Bot
+            size={10}
+            data-role="session-super-icon"
+            className={cn("shrink-0", active ? "text-indigo-400" : "text-indigo-400/70")}
+          />
+        ) : (
+          <MessageSquare size={10} className={cn("shrink-0", active ? "text-accent" : "text-ink-muted/50")} />
+        )}
         <span className={cn("min-w-0 flex-1 truncate text-[11.5px]", active ? "font-medium text-accent" : "text-ink")}>
           {label}
         </span>

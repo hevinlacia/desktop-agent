@@ -9,7 +9,8 @@ import {
   windowClient,
   type LinkInfo,
 } from "@/services/agentClient";
-import { requirementLabel, usableRequirement } from "@/lib/sessionLabel";
+import { groupIdForSuperAgent } from "@shared/session-groups";
+import { requirementLabel, SUPER_AGENT_TITLE, usableRequirement } from "@/lib/sessionLabel";
 
 /**
  * 自绘标题栏：无边框窗口下负责拖拽与窗口控制。
@@ -20,10 +21,14 @@ export function TitleBar() {
   const boundRequirements = useAgentStore((s) => s.boundRequirements);
   const boundRequirementsFor = useAgentStore((s) => s.boundRequirementsFor);
   const sessionId = useAgentStore((s) => s.sessionId);
+  const superAgents = useAgentStore((s) => s.config?.superAgents);
   // pi 还没给会话命名时用绑定需求做标题（绑需求是最能说明「这个会话在做什么」的信息）。
   // 归属校验：切换瞬间 store 里还可能是上个会话的需求，用它就会闪成别人的标题。
   const fallbackReq = usableRequirement(boundRequirements, boundRequirementsFor, sessionId);
-  const title = sessionName ?? (fallbackReq ? requirementLabel(fallbackReq) : null);
+  // super agent 会话（REQ-443）标题固定「分组组长」：不跟随 pi 的自动命名，也不被绑定需求顶掉。
+  const sessionFile = useAgentStore((s) => s.sessionFile);
+  const isSuperSession = groupIdForSuperAgent(superAgents, sessionFile) !== null;
+  const title = isSuperSession ? SUPER_AGENT_TITLE : (sessionName ?? (fallbackReq ? requirementLabel(fallbackReq) : null));
   // fork 提问展开时（REQ-445）：标题后面挂个标记，避免误以为在操作主会话。
   const forkOpen = useAgentStore((s) => s.fork?.open ?? false);
   // 入口统一（REQ-344 ②）：标题栏也走分组语义的新建，空分组首次新建才会在正确的目录重启。

@@ -17,7 +17,7 @@ import { activeGroup, addGroup, clearSuperAgent, closeSession, ensureGroups, fil
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
-import { cachedSessionName, rememberSessionNames, sessionLabel, usableRequirement } from "@/lib/sessionLabel";
+import { cachedSessionName, rememberSessionNames, sessionLabel, SUPER_AGENT_TITLE, usableRequirement } from "@/lib/sessionLabel";
 
 /**
  * 会话分组区（REQ-341）。
@@ -218,6 +218,8 @@ export function SessionGroups() {
   }, [allSessions]);
 
   const labelOf = (path: string): string => {
+    // super agent 统一叫「分组组长」（REQ-443）：它是应用定义的角色，不跟着 pi 的自动命名走。
+    if (groupIdForSuperAgent(config?.superAgents, path)) return SUPER_AGENT_TITLE;
     // 只有当前会话才拿绑定需求兜底：别的会话可能绑别的需求，显示同一个会误导。
     // 扫描列表没有名字时先落本地缓存名（REQ-352）：pi 是对话中才命名的，扫描有 1-2s 延迟，
     // 没有这层兜底行上会先显示 id 前缀再跳成真名（用户可见的闪变）。
@@ -320,7 +322,7 @@ export function SessionGroups() {
             sessionGroupMemory: rememberSessionGroup(fresh.sessionGroupMemory, sessionFile, groupId),
           },
         });
-        await switchSession(sessionFile, "Super Agent");
+        await switchSession(sessionFile, SUPER_AGENT_TITLE);
         notify(`已为「${target.label}」创建 super agent：跟它说要盯哪些会话就行`);
       } catch (e) {
         notify(`创建 super agent 失败：${e instanceof Error ? e.message : String(e)}`);

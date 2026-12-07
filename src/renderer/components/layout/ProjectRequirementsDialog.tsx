@@ -62,7 +62,10 @@ export function ProjectRequirementsDialog() {
   }, [load]);
 
   // Esc 关闭（捕获阶段：别让输入框/全局快捷键先吃掉）。
+  // 只在弹窗打开时注册：组件常驻挂载，无条件注册会把全局每一次 Esc 都吞掉
+  // （DSH-REQ-463 实测：差异查找条的 Esc 关闭被这里拦截，永远收不到）。
   useEffect(() => {
+    if (!view) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -71,7 +74,7 @@ export function ProjectRequirementsDialog() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [close]);
+  }, [close, view]);
 
   if (!view) return null;
 

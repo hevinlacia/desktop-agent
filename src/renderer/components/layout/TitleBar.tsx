@@ -25,7 +25,7 @@ export function TitleBar() {
   // pi 还没给会话命名时用绑定需求做标题（绑需求是最能说明「这个会话在做什么」的信息）。
   // 归属校验：切换瞬间 store 里还可能是上个会话的需求，用它就会闪成别人的标题。
   const fallbackReq = usableRequirement(boundRequirements, boundRequirementsFor, sessionId);
-  // super agent 会话（REQ-443）标题固定「分组组长」：不跟随 pi 的自动命名，也不被绑定需求顶掉。
+  // super agent 会话（REQ-443）标题固定「编排者」：不跟随 pi 的自动命名，也不被绑定需求顶掉。
   const sessionFile = useAgentStore((s) => s.sessionFile);
   const isSuperSession = groupIdForSuperAgent(superAgents, sessionFile) !== null;
   const title = isSuperSession ? SUPER_AGENT_TITLE : (sessionName ?? (fallbackReq ? requirementLabel(fallbackReq) : null));

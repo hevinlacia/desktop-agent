@@ -220,7 +220,7 @@ export function SessionGroups() {
   }, [allSessions]);
 
   const labelOf = (path: string): string => {
-    // super agent 统一叫「分组组长」（REQ-443）：它是应用定义的角色，不跟着 pi 的自动命名走。
+    // super agent 统一叫「编排者」（REQ-443）：它是应用定义的角色，不跟着 pi 的自动命名走。
     if (groupIdForSuperAgent(config?.superAgents, path)) return SUPER_AGENT_TITLE;
     // 只有当前会话才拿绑定需求兜底：别的会话可能绑别的需求，显示同一个会误导。
     // 扫描列表没有名字时先落本地缓存名（REQ-352）：pi 是对话中才命名的，扫描有 1-2s 延迟，

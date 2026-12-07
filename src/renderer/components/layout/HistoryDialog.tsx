@@ -146,7 +146,7 @@ export function HistoryDialog() {
           <div className="flex flex-col gap-0.5">
             {page.map((s) => {
               const g = byGroup.get(s.path);
-              // super agent 统一叫「分组组长」（REQ-443）
+              // super agent 统一叫「编排者」（REQ-443）
               const superTitle = groupIdForSuperAgent(superAgents, s.path) ? SUPER_AGENT_TITLE : null;
               const busy = restoringPath === s.path;
               return (

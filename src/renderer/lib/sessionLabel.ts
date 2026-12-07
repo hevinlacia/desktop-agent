@@ -7,10 +7,10 @@
 import type { PanelRequirement, SessionSummary } from "@shared/protocol";
 
 /**
- * 分组 super agent 的统一标题（REQ-443）。不跟随 pi 的自动命名：它是应用自己的角色，
- * 标题固定叫「分组组长」，侧栏 / 历史 / 标题栏都用这一个字符串。
+ * 分组 super agent 的统一标题（REQ-443，2026-12 用户定名「编排者」）。不跟随 pi 的自动命名：
+ * 它是应用自己的角色，标题固定叫「编排者」，侧栏 / 历史 / 标题栏都用这一个字符串。
  */
-export const SUPER_AGENT_TITLE = "分组组长";
+export const SUPER_AGENT_TITLE = "编排者";
 
 /** id 前缀长度：UUIDv7 前 8 位是毫秒时间戳，65 秒内创建的会话会撞名，取到第一段才够区分。 */
 export const SESSION_LABEL_ID_CHARS = 13;

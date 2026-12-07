@@ -72,6 +72,7 @@ export const COMMANDS = [
   "agent_set_pool_config",
   "agent_set_super_agents",
   "agent_new_super_agent",
+  "agent_set_super_schedules",
   "agent_set_super_config",
   "agent_super_group_status",
   "agent_earlier_messages",
@@ -147,6 +148,8 @@ export interface CommandIO {
   agent_new_super_agent: { args: { cwd: string }; result: NewSessionResult };
   /** super agent 运行参数（REQ-443 P2）：巡检开关/间隔、派活并发上限，即时生效。 */
   agent_set_super_config: { args: { superAgent: SuperAgentConfig }; result: void };
+  /** 同步编排者定时任务（REQ-443 P3）：设置页/外部改动后热推。 */
+  agent_set_super_schedules: { args: { superSchedules: Record<string, unknown[]> }; result: void };
   /** 分组状态摘要（REQ-443 P2）：super 会话里的「分组状态」卡片轮询它。 */
   agent_super_group_status: { args: { cwd: string }; result: SuperGroupStatus };
   /** 会话消息往前翻页（REQ-346 首屏只渲染最近一页）。 */

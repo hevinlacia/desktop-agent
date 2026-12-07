@@ -13,7 +13,7 @@
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { PromptOutcome } from "@shared/protocol";
+import type { PromptOutcome, SuperScheduleItem } from "@shared/protocol";
 import {
   clampTailLimit,
   clipText,
@@ -60,6 +60,10 @@ export interface SiblingApi {
     cwd: string;
     dispatched: boolean;
   }>;
+  /** 编排者的定时任务（REQ-443 P3）：宿主持有并到点注入，增删改查走这四个回调。 */
+  listSchedules: () => SuperScheduleItem[];
+  upsertSchedule: (entry: SuperScheduleItem) => { ok: true } | { ok: false; error: string };
+  removeSchedule: (id: string) => { removed: boolean };
 }
 
 function textResult(text: string): { content: Array<{ type: "text"; text: string }>; details: Record<string, never> } {
@@ -147,7 +151,7 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
       ].join("\n");
       const body = page.items
         .map((m) => {
-          const who = m.role === "user" ? (m.injected ? "Super 派发" : "用户") : m.role === "assistant" ? "助手" : m.role;
+          const who = m.role === "user" ? (m.injected ? "编排者派发" : "用户") : m.role === "assistant" ? "助手" : m.role;
           return `[${who}] ${clipText(m.text)}`;
         })
         .join("\n");
@@ -238,6 +242,99 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
     },
   };
 
+  const scheduleList: ToolDefinition = {
+    name: "schedule_list",
+    label: "List schedules",
+    description: "列出我（编排者）的定时任务：表达式、指令、启用状态、上次触发时间。",
+    promptSnippet: "列出我的定时任务",
+    parameters: Type.Object({}),
+    async execute() {
+      const list = api.listSchedules();
+      if (list.length === 0) return textResult("（还没有定时任务）");
+      return textResult(
+        list
+          .map(
+            (s) =>
+              `- ${s.id} · ${s.expr}${s.enabled ? "" : "（已停用）"} · 上次触发 ${s.lastRunAt > 0 ? new Date(s.lastRunAt).toLocaleString() : "从未"}${s.note ? ` · ${s.note}` : ""}\n  任务：${s.task}`,
+          )
+          .join("\n"),
+      );
+    },
+  };
+
+  const scheduleSet: ToolDefinition = {
+    name: "schedule_set",
+    label: "Set a schedule",
+    description:
+      "创建或更新一条定时任务：到点时宿主会自动把 task 注入到我的对话（source=定时任务），我按它行动。"
+      + "表达式两种：`every:N`（每 N 分钟，1~1440）或 `daily:HH:MM`（每天本地时间定点）。"
+      + "只帮用户建他明确同意的定时任务（会说「每天…」「每隔…提醒我」这类）；"
+      + "带 id 更新已有条目，不带 id 新建。上限 20 条。",
+    promptSnippet: "创建/更新定时任务（宿主到点注入）",
+    promptGuidelines: [
+      "task 必须自包含：到点时只看这一句话，看不到创建时的对话上下文。",
+      "定时任务每轮都是真实模型调用：创建前向用户确认频率与内容，不要自作主张。",
+    ],
+    parameters: Type.Object({
+      expr: Type.String({ description: "every:N（分钟 1~1440）或 daily:HH:MM（本地时区，24h 制）" }),
+      task: Type.String({ description: "到点注入给我的指令（自包含，≤500 字）" }),
+      id: Type.Optional(Type.String({ description: "更新已有任务时传它的 id；新建省略" })),
+      enabled: Type.Optional(Type.Boolean({ description: "默认 true；false = 暂停（保留条目）" })),
+      note: Type.Optional(Type.String({ description: "备注（列表展示用，≤80 字）" })),
+    }),
+    async execute(_id, params) {
+      const p = params as {
+        expr?: string;
+        task?: string;
+        id?: string;
+        enabled?: boolean;
+        note?: string;
+      };
+      const body = (p.task ?? "").trim();
+      if (!body) return textResult("task 为空：写清到点要做什么（自包含，到点时只看这句话）。");
+      // 表达式先验（错误信息给可执行示例）
+      const { parseScheduleExpr } = await import("./super-schedule");
+      const expr = parseScheduleExpr(p.expr);
+      if (!expr) {
+        return textResult(
+          `表达式不合法：${p.expr}。只支持两种：every:N（N=分钟数 1~1440，如 every:30）或 daily:HH:MM（本地时区 24h 制，如 daily:09:30）。`,
+        );
+      }
+      const existing = api.listSchedules();
+      const current = p.id ? existing.find((s) => s.id === p.id) : undefined;
+      if (p.id && !current) return textResult(`找不到定时任务 ${p.id}：用 schedule_list 先看有哪些。`);
+      const entry: SuperScheduleItem = {
+        id: current?.id ?? `sched-${String(Date.now()).slice(0, 13)}-${Math.random().toString(36).slice(2, 4).padEnd(2, "0")}`,
+        expr: p.expr!.trim().toLowerCase(),
+        task: body.slice(0, 500),
+        enabled: p.enabled === false ? false : true,
+        lastRunAt: current?.lastRunAt ?? 0,
+        ...(p.note?.trim() ? { note: p.note.trim().slice(0, 80) } : {}),
+      };
+      const result = api.upsertSchedule(entry);
+      if (!result.ok) return textResult(`保存失败：${result.error}`);
+      return textResult(
+        `已${current ? "更新" : "创建"}定时任务 ${entry.id}（${entry.expr}${entry.enabled ? "" : "，已停用"}）：${entry.task}`,
+      );
+    },
+  };
+
+  const scheduleRemove: ToolDefinition = {
+    name: "schedule_remove",
+    label: "Remove a schedule",
+    description: "删除一条定时任务（用户明确要求取消某个定时任务时用）。",
+    promptSnippet: "删除定时任务",
+    parameters: Type.Object({
+      id: Type.String({ description: "要删除的任务 id（schedule_list 里看）" }),
+    }),
+    async execute(_id, params) {
+      const p = params as { id?: string };
+      if (!p.id) return textResult("缺少任务 id：用 schedule_list 先看有哪些。");
+      const { removed } = api.removeSchedule(p.id);
+      return textResult(removed ? `已删除定时任务 ${p.id}` : `没找到定时任务 ${p.id}`);
+    },
+  };
+
   const sessionAbort: ToolDefinition = {
     name: "session_abort",
     label: "Abort a session run",
@@ -257,5 +354,5 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
     },
   };
 
-  return [groupSessions, sessionRead, sessionAsk, sessionSpawn, sessionAbort];
+  return [groupSessions, sessionRead, sessionAsk, sessionSpawn, scheduleList, scheduleSet, scheduleRemove, sessionAbort];
 }

@@ -16,7 +16,7 @@ interface MessageBubbleProps {
   rewindDisabled?: boolean;
   onRewind?: (indexFromNewest: number) => void;
   /**
-   * 当前会话是分组 super agent（REQ-443）：助手气泡换成机器人头像 + 「Super」标识，
+   * 当前会话是分组 super agent /「编排者」（REQ-443）：助手气泡换成机器人头像 + 「编排者」标识，
    * 与用户自己说的话、与普通会话的助手区分开。
    */
   superAgentSession?: boolean;
@@ -83,33 +83,35 @@ export function MessageBubble({
       // super agent 派发的指令（REQ-443）：它落在目标会话里就是一条 user 消息，必须显式标明
       // 「不是你发的」，否则用户回头看会把自己的会话被指挥当成自己说过的话。
       const fromSuper = message.source === "super";
-      // 定时巡检（REQ-443 P2）：应用自己发起的那轮，既不是用户说的也不是派发的，灰色标识。
+      // 定时巡检 / 定时任务（REQ-443 P2）：应用自己发起的那轮，既不是用户说的也不是派发的，灰色标识。
       const fromPatrol = message.source === "patrol";
+      const fromSchedule = message.source === "schedule";
+      const fromAuto = fromPatrol || fromSchedule;
       return (
         <div
           className="group/msg flex gap-2 px-1 py-2"
-          data-role={fromSuper ? "super" : fromPatrol ? "patrol" : "user"}
+          data-role={fromSuper ? "super" : fromPatrol ? "patrol" : fromSchedule ? "schedule" : "user"}
         >
           <Avatar
             className={
               fromSuper
                 ? "bg-indigo-500/15 text-indigo-300"
-                : fromPatrol
+                : fromAuto
                   ? "bg-surface-sunken text-ink-muted"
                   : "bg-accent-soft text-accent"
             }
           >
-            {fromSuper ? <Bot size={12} /> : fromPatrol ? <Clock size={12} /> : <User size={12} />}
+            {fromSuper ? <Bot size={12} /> : fromAuto ? <Clock size={12} /> : <User size={12} />}
           </Avatar>
           <div className="min-w-0 flex-1 pt-0.5">
-            {(fromSuper || fromPatrol) && (
+            {(fromSuper || fromAuto) && (
               <div
                 className={cn(
-                  "mb-0.5 text-[10px] font-medium uppercase tracking-wide",
+                  "mb-0.5 text-[10px] font-medium tracking-wide",
                   fromSuper ? "text-indigo-300/80" : "text-ink-muted/60",
                 )}
               >
-                {fromSuper ? "Super 派发" : "定时巡检"}
+                {fromSuper ? "编排者派发" : fromPatrol ? "定时巡检" : "定时任务"}
               </div>
             )}
             <div
@@ -117,7 +119,7 @@ export function MessageBubble({
               className={cn(
                 "selectable min-w-0 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed",
                 fromSuper && "border-l-2 border-indigo-400/40 pl-2 text-ink-muted",
-                fromPatrol && "text-ink-muted/80",
+                fromAuto && "text-ink-muted/80",
               )}
             >
               {message.text}
@@ -130,7 +132,7 @@ export function MessageBubble({
             </div>
           </div>
           {/* 派发的指令不能像用户自己的话那样「编辑重发」：它不属于这个会话的作者 */}
-          {!fromSuper && !fromPatrol && rewindFromNewest !== undefined && (
+          {!fromSuper && !fromAuto && rewindFromNewest !== undefined && (
             <div className="flex items-start pt-0.5">
               <RewindButton indexFromNewest={rewindFromNewest} disabled={rewindDisabled} onRewind={onRewind} />
             </div>
@@ -147,7 +149,7 @@ export function MessageBubble({
           </Avatar>
           <div className="min-w-0 flex-1 pt-0.5">
             {superAgentSession && (
-              <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-indigo-300/80">Super</div>
+              <div className="mb-0.5 text-[10px] font-medium tracking-wide text-indigo-300/80">编排者</div>
             )}
             <Blocks
               blocks={message.blocks}

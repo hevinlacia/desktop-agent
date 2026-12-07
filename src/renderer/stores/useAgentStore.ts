@@ -80,7 +80,7 @@ interface AgentStore {
    * 为什么要本地留一份：injectionMarked 与 messageCommitted 两条事件顺序不确定，
    * 标记先到时消息还没上屏，等它落地再补来源（重启后由宿主 hydrate 带出，不依赖这份内存）。
    */
-  injectionMarks: Record<string, "super" | "patrol">;
+  injectionMarks: Record<string, "super" | "patrol" | "schedule">;
   /** 池内各会话的运行状态（key = sessionFile，内存会话退化为 sessionId）：侧栏状态点用。 */
   sessionStatuses: Record<
     string,

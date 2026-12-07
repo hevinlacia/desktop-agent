@@ -1,6 +1,7 @@
 import type {
   AgentEvent,
   SuperAgentConfig,
+  SuperScheduleItem,
   EarlierMessagesResult,
   ExtensionUiResponse,
   ForkSessionInfo,
@@ -36,6 +37,8 @@ export interface AgentInitOptions {
   superAgents?: Record<string, string>;
   /** super agent 运行参数（REQ-443 P2）：巡检开关/间隔、派活并发上限。 */
   superAgent?: SuperAgentConfig;
+  /** 编排者的定时任务（REQ-443 P3）：groupId → 原始列表（宿主启动时清洗）。 */
+  superSchedules?: Record<string, unknown[]>;
 }
 
 export type LogLevel = "info" | "warn" | "error";
@@ -78,6 +81,8 @@ export type AgentRequest =
   | { id: number; cmd: "setSuperAgents"; superAgents: Record<string, string> }
   /** 同步 super agent 运行参数（REQ-443 P2）：巡检定时器与派活并发上限即时生效。 */
   | { id: number; cmd: "setSuperConfig"; superAgent: SuperAgentConfig }
+  /** 同步编排者定时任务（REQ-443 P3）：主进程下发（启动时），宿主清洗后进内存。 */
+  | { id: number; cmd: "setSuperSchedules"; superSchedules: Record<string, SuperScheduleItem[]> }
   /** 分组状态摘要（REQ-443 P2）：右侧「分组状态」卡片用，纯查询不触发模型。 */
   | { id: number; cmd: "superGroupStatus"; cwd: string }
   /**
@@ -114,6 +119,7 @@ export interface AgentReplies {
   setPoolConfig: null;
   setSuperAgents: null;
   setSuperConfig: null;
+  setSuperSchedules: null;
   superGroupStatus: import("./protocol").SuperGroupStatus;
   newSuperAgent: NewSessionResult;
   earlierMessages: EarlierMessagesResult;
@@ -128,6 +134,8 @@ export type AgentToMain =
   | { id: number; ok: true; data: unknown }
   | { id: number; ok: false; error: string }
   | { kind: "event"; event: AgentEvent }
-  | { kind: "log"; level: LogLevel; message: string };
+  | { kind: "log"; level: LogLevel; message: string }
+  /** 编排者定时任务变化（REQ-443 P3）：宿主是调度者，主进程只负责持久化到 config。 */
+  | { kind: "superSchedulesChanged"; superSchedules: Record<string, SuperScheduleItem[]> };
 
 export type AgentStatus = "ready" | "restarting" | "crashed";

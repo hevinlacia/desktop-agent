@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, ClipboardList, Loader2, Package, RefreshCw } from "lucide-react";
 import { agentClient } from "@/services/agentClient";
 import { Markdown } from "@/components/chat/Markdown";
+import { formatBytes } from "@/lib/utils";
+import type { PanelReleaseAttachment } from "@shared/protocol";
 
 /**
  * 需求「代码审查结果」与「上线注意事项」视图（REQ-371）。
@@ -216,7 +218,26 @@ export function RequirementReviewDialog({
 
 interface ReleaseData {
   releaseMd: string | null;
-  attachments: string[];
+  attachments: PanelReleaseAttachment[];
+}
+
+/** 附件次行元信息：扩展名 · 大小 · 更新时间 · SQL 统计（缺失段自动跳过）。 */
+function attachmentMetaLine(a: PanelReleaseAttachment): string {
+  const parts: string[] = [];
+  if (a.extension) parts.push(a.extension.toUpperCase());
+  if (a.size != null) parts.push(formatBytes(a.size));
+  if (a.mtime != null) {
+    parts.push(
+      new Date(a.mtime).toLocaleString("zh-CN", {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    );
+  }
+  if (a.summary.length > 0) parts.push(a.summary.join(" / "));
+  return parts.join(" · ");
 }
 
 export function RequirementReleaseDialog({
@@ -267,9 +288,10 @@ export function RequirementReleaseDialog({
                 <Package size={11} /> 上线资产附件（{data?.attachments.length}）
               </div>
               <div className="flex flex-col gap-1">
-                {data?.attachments.map((name) => (
-                  <div key={name} className="rounded border border-border-subtle px-2 py-1 font-mono text-[10.5px]">
-                    {name}
+                {data?.attachments.map((a) => (
+                  <div key={a.filename} className="rounded border border-border-subtle px-2 py-1.5" data-role="release-attachment">
+                    <div className="font-mono text-[10.5px] text-ink">{a.filename}</div>
+                    <div className="mt-0.5 text-[10px] text-ink-muted">{attachmentMetaLine(a) || "—"}</div>
                   </div>
                 ))}
               </div>

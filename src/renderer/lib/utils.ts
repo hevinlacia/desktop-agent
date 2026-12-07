@@ -21,6 +21,14 @@ export function formatTokens(n: number): string {
   return `${(n / 1_000_000).toFixed(2)}M`;
 }
 
+/** 字节数的紧凑展示：512 → 512 B，8169 → 8.0 KB；非有限/负数返回空串。 */
+export function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 /** 把工具参数压成一行摘要，供折叠卡片标题使用。 */
 export function summarizeArgs(args: unknown): string {
   if (args === null || args === undefined) return "";

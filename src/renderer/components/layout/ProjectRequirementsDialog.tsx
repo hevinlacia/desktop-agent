@@ -6,6 +6,7 @@ import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { requirementPageUrl } from "@/lib/reqPanel";
 import { formatUpdated, statusClass } from "./RequirementPanel";
+import { ReqStatusPicker } from "./ReqStatusPicker";
 
 /**
  * 项目需求列表（REQ-460）：把「这个分组目录所属项目的全部需求」铺在主对话区。
@@ -33,6 +34,8 @@ export function ProjectRequirementsDialog() {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [visible, setVisible] = useState(PAGE_SIZE);
+  /** 状态切换弹窗（复用 REQ-415 的 ReqStatusPicker，DSH-REQ-465）：`{reqId, current}` 非空即打开。 */
+  const [statusPicker, setStatusPicker] = useState<{ reqId: string; current: string } | null>(null);
   const path = view?.path ?? "";
 
   const load = useMemo(
@@ -192,6 +195,7 @@ export function ProjectRequirementsDialog() {
             key={req.id}
             req={req}
             hubUrl={hubUrl}
+            onPickStatus={() => setStatusPicker({ reqId: req.id, current: req.status })}
             onDiff={() => {
               // 差异视图也在主区：先收掉本视图，别互相盖住。
               close();
@@ -209,6 +213,19 @@ export function ProjectRequirementsDialog() {
           </button>
         )}
       </div>
+
+      {statusPicker && (
+        <ReqStatusPicker
+          zClass="z-[60]"
+          reqId={statusPicker.reqId}
+          current={statusPicker.current}
+          onClose={() => setStatusPicker(null)}
+          onChanged={() => {
+            setStatusPicker(null);
+            void load();
+          }}
+        />
+      )}
 
       {hubUrl && (
         <div className="truncate border-t border-border-subtle px-2.5 py-1 text-[10px] text-ink-muted/50">
@@ -250,7 +267,18 @@ function Chip({
 }
 
 /** 一行需求：状态 · 编号 · 标题 · 类别/活跃时间 · 差异 / 跳转。 */
-function Row({ req, hubUrl, onDiff }: { req: PanelRequirement; hubUrl: string; onDiff: () => void }) {
+function Row({
+  req,
+  hubUrl,
+  onDiff,
+  onPickStatus,
+}: {
+  req: PanelRequirement;
+  hubUrl: string;
+  onDiff: () => void;
+  /** 点状态徽标 → 打开状态切换弹窗（REQ-415 弹窗复用，DSH-REQ-465）。 */
+  onPickStatus: () => void;
+}) {
   const url = requirementPageUrl(hubUrl, req.id);
   return (
     <div
@@ -258,14 +286,18 @@ function Row({ req, hubUrl, onDiff }: { req: PanelRequirement; hubUrl: string; o
       data-req-id={req.id}
       className="group flex items-center gap-2 rounded border border-transparent px-1.5 py-1 transition hover:border-border-subtle hover:bg-surface-sunken"
     >
-      <span
+      <button
+        type="button"
+        data-role="project-req-status"
+        title={`状态：${req.status}（点击切换，不用开 Panel）`}
+        onClick={onPickStatus}
         className={cn(
-          "w-[52px] shrink-0 truncate rounded border px-1 py-px text-center text-[9.5px] leading-none",
+          "w-[52px] shrink-0 truncate rounded border px-1 py-px text-center text-[9.5px] leading-none transition hover:brightness-125",
           statusClass(req.status),
         )}
       >
         {req.status}
-      </span>
+      </button>
       <span
         role="button"
         title={`点击复制编号 ${req.id}`}

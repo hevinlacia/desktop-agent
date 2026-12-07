@@ -220,3 +220,15 @@ body {
     opacity: 0;
   }
 }
+
+/*
+ * 差异查找高亮（DSH-REQ-463）：CSS Custom Highlight API。
+ * 高亮不改 DOM、不打断 shiki token 的 span 结构，样式只能写在这里（::highlight 伪元素）。
+ */
+::highlight(dsh-diff-search) {
+  background-color: rgba(234, 179, 8, 0.3);
+}
+::highlight(dsh-diff-search-current) {
+  background-color: rgba(234, 179, 8, 0.85);
+  color: rgba(15, 23, 42, 0.9);
+}

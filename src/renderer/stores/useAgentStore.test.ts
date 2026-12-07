@@ -47,6 +47,8 @@ vi.mock("@/services/agentClient", () => ({
     abort: vi.fn(async () => undefined),
     newSession: vi.fn(async () => ({ sessionFile: "/s/new-session.jsonl" })),
     switchSession: vi.fn(async () => undefined),
+    // 桌面端内置命令 /reload（REQ-458）
+    reload: vi.fn(async () => commands),
     stats: vi.fn(async () => ({ userMessages: 0 })),
     setModel: vi.fn(async () => undefined),
     setThinkingLevel: vi.fn(async () => undefined),
@@ -58,6 +60,7 @@ vi.mock("@/services/agentClient", () => ({
     forkState: vi.fn(async () => forkState("fork-1")),
   },
   cachedCommands: vi.fn(async () => commands),
+  setCommandsCache: vi.fn(),
   configClient: {
     get: vi.fn(async () => null),
     set: vi.fn(async () => undefined),
@@ -230,6 +233,51 @@ describe("useAgentStore 发送斜杠命令（REQ-338 复测）", () => {
     expect(s.live).toHaveLength(1);
     expect(s.commandRunning).toBe(false);
     expect(userMessages()).toHaveLength(0);
+  });
+});
+
+describe("useAgentStore 桌面端内置命令 /reload（REQ-458）", () => {
+  beforeEach(() => {
+    useAgentStore.setState({
+      sessionId: SID,
+      extensionUi: null,
+      messages: [],
+      running: false,
+      compacting: false,
+      commandRunning: false,
+      fork: null,
+    });
+    vi.mocked(agentClient.send).mockClear();
+    vi.mocked(agentClient.reload).mockClear();
+    vi.mocked(agentClient.reload).mockImplementation(async () => commands as never);
+  });
+
+  it("不把 /reload 当对话内容发给模型，改走宿主 reload 并回报结果", async () => {
+    await useAgentStore.getState().send("/reload");
+    expect(vi.mocked(agentClient.send)).not.toHaveBeenCalled();
+    expect(vi.mocked(agentClient.reload)).toHaveBeenCalledTimes(1);
+    expect(userMessages()).toHaveLength(0);
+    expect(notices().at(-1)?.text).toContain("已重载");
+    expect(useAgentStore.getState().commandRunning).toBe(false);
+  });
+
+  it("带尾随空格/参数也认（联想补全会插一个空格）", async () => {
+    await useAgentStore.getState().send("/reload ");
+    expect(vi.mocked(agentClient.reload)).toHaveBeenCalledTimes(1);
+  });
+
+  it("本轮还在跑时不发请求，只提示", async () => {
+    useAgentStore.setState({ running: true });
+    await useAgentStore.getState().send("/reload");
+    expect(vi.mocked(agentClient.reload)).not.toHaveBeenCalled();
+    expect(notices().at(-1)?.text).toContain("等结束再 /reload");
+  });
+
+  it("重载失败时把原因作为错误提示上屏，命令态收尾", async () => {
+    vi.mocked(agentClient.reload).mockRejectedValueOnce(new Error("reload 失败：扩展语法错误"));
+    await useAgentStore.getState().send("/reload");
+    expect(useAgentStore.getState().commandRunning).toBe(false);
+    expect(notices().at(-1)?.text).toContain("扩展语法错误");
   });
 });
 

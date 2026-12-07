@@ -15,6 +15,7 @@ import {
   removeGroup,
   clearSuperAgent,
   groupIdForSuperAgent,
+  pinSuperAgentFirst,
   pruneSuperAgents,
   setSuperAgent,
   superAgentFor,
@@ -323,6 +324,30 @@ describe("super agent 映射（REQ-443）", () => {
     expect(groupIdForSuperAgent(m, "/s/b.jsonl")).toBe("tools");
     expect(groupIdForSuperAgent(m, "/s/c.jsonl")).toBeNull();
     expect(groupIdForSuperAgent(m, null)).toBeNull();
+  });
+
+  it("super agent 顶到最前，其余顺序不变，且不改动原数组（REQ-459）", () => {
+    const paths = ["/s/1.jsonl", "/s/2.jsonl", "/s/super.jsonl", "/s/3.jsonl"];
+    expect(pinSuperAgentFirst(paths, "/s/super.jsonl")).toEqual([
+      "/s/super.jsonl",
+      "/s/1.jsonl",
+      "/s/2.jsonl",
+      "/s/3.jsonl",
+    ]);
+    // 原数组（= config.openSessions 的那份顺序）不动
+    expect(paths).toEqual(["/s/1.jsonl", "/s/2.jsonl", "/s/super.jsonl", "/s/3.jsonl"]);
+  });
+
+  it("没有 super / 已在首位 / 不在列表里时原样返回", () => {
+    const paths = ["/s/1.jsonl", "/s/2.jsonl"];
+    expect(pinSuperAgentFirst(paths, null)).toEqual(paths);
+    expect(pinSuperAgentFirst(["/s/super.jsonl", "/s/1.jsonl"], "/s/super.jsonl")).toEqual([
+      "/s/super.jsonl",
+      "/s/1.jsonl",
+    ]);
+    // 没打开（不在清单）不凭空插入
+    expect(pinSuperAgentFirst(paths, "/s/super.jsonl")).toEqual(paths);
+    expect(pinSuperAgentFirst([], "/s/super.jsonl")).toEqual([]);
   });
 
   it("清空单组映射，其他组不受影响", () => {

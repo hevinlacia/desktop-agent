@@ -31,6 +31,7 @@ export function defaultConfig(homeDir: string): AppConfig {
     openSessions: {},
     superAgents: {},
     superAgent: { ...DEFAULT_SUPER_AGENT_CONFIG },
+    superSchedules: {},
     sessionGroupMemory: {},
     sessionPoolSize: DEFAULT_SESSION_POOL_SIZE,
     sessionIdleSuspendMinutes: DEFAULT_SESSION_IDLE_SUSPEND_MINUTES,
@@ -62,6 +63,9 @@ export function resolveConfig(raw: unknown, homeDir: string): AppConfig {
     superAgents: stringMap(raw.superAgents),
     // super agent 运行参数（REQ-443 P2）：巡检默认关（会产生模型调用），并发上限 0 = 不限。
     superAgent: superAgentConfig(raw.superAgent),
+    // 编排者定时任务（REQ-443 P3）：这里只取合法形状（Record<string, unknown[]>），
+    // 逐条清洗（表达式/文本/上限）在 main/config.ts 里调 agent/super-schedule 的 sanitize。
+    superSchedules: rawSuperSchedules(raw.superSchedules),
     // 会话归属记忆（REQ-408）：路径 → 分组 id；脏数据整体丢弃即可（只是提示信息）。
     sessionGroupMemory: stringMap(raw.sessionGroupMemory),
     // 池大小夹到 [1, 50]；闲置分钟允许 0（= 不挂起），上限 24h 够用了
@@ -139,6 +143,16 @@ function groups(v: unknown): SessionGroup[] {
     if (!path || !id || seen.has(id)) continue;
     seen.add(id);
     out.push({ id, path, label: text(item.label) ?? path.replace(/[/\\]+$/, "").split(/[/\\]+/).pop() ?? path });
+  }
+  return out;
+}
+
+/** superSchedules 原始形状：只保留 groupId → 数组；逐条清洗由调用方做（不 import agent 层）。 */
+function rawSuperSchedules(v: unknown): Record<string, unknown[]> {
+  if (!isRecord(v)) return {};
+  const out: Record<string, unknown[]> = {};
+  for (const [key, value] of Object.entries(v)) {
+    if (Array.isArray(value)) out[key] = value;
   }
   return out;
 }

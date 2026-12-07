@@ -21,6 +21,7 @@ import type {
   SlashCommand,
   SuperAgentConfig,
   SuperGroupStatus,
+  SuperScheduleItem,
   WireImage,
 } from "../shared/protocol";
 import type { AgentInitOptions, AgentRequest, AgentStatus, AgentToMain, LogLevel } from "../shared/agentIpc";
@@ -67,6 +68,8 @@ export class AgentProcess {
 
   readonly onEvent = new Set<(event: AgentEvent) => void>();
   readonly onLog = new Set<(level: LogLevel, message: string) => void>();
+  /** 编排者定时任务变化（REQ-443 P3）：宿主是调度者，主进程订阅它做持久化。 */
+  readonly onSuperSchedulesChanged = new Set<(superSchedules: Record<string, SuperScheduleItem[]>) => void>();
   readonly onStatus = new Set<(status: AgentStatus) => void>();
 
   /**
@@ -194,7 +197,9 @@ export class AgentProcess {
   private receive(message: AgentToMain) {
     if ("kind" in message) {
       if (message.kind === "event") for (const fn of this.onEvent) fn(message.event);
-      else this.emitLog(message.level, message.message);
+      else if (message.kind === "superSchedulesChanged") {
+        for (const fn of this.onSuperSchedulesChanged) fn(message.superSchedules);
+      } else this.emitLog(message.level, message.message);
       return;
     }
     const waiter = this.pending.get(message.id);
@@ -306,6 +311,11 @@ export class AgentProcess {
     return this.send<void>((id) => ({ id, cmd: "setSuperConfig", superAgent }));
   }
 
+  /** 同步编排者定时任务（REQ-443 P3）：启动时与外部改动后下发。 */
+  setSuperSchedules(superSchedules: Record<string, SuperScheduleItem[]>) {
+    return this.send<void>((id) => ({ id, cmd: "setSuperSchedules", superSchedules }));
+  }
+
   /** 分组状态摘要（REQ-443 P2）：纯查询，不触发模型。 */
   superGroupStatus(cwd: string) {
     return this.send<SuperGroupStatus>((id) => ({ id, cmd: "superGroupStatus", cwd }));
@@ -339,6 +349,14 @@ export class AgentProcess {
   /** 斜杠命令联想用的命令列表。 */
   commands() {
     return this.send<SlashCommand[]>((id) => ({ id, cmd: "commands" }));
+  }
+
+  /**
+   * 重载扩展 / skill / prompt 模板 / 上下文文件（REQ-458）。
+   * pi 的 `/reload` 只做在 TUI 里，桌面端经这条命令落到 `session.reload()`。
+   */
+  reload() {
+    return this.send<SlashCommand[]>((id) => ({ id, cmd: "reload" }));
   }
 
   /** 切换模型用的可选列表。 */

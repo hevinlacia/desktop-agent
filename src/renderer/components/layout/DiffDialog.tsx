@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, Loader2, RefreshCw, Users } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Loader2,
+  RefreshCw,
+  Search,
+  Users,
+  X,
+} from "lucide-react";
 import type { ThemedToken } from "shiki";
 import { agentClient, type PanelDiffBundle } from "@/services/agentClient";
 import {
@@ -11,8 +21,16 @@ import {
   type ImportBlock,
 } from "@/lib/diff";
 import { highlightUnits, inferDiffLanguage, type HighlightUnit } from "@/lib/diff-highlight";
+import { findSearchHits } from "@/lib/diffSearch";
 import { cn } from "@/lib/utils";
-import { readDiffViewMemory, resolveRestoreTarget, writeDiffViewMemory } from "@/lib/diffViewMemory";
+import {
+  clampDiffFontSize,
+  readDiffFontSize,
+  readDiffViewMemory,
+  resolveRestoreTarget,
+  writeDiffFontSize,
+  writeDiffViewMemory,
+} from "@/lib/diffViewMemory";
 
 interface BlameInfo {
   author: string;
@@ -195,6 +213,156 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
 
   const empty = !loading && (bundle?.repos.length ?? 0) === 0;
 
+  // ---- Ctrl+滚轮字号缩放（DSH-REQ-463）：全局偏好，localStorage 记忆，不按需求分 ----
+  const [fontSize, setFontSize] = useState(readDiffFontSize);
+  const fontSizeRef = useRef(fontSize);
+  // 滚动容器在加载完成后才渲染：loading/bundle 变化后重新挂监听（native 监听才能 preventDefault）。
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault(); // 拦掉 Chromium 默认的整页缩放
+      const next = clampDiffFontSize(fontSizeRef.current + (e.deltaY < 0 ? 1 : -1));
+      if (next === fontSizeRef.current) return;
+      fontSizeRef.current = next;
+      setFontSize(next);
+      writeDiffFontSize(next);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [loading, bundle]);
+
+  // ---- Ctrl+F 关键字查找（DSH-REQ-463）----
+  // 高亮走 CSS Custom Highlight API：不改 DOM、不打断 shiki token 的 span 结构。
+  // import 折叠状态提到这里：命中计算依赖最终渲染出的行集合。
+  const [openBlocks, setOpenBlocks] = useState<Set<string>>(new Set());
+  const toggleImportBlock = useCallback((id: string) => {
+    setOpenBlocks((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [hitCount, setHitCount] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  /** 命中起点所在的行内元素（与渲染顺序同序），跳转滚动用。 */
+  const hitAnchorsRef = useRef<HTMLElement[]>([]);
+  /** 跳转/输入后置位：等高亮重算完把当前命中滚进视口。 */
+  const pendingHitScrollRef = useRef(false);
+
+  const searchActive = searchOpen && searchQuery.length > 0;
+
+  // 命中计算与高亮注册。依赖覆盖一切会改变渲染文本节点的因素（内容/折叠/token 异步回填/blame 列），
+  // 否则 token 回填重建节点后旧 Range 失效、高亮静默消失。
+  useEffect(() => {
+    const registry = CSS.highlights;
+    if (!registry) return;
+    if (!searchActive) {
+      registry.delete("dsh-diff-search");
+      registry.delete("dsh-diff-search-current");
+      hitAnchorsRef.current = [];
+      setHitCount(0);
+      return;
+    }
+    const table = scrollRef.current?.querySelector("table");
+    const ranges: Range[] = [];
+    const anchors: HTMLElement[] = [];
+    if (table) {
+      // 代码单元格 = 含 <code> 的 td（行号/blame/import 折叠行不在内）；
+      // 单元格内文本节点直接拼接匹配（相邻 token span 的字符视觉连续，跨块命中合法）。
+      for (const code of table.querySelectorAll("td > code")) {
+        const chunks: Text[] = [];
+        const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) chunks.push(n as Text);
+        if (chunks.length === 0) continue;
+        for (const hit of findSearchHits(chunks.map((t) => t.data), searchQuery)) {
+          const startNode = chunks[hit.startChunk];
+          const endNode = chunks[hit.endChunk];
+          if (!startNode || !endNode) continue;
+          const range = document.createRange();
+          range.setStart(startNode, Math.min(hit.startOffset, startNode.data.length));
+          range.setEnd(endNode, Math.min(hit.endOffset, endNode.data.length));
+          ranges.push(range);
+          anchors.push((startNode.parentElement as HTMLElement | null) ?? (code as HTMLElement));
+        }
+      }
+    }
+    registry.set("dsh-diff-search", new Highlight(...ranges));
+    hitAnchorsRef.current = anchors;
+    setHitCount(ranges.length);
+    const idx = ranges.length === 0 ? -1 : Math.min(Math.max(matchIndex, 0), ranges.length - 1);
+    const current = idx >= 0 ? ranges[idx] : undefined;
+    if (current) registry.set("dsh-diff-search-current", new Highlight(current));
+    else registry.delete("dsh-diff-search-current");
+    if (idx >= 0 && matchIndex !== idx) setMatchIndex(idx);
+  }, [searchActive, searchQuery, matchIndex, lines, tokenMap, blameOn, openBlocks]);
+
+  // 跳转滚动：jumpToHit/预填置位 pending，等上面的高亮算完再滚（此时锚点才有效）。
+  useEffect(() => {
+    if (!pendingHitScrollRef.current) return;
+    pendingHitScrollRef.current = false;
+    if (hitAnchorsRef.current.length === 0) return;
+    const idx = Math.min(Math.max(matchIndex, 0), hitAnchorsRef.current.length - 1);
+    hitAnchorsRef.current[idx]?.scrollIntoView({ block: "center" });
+  }, [matchIndex, hitCount, searchActive, searchQuery, lines, tokenMap, blameOn, openBlocks]);
+
+  const changeSearchQuery = (value: string) => {
+    setSearchQuery(value);
+    setMatchIndex(0);
+    pendingHitScrollRef.current = true;
+  };
+
+  const jumpToHit = (delta: number) => {
+    if (hitCount === 0) return;
+    setMatchIndex((cur) => (cur + delta + hitCount) % hitCount);
+    pendingHitScrollRef.current = true;
+  };
+
+  const closeSearch = () => setSearchOpen(false);
+
+  // 卸载清理：highlight 注册表是 document 级的，弹窗关掉/换需求重挂时别留指向游离节点的注册项。
+  useEffect(
+    () => () => {
+      CSS.highlights?.delete("dsh-diff-search");
+      CSS.highlights?.delete("dsh-diff-search-current");
+    },
+    [],
+  );
+
+  // Ctrl+F 打开/聚焦查找条（画布有单行选中文本时预填，编辑器习惯），Esc 关闭；随弹窗挂载/卸载。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSearchOpen(true);
+        const sel = window.getSelection();
+        const content = scrollRef.current;
+        const text = sel && content && content.contains(sel.anchorNode) ? String(sel).trim() : "";
+        if (text && text.length <= 120 && !text.includes("\n")) {
+          changeSearchQuery(text);
+        }
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
+        return;
+      }
+      if (e.key === "Escape" && searchOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSearchOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [searchOpen]);
+
   return (
     <div data-modal-open className="selectable absolute inset-0 z-50 flex flex-col bg-surface-raised/98 backdrop-blur-sm">
       <div className="flex items-center gap-2 border-b border-border-subtle px-2.5 py-1.5">
@@ -305,13 +473,14 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
             </div>
           </div>
 
-          {/* 差异内容（ref/onScroll = 位置记忆，REQ-406） */}
-          <div
-            ref={scrollRef}
-            onScroll={rememberScroll}
-            data-role="diff-scroll"
-            className="min-w-0 flex-1 overflow-auto scroll-thin bg-surface"
-          >
+          {/* 差异内容（ref/onScroll = 位置记忆，REQ-406；外层 relative 承载查找条浮层） */}
+          <div className="relative min-h-0 min-w-0 flex-1">
+            <div
+              ref={scrollRef}
+              onScroll={rememberScroll}
+              data-role="diff-scroll"
+              className="h-full w-full overflow-auto scroll-thin bg-surface"
+            >
             {repo?.error && (
               <div className="border-b border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[10.5px] text-amber-600 dark:text-amber-400">
                 {repo.repoName}：{repo.error}
@@ -322,11 +491,81 @@ export function DiffDialog({ reqId, title, onClose }: { reqId: string; title: st
                 {selected ? "该文件没有可显示的差异内容（可能被 Panel 截断或为二进制）" : "选择左侧文件查看差异"}
               </div>
             ) : (
-              <DiffCodeTable lines={lines} tokenMap={tokenMap} blameOn={blameOn} blameMap={blameMap} />
+              <DiffCodeTable
+                lines={lines}
+                tokenMap={tokenMap}
+                blameOn={blameOn}
+                blameMap={blameMap}
+                openBlocks={openBlocks}
+                onToggleBlock={toggleImportBlock}
+                fontSize={fontSize}
+              />
             )}
             {repo?.diffTruncated && (
               <div className="sticky bottom-0 bg-amber-400/10 px-2 py-1 text-[10px] text-amber-600 dark:text-amber-400">
                 Panel 侧对这段 diff 做了截断，完整内容请在 Panel 的差异页查看。
+              </div>
+            )}
+            </div>
+            {searchOpen && (
+              <div
+                data-role="diff-search-bar"
+                className="absolute right-3 top-2 z-10 flex items-center gap-0.5 rounded-md border border-border-subtle bg-surface-raised px-1.5 py-1 shadow-lg"
+              >
+                <Search size={11} className="mx-0.5 shrink-0 text-ink-muted" />
+                <input
+                  ref={searchInputRef}
+                  data-role="diff-search-input"
+                  value={searchQuery}
+                  onChange={(e) => changeSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      jumpToHit(e.shiftKey ? -1 : 1);
+                    }
+                  }}
+                  placeholder="查找（Enter 下一个）"
+                  spellCheck={false}
+                  className="w-40 bg-transparent text-[11px] text-ink outline-none placeholder:text-ink-muted/60"
+                />
+                <span
+                  data-role="diff-search-count"
+                  className={cn(
+                    "shrink-0 px-1 tabular-nums text-[10px]",
+                    searchQuery && hitCount === 0 ? "text-danger" : "text-ink-muted",
+                  )}
+                >
+                  {searchQuery ? (hitCount === 0 ? "无匹配" : `${Math.min(matchIndex + 1, hitCount)}/${hitCount}`) : ""}
+                </span>
+                <button
+                  type="button"
+                  data-role="diff-search-prev"
+                  onClick={() => jumpToHit(-1)}
+                  disabled={!searchQuery}
+                  title="上一个命中（Shift+Enter）"
+                  className="rounded p-0.5 text-ink-muted transition hover:bg-surface-sunken hover:text-ink disabled:opacity-40"
+                >
+                  <ChevronUp size={11} />
+                </button>
+                <button
+                  type="button"
+                  data-role="diff-search-next"
+                  onClick={() => jumpToHit(1)}
+                  disabled={!searchQuery}
+                  title="下一个命中（Enter）"
+                  className="rounded p-0.5 text-ink-muted transition hover:bg-surface-sunken hover:text-ink disabled:opacity-40"
+                >
+                  <ChevronDown size={11} />
+                </button>
+                <button
+                  type="button"
+                  data-role="diff-search-close"
+                  onClick={closeSearch}
+                  title="关闭查找（Esc）"
+                  className="rounded p-0.5 text-ink-muted transition hover:bg-surface-sunken hover:text-ink"
+                >
+                  <X size={11} />
+                </button>
               </div>
             )}
           </div>
@@ -397,15 +636,22 @@ function DiffCodeTable({
   tokenMap,
   blameOn,
   blameMap,
+  openBlocks,
+  onToggleBlock,
+  fontSize,
 }: {
   lines: DiffLine[];
   tokenMap: Record<string, ThemedToken[]>;
   blameOn: boolean;
   blameMap: Record<number, BlameInfo>;
+  /** import 区块折叠状态（DSH-REQ-463 起上提到 DiffDialog：查找命中依赖最终渲染行）。 */
+  openBlocks: Set<string>;
+  onToggleBlock: (id: string) => void;
+  /** 差异区字号（DSH-REQ-463，Ctrl+滚轮缩放）。 */
+  fontSize: number;
 }) {
   // import 区块折叠（REQ-381）：连续 import/package 声明（≥3 行）折叠成一行，点击展开/收起。
   const importBlocks = useMemo(() => buildImportBlocks(lines), [lines]);
-  const [openBlocks, setOpenBlocks] = useState<Set<string>>(new Set());
   // 渲染序列：diff 行 + 折叠标记行交错。toggle 行常驻（展开后显示「点击折叠」），
   // 只有未展开区块的内部行（from+1..to）被隐藏。
   type Row = { kind: "diff"; idx: number } | { kind: "importToggle"; block: ImportBlock };
@@ -438,7 +684,10 @@ function DiffCodeTable({
 
   const colSpan = blameOn ? 4 : 3;
   return (
-    <table className="w-max min-w-full border-collapse font-mono text-[11px] leading-[1.5]">
+    <table
+      className="w-max min-w-full border-collapse font-mono leading-[1.5]"
+      style={{ fontSize: `${fontSize}px` }}
+    >
       <tbody>
         {rows.map((row, ri) => {
           if (row.kind === "importToggle") {
@@ -449,14 +698,7 @@ function DiffCodeTable({
                 <td colSpan={colSpan} className="bg-surface-sunken/50 px-2 py-0.5">
                   <button
                     type="button"
-                    onClick={() =>
-                      setOpenBlocks((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(b.id)) next.delete(b.id);
-                        else next.add(b.id);
-                        return next;
-                      })
-                    }
+                    onClick={() => onToggleBlock(b.id)}
                     className="flex items-center gap-1 text-[10.5px] text-ink-muted transition hover:text-ink"
                   >
                     {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
@@ -475,11 +717,11 @@ function DiffCodeTable({
           const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : line.kind === "ctx" ? " " : "";
           return (
             <tr key={rowKey} className="group">
-              <td className="w-[46px] select-none border-r border-border-subtle/40 pr-1.5 text-right align-top tabular-nums text-ink-muted/45"
+              <td className="w-[4.2em] select-none border-r border-border-subtle/40 pr-1.5 text-right align-top tabular-nums text-ink-muted/45"
                 style={{ background: "rgba(255,255,255,0.018)" }}>
                 {line.oldNo}
               </td>
-              <td className="w-[46px] select-none border-r border-border-subtle/40 pr-1.5 text-right align-top tabular-nums text-ink-muted/45"
+              <td className="w-[4.2em] select-none border-r border-border-subtle/40 pr-1.5 text-right align-top tabular-nums text-ink-muted/45"
                 style={{ background: "rgba(255,255,255,0.018)" }}>
                 {line.newNo}
               </td>

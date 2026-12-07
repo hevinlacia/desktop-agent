@@ -103,3 +103,35 @@ export function resolveRestoreTarget(
     scrollTop: Math.max(0, memory.scrollTop ?? 0),
   };
 }
+
+/* ---------- 差异区字号偏好（DSH-REQ-463，全局记忆，不按需求分） ---------- */
+
+export const DIFF_FONT_SIZE_MIN = 9;
+export const DIFF_FONT_SIZE_MAX = 20;
+export const DIFF_FONT_SIZE_DEFAULT = 11;
+
+const FONT_SIZE_KEY = "desktop-agent:diff-font-size";
+
+/** 夹取到允许区间（四舍五入到整数；非法值回落默认）。 */
+export function clampDiffFontSize(size: number): number {
+  if (!Number.isFinite(size)) return DIFF_FONT_SIZE_DEFAULT;
+  return Math.min(DIFF_FONT_SIZE_MAX, Math.max(DIFF_FONT_SIZE_MIN, Math.round(size)));
+}
+
+export function readDiffFontSize(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(FONT_SIZE_KEY);
+    if (!raw) return DIFF_FONT_SIZE_DEFAULT;
+    return clampDiffFontSize(Number(raw));
+  } catch {
+    return DIFF_FONT_SIZE_DEFAULT;
+  }
+}
+
+export function writeDiffFontSize(size: number): void {
+  try {
+    globalThis.localStorage?.setItem(FONT_SIZE_KEY, String(clampDiffFontSize(size)));
+  } catch {
+    /* 隐私模式/配额满：字号记忆失效不影响功能 */
+  }
+}

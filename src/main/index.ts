@@ -52,6 +52,8 @@ import {
   toggleMaximize,
   toggleWindow,
 } from "./window";
+import { formatScheduleExpr, sanitizeSchedules } from "../agent/super-schedule";
+import type { SuperScheduleItem } from "../shared/protocol";
 import { AGENT_BOOT_ERROR_CHANNEL, AGENT_EVENT_CHANNEL, AGENT_RESET_CHANNEL, EXTERNAL_ASK_CHANNEL } from "../shared/bridge";
 import { askText, wantsServe, wantsToggle } from "./args";
 import type { EventChannel, EventPayloads } from "../shared/bridge";
@@ -172,6 +174,18 @@ function wireAppEvents(): void {
  * 远程模式下 agent 会被换成 socket 实现，所以单独抽出来便于重挂。
  */
 function wireAgentStreams(): void {
+  // 编排者定时任务（REQ-443 P3）：宿主是调度者，写 SSOT 只经主进程。清洗在读取时已做过，
+  // 这里再过一遍防脏数据（宿主可能在重启前写过老格式）。
+  agent.onSuperSchedulesChanged.add((superSchedules) => {
+    const cfg = getConfig();
+    const next = sanitizeSuperSchedules(superSchedules);
+    if (JSON.stringify(next) === JSON.stringify(cfg.superSchedules ?? {})) return;
+    try {
+      saveConfig({ ...cfg, superSchedules: next });
+    } catch (err) {
+      console.error(`[super] 定时任务持久化失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
   agent.onEvent.add((event) => {
     sendToRenderer(AGENT_EVENT_CHANNEL, event);
     serve?.broadcast({ kind: "event", event });
@@ -309,6 +323,7 @@ function createHandlers(): CommandHandlers {
     agent_set_super_agents: ({ superAgents }) => agent.setSuperAgents(superAgents),
     agent_new_super_agent: ({ cwd }) => agent.newSuperAgent(cwd),
     agent_set_super_config: ({ superAgent }) => agent.setSuperConfig(superAgent),
+    agent_set_super_schedules: ({ superSchedules }) => agent.setSuperSchedules(sanitizeSuperSchedules(superSchedules)),
     agent_super_group_status: ({ cwd }) => agent.superGroupStatus(cwd),
     agent_earlier_messages: ({ fromEnd, count }) => agent.earlierMessages(fromEnd, count),
     agent_user_messages: () => agent.userMessages(),
@@ -322,6 +337,8 @@ function createHandlers(): CommandHandlers {
     agent_sessions: () => agent.sessions(),
     agent_sessions_all: ({ cwds }) => agent.sessionsAll(cwds),
     agent_commands: () => agent.commands(),
+    // 桌面端实现的 pi 内置命令（REQ-458）：/reload
+    agent_reload: () => agent.reload(),
     agent_models: () => agent.models(),
     window_minimize: () => minimizeWindow(),
     window_close: () => closeWindow(),
@@ -565,6 +582,12 @@ function applyConfig(next: AppConfig): AppConfig {
       .setSuperConfig(saved.superAgent)
       .catch((err: unknown) => sendBootError(`super agent 参数下发失败：${errorMessage(err)}`));
   }
+  // 编排者定时任务变化（REQ-443 P3）：设置页/外部改动后热推（宿主启动时也会带一份）。
+  if (JSON.stringify(saved.superSchedules ?? {}) !== JSON.stringify(prev.superSchedules ?? {})) {
+    void agent
+      .setSuperSchedules(sanitizeSuperSchedules(saved.superSchedules))
+      .catch((err: unknown) => sendBootError(`定时任务下发失败：${errorMessage(err)}`));
+  }
   // super agent 映射变化（REQ-443）：宿主据此判定身份并决定注入哪套工具，热推即可（不重启）。
   if (JSON.stringify(saved.superAgents ?? {}) !== JSON.stringify(prev.superAgents ?? {})) {
     void agent
@@ -580,6 +603,29 @@ function sendToRenderer<C extends EventChannel>(channel: C, payload: EventPayloa
 
 function sendBootError(message: string): void {
   sendToRenderer(AGENT_BOOT_ERROR_CHANNEL, message);
+}
+
+/**
+ * 编排者定时任务清洗（REQ-443 P3）：config 里是原始形状（resolveConfig 不 import agent 层），
+ * 这里统一调 agent/super-schedule 的 sanitize（表达式/文本/上限/id）。
+ */
+function sanitizeSuperSchedules(raw: unknown): Record<string, SuperScheduleItem[]> {
+  if (typeof raw !== "object" || raw === null) return {};
+  const out: Record<string, SuperScheduleItem[]> = {};
+  for (const [groupId, list] of Object.entries(raw as Record<string, unknown[]>)) {
+    const cleaned = sanitizeSchedules(list);
+    if (cleaned.length > 0) {
+      out[groupId] = cleaned.map((s) => ({
+        id: s.id,
+        expr: formatScheduleExpr(s.expr),
+        task: s.task,
+        enabled: s.enabled,
+        lastRunAt: s.lastRunAt,
+        ...(s.note ? { note: s.note } : {}),
+      }));
+    }
+  }
+  return out;
 }
 
 /** 各分组默认会话（openSessions[0]）= 分组切换的目标，豁免闲置挂起（REQ-352 软驻留）。 */
@@ -599,6 +645,7 @@ function agentOptions(cfg: AppConfig): AgentInitOptions {
     sessionIdleExemptFiles: exemptSessionFiles(cfg),
     superAgents: cfg.superAgents ?? {},
     superAgent: cfg.superAgent,
+    superSchedules: sanitizeSuperSchedules(cfg.superSchedules),
   };
 }
 

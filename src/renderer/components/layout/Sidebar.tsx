@@ -10,6 +10,7 @@ import { agentClient } from "@/services/agentClient";
 import { cn, formatTokens } from "@/lib/utils";
 import type { CmdqPoolConfigState } from "@shared/protocol";
 import { SessionGroups } from "./SessionGroups";
+import { SuperScheduleList } from "./SuperScheduleList";
 
 const COLLAPSE_KEY = "desktop-agent:sidebar-collapsed";
 const WIDTH_KEY = "desktop-agent:sidebar-width";
@@ -357,7 +358,12 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
                 </span>
               </label>
               <div className="mt-3 border-t border-border-subtle pt-2">
-                <div className="text-[11px] text-ink-muted">分组 super agent（REQ-443）</div>
+                <div className="text-[11px] text-ink-muted">编排者（分组 super agent）</div>
+                <div className="mt-1 text-[10px] leading-snug text-ink-muted/60">
+                  定时任务由编排者自己管理：在编排者会话里说「每天 09:30 盘一下组内状态」即可；
+                  到点由应用自动注入指令（真实模型调用）。下面是只读清单。
+                </div>
+                <SuperScheduleList />
                 <label className="mt-1 flex items-center gap-1.5 text-[11px]">
                   <input
                     type="checkbox"

@@ -31,6 +31,7 @@ import type {
   SessionIndexRow,
   SuperAgentConfig,
   SuperGroupStatus,
+  SuperScheduleItem,
   ToolExecSnapshot,
   AgentEventBody,
   ChatMessage,
@@ -51,6 +52,16 @@ import { mapSessionEvent, toChatMessage, toModelInfo, toSessionSummary } from ".
 import { createPlainTheme } from "./plain-theme";
 import { clampPoolSize, mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
 import { isWithinGroup, orderSiblingRows, patrolDue, tailSlice, toSiblingRow, type SiblingRow } from "./sibling";
+import {
+  dueSchedules,
+  formatScheduleExpr,
+  parseScheduleExpr,
+  schedulePrompt,
+  sanitizeSchedules,
+  upsertSchedule,
+  SCHEDULES_MAX,
+  type SuperSchedule,
+} from "./super-schedule";
 import { createSuperAgentTools, type SiblingMessageView } from "./super-tools";
 import { scanGroupSessionDirs } from "./sessionScan";
 import { DEFAULT_SUPER_AGENT_CONFIG, SESSION_MESSAGES_PAGE } from "@shared/protocol";
@@ -116,9 +127,11 @@ export class AgentHost {
    * super 注入的 user 消息（timestamp+文本为键）：会话文件 → 来源（`super` 派发 / `patrol` 定时巡检）。
    * 渲染层据此标「Super 派发」而不是冒充用户自己说的话。
    */
-  private readonly injectedTexts = new Map<string, Map<string, "super" | "patrol">>();
+  private readonly injectedTexts = new Map<string, Map<string, "super" | "patrol" | "schedule">>();
   /** super agent 运行参数（REQ-443 P2）：巡检开关/间隔、派活并发上限。 */
   private superConfig: SuperAgentConfig = { ...DEFAULT_SUPER_AGENT_CONFIG };
+  /** 编排者的定时任务（REQ-443 P3）：groupId → 列表；宿主 tick 到点注入，触发即写 lastRunAt。 */
+  private superSchedules: Record<string, SuperSchedule[]> = {};
   /** 巡检定时器（每 30s 醒一次，按间隔判断是否到点）。 */
   private patrolTimer: ReturnType<typeof setInterval> | undefined;
   /** 各 super agent 上次巡检时间：groupId → ms（进程内，重启后重新计）。 */
@@ -153,6 +166,15 @@ export class AgentHost {
       // super agent（REQ-443）：只有它的运行时拿到跨会话工具，普通会话不注入。
       ...(this.isSuperTarget(target) ? { customTools: this.superTools(target) } : {}),
     });
+    // super 会话统一叫「分组组长」（REQ-443）：老会话没名字的在这里补齐，新建的也走这条，
+    // 这样终端 / 历史 / 侧栏看到的是同一个名字（侧栏另有同值兜底）。
+    if (this.isSuperTarget(target) && !created.session.sessionName) {
+      try {
+        created.session.setSessionName(SUPER_AGENT_TITLE);
+      } catch (err) {
+        this.log("warn", `super 会话命名失败（忽略）：${errorMessage(err)}`);
+      }
+    }
     return { ...created, services, diagnostics: [] };
   };
   /** 上次广播的状态签名（key → sig）：状态没变不重复发。 */
@@ -454,6 +476,7 @@ export class AgentHost {
     this.idleExempt = new Set(options.sessionIdleExemptFiles ?? []);
     this.superAgents = { ...(options.superAgents ?? {}) };
     this.superConfig = { ...DEFAULT_SUPER_AGENT_CONFIG, ...(options.superAgent ?? {}) };
+    this.superSchedules = sanitizeScheduleGroups(options.superSchedules);
     this.startPatrolTimer();
     // 不持久化时用内存会话：关闭应用即丢弃，不在 pi 的会话目录留文件。
     const sessionManager = options.persistSession
@@ -764,6 +787,9 @@ export class AgentHost {
       case "setSuperAgents":
         this.superAgents = { ...req.superAgents };
         return null;
+      case "setSuperSchedules":
+        this.superSchedules = sanitizeScheduleGroups(req.superSchedules);
+        return null;
       case "setSuperConfig":
         this.superConfig = { ...DEFAULT_SUPER_AGENT_CONFIG, ...req.superAgent };
         // 间隔/开关变了就从现在重新计时（不立刻触发一轮，避免保存设置就烧一次模型）。
@@ -799,6 +825,8 @@ export class AgentHost {
         return await this.sessionsAll(req.cwds);
       case "commands":
         return this.commands();
+      case "reload":
+        return this.reloadSession();
       case "models":
         return this.models();
       case "stats":
@@ -917,6 +945,9 @@ export class AgentHost {
       askSibling: (row, text) => this.askSibling(row.path, text),
       abortSibling: (row) => this.abortSibling(row.path),
       spawnSession: (opts) => this.siblingSpawn(target.cwd, opts),
+      listSchedules: () => this.schedulesForTarget(target.cwd),
+      upsertSchedule: (entry) => this.saveSchedule(target.cwd, entry),
+      removeSchedule: (id) => this.deleteSchedule(target.cwd, id),
     });
   }
 
@@ -1200,6 +1231,7 @@ export class AgentHost {
   }
 
   private async patrolTick(): Promise<void> {
+    await this.scheduleTick();
     const cfg = this.superConfig;
     if (!cfg.patrolEnabled) return;
     const intervalMs = Math.max(5, cfg.patrolIntervalMinutes) * 60_000;
@@ -1215,20 +1247,146 @@ export class AgentHost {
     }
   }
 
+  // ---- 编排者定时任务（REQ-443 P3） -------------------------------------
+
+  /**
+   * 定时任务扫描：与巡检共用 30s 定时器。到点的任务逐条注入给**该分组的编排者**；
+   * 编排者忙也写 lastRunAt（这次触发作废，按表达式等下一轮）——不排队堆积：
+   * 排队的注入用户看不见，且忙过后可能一次涌进好几条。
+   */
+  private async scheduleTick(): Promise<void> {
+    const now = Date.now();
+    for (const [groupId, list] of Object.entries(this.superSchedules)) {
+      const due = dueSchedules(list, now);
+      if (due.length === 0) continue;
+      const file = this.superAgents[groupId];
+      if (!file) continue;
+      let mutated: SuperSchedule[] = list;
+      for (const schedule of due) {
+        const result = await this.injectIntoSession(file, schedulePrompt(schedule), "schedule");
+        mutated = upsertSchedule(mutated, { ...schedule, lastRunAt: now }) ?? mutated;
+        if ("skipped" in result) {
+          this.log("warn", `定时任务 ${schedule.id} 到点但编排者不可用（${result.skipped}），本次作废`);
+        } else {
+          this.log("info", `定时任务 ${schedule.id} 已触发`);
+        }
+      }
+      this.superSchedules[groupId] = mutated;
+      this.persistSuperSchedules();
+    }
+  }
+
+  /** 该分组编排者的定时任务（工具读；内部 SuperSchedule → 契约形状）。 */
+  private schedulesForTarget(groupPath: string): SuperScheduleItem[] {
+    const groupId = this.resolveScheduleGroupId(groupPath);
+    if (!groupId) return [];
+    return (this.superSchedules[groupId] ?? []).map((s) => ({
+      id: s.id,
+      expr: formatScheduleExpr(s.expr),
+      task: s.task,
+      enabled: s.enabled,
+      lastRunAt: s.lastRunAt,
+      ...(s.note ? { note: s.note } : {}),
+    }));
+  }
+
+  /** 增改一条定时任务（工具写）。表达式在此校验；上限 SCHEDULES_MAX；写回即持久化。 */
+  private saveSchedule(
+    groupPath: string,
+    entry: SuperScheduleItem,
+  ): { ok: true } | { ok: false; error: string } {
+    const groupId = this.resolveScheduleGroupId(groupPath);
+    if (!groupId) return { ok: false, error: "找不到该分组的编排者（先创建编排者再设定时任务）" };
+    const expr = parseScheduleExpr(entry.expr);
+    if (!expr) return { ok: false, error: `表达式不合法：${entry.expr}（every:N 或 daily:HH:MM）` };
+    const record: SuperSchedule = {
+      id: entry.id,
+      expr,
+      task: entry.task,
+      enabled: entry.enabled,
+      lastRunAt: entry.lastRunAt,
+      ...(entry.note ? { note: entry.note } : {}),
+    };
+    const next = upsertSchedule(this.superSchedules[groupId] ?? [], record);
+    if (!next) return { ok: false, error: `定时任务已达上限（${SCHEDULES_MAX} 条），先删一条` };
+    this.superSchedules[groupId] = next;
+    this.persistSuperSchedules();
+    return { ok: true };
+  }
+
+  /** 删一条定时任务（工具写）。 */
+  private deleteSchedule(groupPath: string, id: string): { removed: boolean } {
+    const groupId = this.resolveScheduleGroupId(groupPath);
+    if (!groupId || !this.superSchedules[groupId]) return { removed: false };
+    const next = this.superSchedules[groupId].filter((s) => s.id !== id);
+    if (next.length === this.superSchedules[groupId].length) return { removed: false };
+    if (next.length === 0) delete this.superSchedules[groupId];
+    else this.superSchedules[groupId] = next;
+    this.persistSuperSchedules();
+    return { removed: true };
+  }
+
+  /**
+   * 定时任务的 groupId 解析：编排者会话的 cwd == 分组目录。
+   * 池里没有（挂起/未加载）且只有一组映射时直接用它（单编排者是常态）。
+   */
+  private resolveScheduleGroupId(groupPath: string): string | null {
+    const root = groupPath.replace(/\/+$/, "");
+    for (const [groupId, file] of Object.entries(this.superAgents)) {
+      const entry = file ? this.freshPoolEntry(file) : undefined;
+      const cwd = entry?.runtime.cwd;
+      if (cwd && cwd.replace(/\/+$/, "") === root) return groupId;
+    }
+    const ids = Object.keys(this.superAgents);
+    return ids.length === 1 ? (ids[0] ?? null) : null;
+  }
+
+  /**
+   * 定时任务持久化：宿主不直接写 config（SSOT 在主进程），发专用消息让主进程合并。
+   * 读取链路相反：主进程经 agentOptions/setSuperConfig 下发，宿主 sanitize 后进内存。
+   */
+  private persistSuperSchedules(): void {
+    const out: Record<string, SuperScheduleItem[]> = {};
+    for (const [groupId, list] of Object.entries(this.superSchedules)) {
+      out[groupId] = list.map((s) => ({
+        id: s.id,
+        expr: formatScheduleExpr(s.expr),
+        task: s.task,
+        enabled: s.enabled,
+        lastRunAt: s.lastRunAt,
+        ...(s.note ? { note: s.note } : {}),
+      }));
+    }
+    this.send({ kind: "superSchedulesChanged", superSchedules: out });
+  }
+
   /** 给某个 super agent 派一条巡检指令；忙就跳过（下一轮再来）。 */
   private async patrolSuperAgent(file: string): Promise<void> {
-    if (!fs.existsSync(file)) return;
-    const hit = this.freshPoolEntry(file);
-    if (hit?.runtime.session.isStreaming || hit?.runtime.session.isCompacting) return;
-    const rt = hit?.runtime ?? (await this.ensureSiblingRuntime(file));
-    const text = PATROL_PROMPT;
-    this.heldFiles.add(file);
+    await this.injectIntoSession(file, PATROL_PROMPT, "patrol");
+    this.log("info", `巡检已派发：${file}`);
+  }
+
+  /**
+   * 给一个（通常是编排者的）会话注入一条宿主发起的消息（巡检 / 定时任务共用）。
+   * 忙 = 跳过不排队：宿主发起的注入错过这轮等下一轮，堆积没有意义（用户看不见排队中的消息）。
+   * 来源记为 source（super|patrol|schedule），渲染层显示「编排者派发 / 定时巡检 / 定时任务」。
+   */
+  private async injectIntoSession(
+    path: string,
+    text: string,
+    source: "super" | "patrol" | "schedule",
+  ): Promise<{ accepted: PromptOutcome } | { skipped: "busy" | "missing" }> {
+    if (!fs.existsSync(path)) return { skipped: "missing" };
+    const hit = this.freshPoolEntry(path);
+    if (hit?.runtime.session.isStreaming || hit?.runtime.session.isCompacting) return { skipped: "busy" };
+    const rt = hit?.runtime ?? (await this.ensureSiblingRuntime(path));
+    this.heldFiles.add(path);
     try {
-      const accepted = await this.enqueueSibling(file, () => this.promptOn(rt.session, text));
-      if (accepted === "started") await this.recordInjection(file, rt, text, "patrol");
-      this.log("info", `巡检已派发：${file}（${accepted}）`);
+      const accepted = await this.enqueueSibling(path, () => this.promptOn(rt.session, text));
+      if (accepted === "started") await this.recordInjection(path, rt, text, source);
+      return { accepted };
     } finally {
-      if (!this.siblingQueues.has(file)) this.heldFiles.delete(file);
+      if (!this.siblingQueues.has(path)) this.heldFiles.delete(path);
     }
   }
 
@@ -1251,7 +1409,7 @@ export class AgentHost {
    */
   private ensureInjectionIndex(path: string): void {
     if (this.injectedTexts.has(path)) return;
-    const index = new Map<string, "super" | "patrol">();
+    const index = new Map<string, "super" | "patrol" | "schedule">();
     try {
       for (const entry of this.pi.SessionManager.open(path).getEntries()) {
         if (entry.type !== "custom" || entry.customType !== SUPER_INJECTION_ENTRY) continue;
@@ -1270,7 +1428,7 @@ export class AgentHost {
     path: string,
     rt: AgentSessionRuntime,
     text: string,
-    kind: "super" | "patrol" = "super",
+    kind: "super" | "patrol" | "schedule" = "super",
   ): Promise<void> {
     // preflightResult 在「消息已备好、首个请求还没发」时就 resolve，那一刻 user 条目可能刚写进去
     // 也可能还差一拍：轮询几拍再认领，宁可先不标也不能标错人（标错 = 把用户自己的话伪装成派发）。
@@ -1285,7 +1443,7 @@ export class AgentHost {
         if (mapped?.role !== "user") continue;
         if (mapped.text.trim() !== want) break; // 最后一条 user 不是它 → 还没落盘，等下一拍
         const key = injectionKey(mapped.text, mapped.timestamp);
-        const index = this.injectedTexts.get(path) ?? new Map<string, "super" | "patrol">();
+        const index = this.injectedTexts.get(path) ?? new Map<string, "super" | "patrol" | "schedule">();
         index.set(key, kind);
         this.injectedTexts.set(path, index);
         // 落成会话自定义条目（REQ-443 P1）：重启后读回来，来源标识不依赖内存。
@@ -1312,7 +1470,7 @@ export class AgentHost {
     this.log("warn", `super 派发已受理，但没认领到注入消息（${path}）：界面上会显示成普通用户消息`);
   }
 
-  private injectionSourceOf(path: string, text: string, timestamp: number): "super" | "patrol" | null {
+  private injectionSourceOf(path: string, text: string, timestamp: number): "super" | "patrol" | "schedule" | null {
     this.ensureInjectionIndex(path);
     return this.injectedTexts.get(path)?.get(injectionKey(text, timestamp)) ?? null;
   }
@@ -1489,6 +1647,30 @@ export class AgentHost {
         source: "skill" as const,
       })),
     ];
+  }
+
+  /**
+   * 重载扩展 / skill / prompt 模板 / 上下文文件（REQ-458）——pi 的 `/reload` 的桌面实现。
+   *
+   * pi 把 `/reload` 实现在 TUI 交互模式里（`handleReloadCommand`），SDK 的 `prompt()` 不认识它，
+   * 直接发下去会被当成普通用户消息交给模型。这里直接调 `session.reload()`：
+   * 它会在同一个会话对象上重建扩展运行时（bindings 是会话级状态，会自动套到新 runner 上），
+   * 重放 `session_shutdown` / `session_start`，并重新发现 skill/模板/上下文文件。
+   *
+   * 返回重载后的命令表：渲染层的命令联想与「是不是扩展命令」判断共用缓存，必须一起刷新。
+   */
+  private async reloadSession(): Promise<SlashCommand[]> {
+    const s = this.session;
+    // pi 自己在同样条件下抛错（流式/压缩中），提前给出可读的中文原因。
+    if (s.isStreaming) throw new Error("本轮还在运行，等结束再 /reload");
+    if (s.isCompacting) throw new Error("正在压缩上下文，等结束再 /reload");
+    // 旧扩展实例马上作废：把它们挂着的对话框按「取消」结掉，否则那些 promise 永远不结算，
+    // 界面上的对话框点了也只会石沉大海。
+    this.cancelPendingDialogs(s.sessionId);
+    const t0 = Date.now();
+    await s.reload();
+    this.log("info", `已重载扩展 / skill / 模板 / 上下文文件（${Date.now() - t0}ms）`);
+    return this.commands();
   }
 
   private stats(): SessionStats {
@@ -1736,6 +1918,19 @@ export class AgentHost {
     this.pendingDialogs.get(response.id)?.settle(response);
   }
 
+  /**
+   * 把某个会话还没答的对话框全部按「取消」结掉（REQ-458 重载用）。
+   * 只结算宿主侧的 promise（扩展侧按「用户取消」继续），界面上的卡片会被用户点掉或随
+   * 下一次 state() 清空，不在这里主动推事件。
+   */
+  private cancelPendingDialogs(sessionId: string) {
+    for (const dialog of [...this.pendingDialogs.values()]) {
+      if (dialog.sessionId === sessionId) {
+        dialog.settle({ kind: "cancelled", id: dialog.request.id });
+      }
+    }
+  }
+
   // ---- 工具 -------------------------------------------------------------
 
   private emit(event: AgentEventBody, sessionIdOverride?: string) {
@@ -1756,7 +1951,8 @@ export class AgentHost {
 
 type AgentToMainLike =
   | { kind: "event"; event: AgentEvent }
-  | { kind: "log"; level: LogLevel; message: string };
+  | { kind: "log"; level: LogLevel; message: string }
+  | { kind: "superSchedulesChanged"; superSchedules: Record<string, SuperScheduleItem[]> };
 
 function diagnosticLevel(type: "info" | "warning" | "error"): LogLevel {
   return type === "warning" ? "warn" : type;
@@ -1785,6 +1981,20 @@ export function poolStates(
   }
   return out;
 }
+
+/** options 里带进来的 superSchedules 逐组清洗（宿主启动时跑一次）。 */
+function sanitizeScheduleGroups(raw: unknown): Record<string, SuperSchedule[]> {
+  if (typeof raw !== "object" || raw === null) return {};
+  const out: Record<string, SuperSchedule[]> = {};
+  for (const [groupId, list] of Object.entries(raw as Record<string, unknown>)) {
+    const cleaned = sanitizeSchedules(list);
+    if (cleaned.length > 0) out[groupId] = cleaned;
+  }
+  return out;
+}
+
+/** super agent 会话的统一名字（REQ-443）：与渲染层 sessionLabel.SUPER_AGENT_TITLE 保持一致。 */
+const SUPER_AGENT_TITLE = "分组组长";
 
 /** 巡检指令（REQ-443 P2）：固定文本，只让它看状态、只报变化，避免每轮都长篇汇报。 */
 const PATROL_PROMPT =

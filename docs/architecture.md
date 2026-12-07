@@ -122,6 +122,18 @@ session 对象会换成另一个文件。踩过的两个坑：
    跳过这一轮；默认关闭——每轮巡检都是一次真实模型调用。巡检消息来源标 `patrol`，渲染成「定时巡检」。
 7. **派活并发上限**（P2）：同时运行中的被派活会话超过 `maxConcurrent` 时，`session_ask` 直接回报「忙」
    并让 super agent 转告用户，不排队吊死（排队的 prompt 用户在界面上看不见）。
+8. **定时任务**（P3，REQ-444）：`config.superSchedules: groupId → 任务列表`。表达式只支持 `every:N`
+   （分钟）与 `daily:HH:MM`（本地时区）两类，刻意不引完整 cron——表达式由模型生成，写错一个字段就是
+   永不触发，两类覆盖真实需求且每条分支可单测。宿主与巡检共用 30s 定时器扫 `isDue`（daily 用
+   「今天目标分钟已过且今天槽未消费」语义，触发后写 `lastRunAt` 抑制当天剩余拍），到点经
+   `injectIntoSession` 注入；**编排者忙也消费这次触发**（写 lastRunAt 作废，不排队堆积）。增删改走
+   `schedule_list/set/remove` 工具（只有编排者注入），写回经 `superSchedulesChanged` 消息由主进程
+   落 config（SSOT），重启不重跑。消息来源标 `schedule`，渲染成「定时任务」。
+
+为什么定时任务不走 cmdq：cmdq 的 wake 链路按 `session_id` 认领、30 分钟无人认领即清理、interrupt
+语义面向打断——都是「单次长命令终态唤醒」的一次性语义，没有「每 N 分钟重复」概念，伪造 sessionId
+套上去 wake 过期即丢。定时任务要的是「宿主持有表达式 + 到点注入对话 + 来源标识 + 持久化不重跑」，
+与宿主已有的巡检骨架完全对口。
 
 三条硬约束：**同一会话的提交串行**（用户输入与 super 派发共用 `enqueueSibling` 单飞队列，只串行
 提交不串行整轮运行）；**不代答权限/提问对话框**——目标卡在授权/提问时 `session_ask` 直接拒绝派发并

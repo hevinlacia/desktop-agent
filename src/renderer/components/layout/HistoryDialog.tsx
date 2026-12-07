@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { History, Loader2, Search, X } from "lucide-react";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
+import { SUPER_AGENT_TITLE } from "@/lib/sessionLabel";
+import { groupIdForSuperAgent } from "@shared/session-groups";
 import { filterSessions, historySessions, resolveGroupForSession } from "@shared/session-groups";
 import type { SessionGroup, SessionSummary } from "@shared/protocol";
 import { cn } from "@/lib/utils";
@@ -15,6 +17,7 @@ export function HistoryDialog() {
   const close = useAgentStore((s) => s.closeHistoryView);
   const restore = useAgentStore((s) => s.restoreSessionToGroup);
   const groups = useAgentStore((s) => s.config?.groups ?? []);
+  const superAgents = useAgentStore((s) => s.config?.superAgents);
   const [all, setAll] = useState<SessionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
@@ -143,6 +146,8 @@ export function HistoryDialog() {
           <div className="flex flex-col gap-0.5">
             {page.map((s) => {
               const g = byGroup.get(s.path);
+              // super agent 统一叫「编排者」（REQ-443）
+              const superTitle = groupIdForSuperAgent(superAgents, s.path) ? SUPER_AGENT_TITLE : null;
               const busy = restoringPath === s.path;
               return (
                 <button
@@ -156,7 +161,7 @@ export function HistoryDialog() {
                   )}
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px]">{s.name || s.sessionId.slice(0, 13)}</span>
+                    <span className="block truncate text-[12.5px]">{superTitle ?? (s.name || s.sessionId.slice(0, 13))}</span>
                     <span className="mt-0.5 block truncate font-mono text-[10px] text-ink-muted/50">
                       {s.cwd || "?"}
                     </span>

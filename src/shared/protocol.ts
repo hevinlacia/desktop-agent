@@ -49,14 +49,14 @@ export type AgentEvent =
   /**
    * super agent 的注入消息已认领（REQ-443 P2）：给**正在看的会话**补来源标识。
    * 注入发生在目标会话里，若目标正好是当前会话，消息会经 messageCommitted 先上屏（没有 source），
-   * 这条事件负责把它标成「Super 派发 / 定时巡检」，不用等下次 hydrate。
+   * 这条事件负责把它标成「编排者派发 / 定时巡检 / 定时任务」，不用等下次 hydrate。
    */
   | {
       type: "injectionMarked";
       sessionId: string;
       text: string;
       timestamp: number;
-      source: "super" | "patrol";
+      source: "super" | "patrol" | "schedule";
     }
   /**
    * super agent 在分组里新建了一个普通会话（REQ-443 P1）：让侧栏把它登记进分组的打开清单，
@@ -129,11 +129,11 @@ export type ChatMessage =
       images: number;
       timestamp: number;
       /**
-       * 这条用户消息是谁写的（REQ-443）：`user` = 用户自己，`super` = 分组 super agent 派发的指令，
-       * `patrol` = super agent 的定时巡检（应用自己发起）。
+       * 这条用户消息是谁写的（REQ-443）：`user` = 用户自己，`super` = 分组 super agent（编排者）派发的指令，
+       * `patrol` = 定时巡检（应用自己发起），`schedule` = 定时任务到点（应用自己发起）。
        * 缺失视为 `user`（历史消息、普通会话都没有这个字段）。
        */
-      source?: "user" | "super" | "patrol";
+      source?: "user" | "super" | "patrol" | "schedule";
     }
   | {
       role: "assistant";
@@ -299,11 +299,14 @@ export type PromptOutcome = "started" | "queued" | "handled";
  * 斜杠命令联想的一项，与 pi 自带 RPC 模式的 get_commands 同源：
  * 扩展注册的命令、prompt 模板、skill（名字带 `skill:` 前缀）。
  * 联想只负责把命令名补进输入框；回车提交仍走普通 prompt()，由 pi 自己识别并执行 / 展开。
+ *
+ * `builtin` 是例外：pi 的内置命令（`/reload` 等）只做在 TUI 交互模式里、SDK 的 prompt()
+ * 根本不认识，桌面端自己实现（见 REQ-458 与 `shared/desktopCommands.ts`）。
  */
 export interface SlashCommand {
   name: string;
   description: string;
-  source: "extension" | "prompt" | "skill";
+  source: "extension" | "prompt" | "skill" | "builtin";
   /** 参数提示，例如 `<provider:model>`；没有就不带。 */
   argumentHint?: string;
 }
@@ -341,6 +344,19 @@ export interface RemoteConfig {
 export interface ModelRef {
   provider: string;
   id: string;
+}
+
+/** 编排者（分组 super agent）的一条定时任务（REQ-443 P3）。 */
+export interface SuperScheduleItem {
+  id: string;
+  /** 触发表达式：`every:N`（分钟）或 `daily:HH:MM`（本地时区）。 */
+  expr: string;
+  /** 到点注入给编排者的指令（自包含）。 */
+  task: string;
+  enabled: boolean;
+  /** 上次触发时间（ms）；0 = 从未触发。 */
+  lastRunAt: number;
+  note?: string;
 }
 
 /** 分组 super agent 的运行参数（REQ-443 P2）。 */
@@ -432,6 +448,11 @@ export interface AppConfig {
    * 巡检会真实调用模型（每个启用巡检的 super agent 每轮一次），默认关闭。
    */
   superAgent: SuperAgentConfig;
+  /**
+   * 编排者的定时任务（REQ-443 P3）：groupId → 任务列表（每任务独立表达式）。
+   * 到点由宿主注入一条消息给编排者（真实模型调用）；触发即写 lastRunAt，重启不重跑。
+   */
+  superSchedules: Record<string, unknown[]>;
   sessionPoolSize: number;
   /** 闲置挂起分钟数：池内会话超过这个时长未使用就释放运行时（0 = 不挂起）。回切走一次冷加载。 */
   sessionIdleSuspendMinutes: number;

@@ -72,6 +72,7 @@ export const COMMANDS = [
   "agent_set_pool_config",
   "agent_set_super_agents",
   "agent_new_super_agent",
+  "agent_set_super_schedules",
   "agent_set_super_config",
   "agent_super_group_status",
   "agent_earlier_messages",
@@ -84,6 +85,8 @@ export const COMMANDS = [
   "agent_sessions",
   "agent_sessions_all",
   "agent_commands",
+  // 桌面端实现的 pi 内置命令（REQ-458）：目前只有 /reload
+  "agent_reload",
   "agent_models",
   "window_minimize",
   "window_close",
@@ -145,6 +148,8 @@ export interface CommandIO {
   agent_new_super_agent: { args: { cwd: string }; result: NewSessionResult };
   /** super agent 运行参数（REQ-443 P2）：巡检开关/间隔、派活并发上限，即时生效。 */
   agent_set_super_config: { args: { superAgent: SuperAgentConfig }; result: void };
+  /** 同步编排者定时任务（REQ-443 P3）：设置页/外部改动后热推。 */
+  agent_set_super_schedules: { args: { superSchedules: Record<string, unknown[]> }; result: void };
   /** 分组状态摘要（REQ-443 P2）：super 会话里的「分组状态」卡片轮询它。 */
   agent_super_group_status: { args: { cwd: string }; result: SuperGroupStatus };
   /** 会话消息往前翻页（REQ-346 首屏只渲染最近一页）。 */
@@ -159,6 +164,11 @@ export interface CommandIO {
   agent_sessions_all: { args: { cwds: string[] }; result: SessionSummary[] };
   /** 斜杠命令联想用的命令列表。 */
   agent_commands: { args: null; result: SlashCommand[] };
+  /**
+   * 重载扩展 / skill / prompt 模板 / 上下文文件（pi 的 `/reload`，REQ-458）。
+   * 返回重载后的命令表：联想列表与「是不是扩展命令」判断共用同一份缓存，必须跟着更新。
+   */
+  agent_reload: { args: null; result: SlashCommand[] };
   /** 切换模型用的可选列表：当前有可用凭据的模型。 */
   agent_models: { args: null; result: ModelInfo[] };
   /** 最小化窗口（标题栏按钮）。 */

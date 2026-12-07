@@ -13,11 +13,11 @@ import {
   X,
 } from "lucide-react";
 import type { AppConfig, SessionGroup } from "@shared/protocol";
-import { activeGroup, addGroup, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, openSession, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
+import { activeGroup, addGroup, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, openSession, pinSuperAgentFirst, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
-import { cachedSessionName, rememberSessionNames, sessionLabel, usableRequirement } from "@/lib/sessionLabel";
+import { cachedSessionName, rememberSessionNames, sessionLabel, SUPER_AGENT_TITLE, usableRequirement } from "@/lib/sessionLabel";
 
 /**
  * 会话分组区（REQ-341）。
@@ -61,6 +61,8 @@ export function SessionGroups() {
   const sessionId = useAgentStore((s) => s.sessionId);
   const newSession = useAgentStore((s) => s.newSession);
   const toggleHistoryView = useAgentStore((s) => s.toggleHistoryView);
+  /** 分组头「项目需求」按钮：主区铺开这个项目的全部需求（REQ-460）。 */
+  const openReqPool = useAgentStore((s) => s.openReqPool);
   const historyView = useAgentStore((s) => s.historyView);
   /** 全局会话（历史会话不绑定 cwd，所以用跨目录列表）。当前 cwd 列表已并入全局，不再单独拉（REQ-344 ⑥）。 */
   const [allSessions, setAllSessions] = useState<SessionSummary[]>([]);
@@ -218,6 +220,8 @@ export function SessionGroups() {
   }, [allSessions]);
 
   const labelOf = (path: string): string => {
+    // super agent 统一叫「编排者」（REQ-443）：它是应用定义的角色，不跟着 pi 的自动命名走。
+    if (groupIdForSuperAgent(config?.superAgents, path)) return SUPER_AGENT_TITLE;
     // 只有当前会话才拿绑定需求兜底：别的会话可能绑别的需求，显示同一个会误导。
     // 扫描列表没有名字时先落本地缓存名（REQ-352）：pi 是对话中才命名的，扫描有 1-2s 延迟，
     // 没有这层兜底行上会先显示 id 前缀再跳成真名（用户可见的闪变）。
@@ -320,7 +324,7 @@ export function SessionGroups() {
             sessionGroupMemory: rememberSessionGroup(fresh.sessionGroupMemory, sessionFile, groupId),
           },
         });
-        await switchSession(sessionFile, "Super Agent");
+        await switchSession(sessionFile, SUPER_AGENT_TITLE);
         notify(`已为「${target.label}」创建 super agent：跟它说要盯哪些会话就行`);
       } catch (e) {
         notify(`创建 super agent 失败：${e instanceof Error ? e.message : String(e)}`);
@@ -395,7 +399,9 @@ export function SessionGroups() {
   // 搜索（REQ-344 ①）：打开列表用展示名匹配；历史列表先过滤再分页，
   // 搜索态不分页（一次给全，头部显命中数、隐藏「加载更多」）。
   const searching = query.trim().length > 0;
-  const openItems = openPaths.map((path) => ({
+  /** 分组内的 super agent 会话顶到最前（REQ-459）：它常驻，是随时要点开的编排入口。 */
+  const superPathOfGroup = group ? superAgentFor(config?.superAgents, group.id) : null;
+  const openItems = pinSuperAgentFirst(openPaths, superPathOfGroup).map((path) => ({
     path,
     name: labelOf(path),
     sessionId: info.byPath.get(path)?.sessionId,
@@ -540,14 +546,29 @@ export function SessionGroups() {
           <span className="truncate text-[10px] uppercase tracking-wide text-ink-muted/60">
             {group?.label ?? "会话"}
           </span>
-          <button
-            type="button"
-            title="新建会话"
-            onClick={() => void createSession()}
-            className="rounded p-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
-          >
-            <Plus size={12} />
-          </button>
+          <span className="flex shrink-0 items-center gap-0.5">
+            {/* 项目需求（REQ-460）：主区铺开整个需求池（搜索 + 状态筛选），
+                比右侧窄栏看得全；与分组行 hover 里的「项目池」入口互为两种视角。 */}
+            <button
+              type="button"
+              data-role="group-req-list"
+              title={`展开「${group?.label ?? "当前分组"}」这个项目的全部需求（在主对话区）`}
+              onClick={() => {
+                if (group) openReqPool(group.path, group.label);
+              }}
+              className="rounded p-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-accent"
+            >
+              <ClipboardList size={12} />
+            </button>
+            <button
+              type="button"
+              title="新建会话"
+              onClick={() => void createSession()}
+              className="rounded p-0.5 text-ink-muted transition hover:bg-surface-raised hover:text-ink"
+            >
+              <Plus size={12} />
+            </button>
+          </span>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-1.5">
           {filteredOpen.length === 0 && (
@@ -685,8 +706,6 @@ function GroupRow({
   onSuper: () => void;
   onReleaseSuper: () => void;
 }) {
-  // REQ-394：分组 → 右侧需求栏的「项目需求池」视图（不打开网页、不切组、不重启 Agent）。
-  const openGroupRequirements = useAgentStore((s) => s.openGroupRequirements);
   const [renaming, setRenaming] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const renameRef = useRef<HTMLInputElement>(null);
@@ -818,15 +837,6 @@ function GroupRow({
               )}
             >
               <Bot size={11} />
-            </button>
-            <button
-              type="button"
-              data-group-requirements
-              title={`看「${group.label}」这个项目的需求池（右侧需求栏，不打开网页）`}
-              onClick={() => openGroupRequirements(group.path, group.label)}
-              className="rounded p-0.5 text-ink-muted transition hover:bg-surface-sunken hover:text-accent"
-            >
-              <ClipboardList size={11} />
             </button>
             <button
               type="button"

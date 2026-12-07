@@ -22,7 +22,7 @@
 /** 面板轻流程（Panel `PANEL_STATUSES`）：待核实 → 修复中 → 待审查 → 已合并。 */
 export const PANEL_MACHINE_STATUSES = ["待核实", "修复中", "待审查", "已合并", "已关闭"];
 
-/** WMS 全流程（Panel `REQ_FLOW_STATUSES`）。 */
+/** WMS 全流程（Panel `REQ_FLOW_STATUSES`）。经验总结 2026-12 已退役（PANEL-REQ-458）。 */
 export const WMS_FLOW_STATUSES = [
   "需求澄清",
   "开发中",
@@ -30,12 +30,11 @@ export const WMS_FLOW_STATUSES = [
   "测试中",
   "人工核查",
   "发布就绪",
-  "经验总结",
   "已完成",
 ];
 
-/** 问题家族轻流程（Panel `ISSUE_STATUSES`）：线上问题 / 测试问题 / 性能问题。 */
-export const ISSUE_STATUSES = ["排查中", "已定位", "已修复", "经验总结", "已关闭"];
+/** 问题家族轻流程（Panel `ISSUE_STATUSES`）：线上问题 / 测试问题 / 性能问题。经验总结已退役。 */
+export const ISSUE_STATUSES = ["排查中", "已定位", "已修复", "已关闭"];
 
 /** 子需求独立状态机（Panel `SUB_REQ_STATUSES`）。 */
 export const SUB_REQ_STATUSES = [

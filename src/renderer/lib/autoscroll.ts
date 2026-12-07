@@ -22,3 +22,27 @@ export function isAtBottom(
   if (scrollHeight <= clientHeight) return true;
   return scrollHeight - scrollTop - clientHeight <= threshold;
 }
+
+/** 对话流「贴底跟随」的判定容差（REQ-455）：距底 ≤80px 视为用户想看最新内容。 */
+export const FOLLOW_BOTTOM_THRESHOLD_PX = 80;
+
+/**
+ * 对话流滚动事件 → 新的跟随意图（REQ-455）。
+ *
+ * 关键点：**只有真实用户滚动才能改变跟随意图**。程序化滚动（贴底时自己 scrollTop =
+ * scrollHeight）同样会派发 scroll 事件，如果一并当成用户意图，配合「内容刚长了一大块」
+ * 就会被误判成「用户上翻」，跟随从此永久关闭——这正是「原本置底、输出后却不跟了」的根因。
+ *
+ * 返回 null = 本次滚动不改变意图（调用方保持原值）。
+ */
+export function nextFollowState(opts: {
+  /** 这次滚动是不是我们自己滚的（程序化抑制窗口内）。 */
+  programmatic: boolean;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  threshold?: number;
+}): boolean | null {
+  if (opts.programmatic) return null;
+  return isAtBottom(opts.scrollTop, opts.scrollHeight, opts.clientHeight, opts.threshold ?? FOLLOW_BOTTOM_THRESHOLD_PX);
+}

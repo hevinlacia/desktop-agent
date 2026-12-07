@@ -325,8 +325,10 @@ export function SessionGroups() {
           openSessions: fresh.openSessions,
         };
         const next = { ...openSession(st, groupId, sessionFile), activeGroupId: groupId };
+        // 不带 switchCwd（REQ-464）：super agent 会话本就以分组路径创建，下面的
+        // switchSession 会用会话自身 cwd 重建运行时服务；改全局 cwd 会触发 Agent
+        // 整体重启，把其他分组运行中的任务全部杀掉。
         await persist(next, {
-          switchCwd: true,
           patch: {
             superAgents,
             sessionGroupMemory: rememberSessionGroup(fresh.sessionGroupMemory, sessionFile, groupId),

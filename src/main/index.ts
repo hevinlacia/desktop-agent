@@ -565,6 +565,10 @@ function applyConfig(next: AppConfig): AppConfig {
     void agent
       .restart(agentOptions(saved))
       .catch((err: unknown) => sendBootError(`Agent 重启失败：${errorMessage(err)}`));
+    // 重启即全量（REQ-464）：agentOptions 已带池参数 / super 配置 / 映射 / 定时任务，
+    // 新进程 init 一次性下发。本次保存里同拍的热推分支直接跳过——restart 第一步
+    // stop() 会摘除旧通道，热推撞上会 reject「Agent 通道未运行」，产生瞬态误报红条。
+    return saved;
   } else if (
     saved.sessionPoolSize !== prev.sessionPoolSize ||
     saved.sessionIdleSuspendMinutes !== prev.sessionIdleSuspendMinutes ||

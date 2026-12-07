@@ -1,0 +1,21 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "d4ab2f79dea078896f7bf27498c4d336c13570d8",
+  "prompts": {
+    "bf67563f37d2a29b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24ea0-4d15-727a-a5cf-b7315999eb32",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 8,
+      "total_deletions": 8,
+      "accepted_lines": 1,
+      "overriden_lines": 0
+    }
+  }
+}

@@ -243,7 +243,36 @@ async function statMtimeMs(file: string): Promise<number> {
   }
 }
 
-/** 直接按日志路径读一次（队列行点进来时用，跳过时间锚定位）。 */
+/** 反查 meta 时最多回看多少天的日志目录（队列入口只会点近期的运行）。 */
+const META_LOOKUP_DAYS = 14;
+
+/**
+ * cmdq 派发的运行（DSH-REQ-466）：对话视图拿到的是 cmdq outputFile（.log 结尾，
+ * 在 cmdq output 目录），同目录并不存在 meta.json——真 meta 在 subagent-logs 里，
+ * 但 meta 自带 outputFile / cmdqTaskId 字段，可精确反查（不猜时间锚）。找不到返回 null。
+ */
+export async function findMetaForOutputFile(
+  outputFile: string,
+  root: string = subagentLogRoot(),
+): Promise<SubagentLogMeta | null> {
+  const cmdqTaskId = path.basename(outputFile).replace(/\.log$/, "");
+  for (let i = 0; i < META_LOOKUP_DAYS; i++) {
+    const day = new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10);
+    for (const metaPath of await metaFilesIn(path.join(root, day))) {
+      const meta = await readMeta(metaPath);
+      if (!meta) continue;
+      if (meta.outputFile === outputFile) return meta;
+      if (meta.cmdqTaskId && meta.cmdqTaskId === cmdqTaskId) return meta;
+    }
+  }
+  return null;
+}
+
+/**
+ * 直接按日志路径读一次（队列行点进来时用，跳过时间锚定位）。
+ * 路径有两种：本地 stdout 日志（meta 同名同目录，后缀换名即可）与 cmdq
+ * outputFile（.log，meta 在 subagent-logs，需按字段反查，DSH-REQ-466）。
+ */
 export async function readSubagentRun(stdoutPath: string): Promise<{
   ok: boolean;
   logPath: string;
@@ -252,8 +281,9 @@ export async function readSubagentRun(stdoutPath: string): Promise<{
   transcript: SubagentTranscript;
   error?: string;
 }> {
-  const metaPath = stdoutPath.replace(/\.stdout\.jsonl$/, ".meta.json");
-  const meta = await readMeta(metaPath);
+  const meta = stdoutPath.endsWith(".stdout.jsonl")
+    ? await readMeta(stdoutPath.replace(/\.stdout\.jsonl$/, ".meta.json"))
+    : await findMetaForOutputFile(stdoutPath);
   const read = await readSubagentTranscript(stdoutPath);
   return {
     ok: read.ok,

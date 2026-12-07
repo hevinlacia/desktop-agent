@@ -12,7 +12,7 @@ import { useEffect } from "react";
 import { ArrowLeft, ChevronRight, Loader2, RefreshCw, Terminal, Wrench } from "lucide-react";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
-import type { SubagentEntry } from "@shared/subagent";
+import { shortModelName, type SubagentEntry } from "@shared/subagent";
 
 /** 运行中轮询间隔（子进程日志是 append 的，2s 足够"边跑边看"）。 */
 const POLL_MS = 2000;
@@ -46,8 +46,20 @@ export function SubagentView() {
   const entries = bundle?.transcript.entries ?? [];
   const finished = bundle?.transcript.finished ?? false;
 
+  // 模型展示（DSH-REQ-466）：事件流里 assistant 消息带的 provider/model 才是真跑的，
+  // meta.model 只是派发时的 tier 别名；实际与派发不一致时标警示色并在 title 写明。
+  const actualModel = bundle?.transcript.model;
+  const dispatchModel = bundle?.meta?.model;
+  const chosenModel = actualModel ?? dispatchModel;
+  const modelText = chosenModel ? shortModelName(chosenModel) : null;
+  const modelMismatch = Boolean(actualModel && dispatchModel && actualModel !== dispatchModel);
+  const modelTitle =
+    actualModel && dispatchModel && actualModel !== dispatchModel
+      ? `实际: ${actualModel}（派发: ${dispatchModel}）`
+      : (actualModel ?? dispatchModel);
+
   return (
-    <div className="absolute inset-0 z-20 flex flex-col bg-surface">
+    <div data-role="subagent-view" className="absolute inset-0 z-20 flex flex-col bg-surface">
       <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-raised px-2.5 py-1.5">
         <button
           type="button"
@@ -62,8 +74,14 @@ export function SubagentView() {
           <Terminal size={11} className="shrink-0 text-ink-muted/60" />
           <span className="shrink-0 whitespace-nowrap font-medium">子 agent</span>
           <span className="shrink-0 text-accent">{view.agent}</span>
-          {bundle?.meta?.model && (
-            <span className="truncate text-ink-muted/60">· {bundle.meta.model}</span>
+          {modelText && (
+            <span
+              data-role="subagent-model"
+              title={modelTitle}
+              className={cn("truncate text-ink-muted/60", modelMismatch && "text-amber-300/90")}
+            >
+              · {modelText}
+            </span>
           )}
           {bundle?.approximate && (
             <span

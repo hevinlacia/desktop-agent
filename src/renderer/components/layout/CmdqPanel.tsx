@@ -12,6 +12,7 @@ import { Bot, ChevronRight, Loader2, RefreshCw, Square, Terminal } from "lucide-
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import type { CmdqListResult, CmdqTaskInfo, SubagentRunInfo } from "@shared/protocol";
+import { shortModelName } from "@shared/subagent";
 import { cn } from "@/lib/utils";
 import { runningSubagentCount, visibleSubagentRuns } from "@/lib/subagentRuns";
 
@@ -260,6 +261,14 @@ function SubagentRow({ run }: { run: SubagentRunInfo }) {
     >
       <span className={cn("size-1.5 shrink-0 rounded-full", style.dot)} />
       <span className="shrink-0 text-accent">{run.agent}</span>
+      {run.model && (
+        <span
+          className="shrink-0 text-[9.5px] text-ink-muted/50"
+          title={`模型: ${run.model}`}
+        >
+          {shortModelName(run.model)}
+        </span>
+      )}
       <span className="min-w-0 flex-1 truncate text-ink-muted">{firstLine(run.task)}</span>
       <span className={cn("shrink-0 text-[10px]", style.text)}>{style.label}</span>
       <span className="shrink-0 text-[9.5px] tabular-nums text-ink-muted/60">{elapsed}</span>

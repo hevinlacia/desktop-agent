@@ -548,13 +548,27 @@ export interface PanelReviewBundle {
   error?: string;
 }
 
-/** 上线注意事项包（REQ-371）：release-check.md 正文 + 附件名清单。 */
+/** 上线资产附件条目：hub /api/requirement/attachments 行的归一化子集（REQ-467：行是对象不是字符串，字段名 filename）。 */
+export interface PanelReleaseAttachment {
+  /** 文件名（hub 行主字段 filename；兼容旧字段 name；脏数据丢弃）。 */
+  filename: string;
+  /** 小写扩展名，未知为空串。 */
+  extension: string;
+  /** 字节数，未知为 null。 */
+  size: number | null;
+  /** 毫秒时间戳，未知为 null。 */
+  mtime: number | null;
+  /** SQL 类附件的操作统计（"12 UPDATE" 等）；非 SQL/未知为空数组。 */
+  summary: string[];
+}
+
+/** 上线注意事项包（REQ-371）：release-check.md 正文 + 附件清单。 */
 export interface PanelReleaseBundle {
   ok: boolean;
   hubUrl: string;
   reqId: string;
   releaseMd: string | null;
-  attachments: string[];
+  attachments: PanelReleaseAttachment[];
   error?: string;
 }
 

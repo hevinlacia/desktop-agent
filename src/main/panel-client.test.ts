@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { candidateHubUrls, fetchSessionRequirements, isOnRealLan, sessionRequirementIds, summarize } from "./panel-client";
+import {
+  candidateHubUrls,
+  fetchSessionRequirements,
+  isOnRealLan,
+  normalizeReleaseAttachments,
+  sessionRequirementIds,
+  summarize,
+} from "./panel-client";
 
 describe("isOnRealLan 真假内网判定", () => {
   it("物理在公司网段才算真内网；tailscale 100.x / 家庭网段都是假内网", () => {
@@ -129,5 +136,39 @@ describe("fetchSessionRequirements", () => {
       fetchJson: async () => ({ ok: true, reqIds: [] }),
     });
     expect(bundle).toMatchObject({ ok: true, hubUrl: "http://hub.test", requirements: [] });
+  });
+});
+
+describe("normalizeReleaseAttachments（REQ-467：hub 行是对象，主字段 filename）", () => {
+  const hubRow = {
+    extension: "json",
+    filename: "test-cases.json",
+    mtime: 1796619125358,
+    path: "/srv/agent-panel/data/requirements/x/attachments/test-cases.json",
+    relativePath: "attachments/test-cases.json",
+    sample: "{...}",
+    size: 8169,
+    summary: [],
+  };
+
+  it("按 hub 契约取 filename，带出扩展名/大小/时间/SQL 统计", () => {
+    expect(normalizeReleaseAttachments([hubRow])).toEqual([
+      { filename: "test-cases.json", extension: "json", size: 8169, mtime: 1796619125358, summary: [] },
+    ]);
+    expect(
+      normalizeReleaseAttachments([{ ...hubRow, filename: "upd.sql", extension: "sql", summary: ["3 UPDATE", "1 INSERT"] }]),
+    ).toEqual([{ filename: "upd.sql", extension: "sql", size: 8169, mtime: 1796619125358, summary: ["3 UPDATE", "1 INSERT"] }]);
+  });
+
+  it("旧字段 name 兜底、字符串行兼容；缺名脏行丢弃；非数组返回空", () => {
+    expect(normalizeReleaseAttachments([{ name: "legacy.txt" }])).toEqual([
+      { filename: "legacy.txt", extension: "", size: null, mtime: null, summary: [] },
+    ]);
+    expect(normalizeReleaseAttachments(["plain-name.sql"])).toEqual([
+      { filename: "plain-name.sql", extension: "", size: null, mtime: null, summary: [] },
+    ]);
+    expect(normalizeReleaseAttachments([{ extension: "sql" }, 42, null])).toEqual([]);
+    expect(normalizeReleaseAttachments(undefined)).toEqual([]);
+    expect(normalizeReleaseAttachments("nope")).toEqual([]);
   });
 });

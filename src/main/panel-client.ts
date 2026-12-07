@@ -11,6 +11,7 @@ import type {
   PanelDiffBundle,
   PanelReviewBundle,
   PanelReleaseBundle,
+  PanelReleaseAttachment,
   PanelDiffFile,
   PanelDiffRepo,
   PanelRequirement,
@@ -948,7 +949,43 @@ export async function fetchRequirementReviewBundle(opts: {
 }
 
 
-/** 上线注意事项：release-check.md 正文 + attachments 附件名清单（都没有时为空数组/null）。 */
+/**
+ * hub /api/requirement/attachments 行 → 弹窗附件条目（REQ-467）。
+ *
+ * hub 契约：行是对象，主字段 filename（无 name）；旧版桌面端误读 name 未命中后
+ * String(a) 整行变 "[object Object]"。这里按 filename 取名（name 兜底、字符串行兼容），
+ * 脏行丢弃，其余字段缺失安全降级为 null/空。
+ */
+export function normalizeReleaseAttachments(raw: unknown): PanelReleaseAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PanelReleaseAttachment[] = [];
+  for (const a of raw) {
+    if (typeof a === "string") {
+      if (a.trim()) out.push({ filename: a, extension: "", size: null, mtime: null, summary: [] });
+      continue;
+    }
+    if (!isRecord(a)) continue;
+    const filename =
+      typeof a.filename === "string" && a.filename
+        ? a.filename
+        : typeof a.name === "string" && a.name
+          ? a.name
+          : "";
+    if (!filename) continue;
+    out.push({
+      filename,
+      extension: typeof a.extension === "string" ? a.extension : "",
+      size: typeof a.size === "number" && Number.isFinite(a.size) ? a.size : null,
+      mtime: typeof a.mtime === "number" && Number.isFinite(a.mtime) ? a.mtime : null,
+      summary: Array.isArray(a.summary)
+        ? a.summary.filter((s): s is string => typeof s === "string")
+        : [],
+    });
+  }
+  return out;
+}
+
+/** 上线注意事项：release-check.md 正文 + attachments 附件清单（都没有时为空数组/null）。 */
 export async function fetchRequirementReleaseBundle(opts: {
   reqId: string;
   configUrl: string;
@@ -968,14 +1005,7 @@ export async function fetchRequirementReleaseBundle(opts: {
         fetchRequirementFileText({ reqId, path: "release-check.md", configUrl: opts.configUrl, fetchJson, timeoutMs }),
         fetchJson(`${hubUrl}/api/requirement/attachments?reqId=${encodeURIComponent(reqId)}`, timeoutMs).catch(() => null),
       ]);
-      const raw = asRecord(attachmentsPayload).attachments;
-      const attachments = Array.isArray(raw)
-        ? raw.map((a) => {
-            if (typeof a === "string") return a;
-            if (isRecord(a) && typeof a.name === "string") return a.name;
-            return String(a);
-          })
-        : [];
+      const attachments = normalizeReleaseAttachments(asRecord(attachmentsPayload).attachments);
       return {
         ok: true,
         hubUrl,

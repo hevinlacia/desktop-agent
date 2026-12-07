@@ -1,0 +1,23 @@
+.agents/skills/desktop-agent-verify/scripts/launch-isolated.sh
+  bf67563f37d2a29b 84-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "4acb68d8da571e995b810f3171c2d29742b0bb9a",
+  "prompts": {
+    "bf67563f37d2a29b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24ea0-4d15-727a-a5cf-b7315999eb32",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 4,
+      "total_deletions": 1,
+      "accepted_lines": 4,
+      "overriden_lines": 0
+    }
+  }
+}

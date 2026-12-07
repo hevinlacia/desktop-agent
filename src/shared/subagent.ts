@@ -34,6 +34,14 @@ export interface SubagentTranscript {
   /** 从事件流里顺带统计的信息。 */
   turns: number;
   toolCalls: number;
+  /** 事件流里实际使用的模型（provider/model，取出现最多的一次口径；DSH-REQ-466）。 */
+  model?: string;
+}
+
+/** 展示用短模型名：去掉 provider 前缀（llm-provider-router/high-model-auto → high-model-auto）。 */
+export function shortModelName(model: string): string {
+  const idx = model.indexOf("/");
+  return idx > 0 ? model.slice(idx + 1) : model;
 }
 
 interface ContentBlock {
@@ -97,6 +105,8 @@ export function parseSubagentTranscript(lines: readonly string[]): SubagentTrans
   let toolCalls = 0;
   /** 工具调用条目还没拿到结果时，结果可能先到（并行工具）：先暂存。 */
   const pendingResults = new Map<string, { output: string; isError: boolean }>();
+  /** 实际模型计数（DSH-REQ-466）：assistant 消息带 provider/model，取出现最多者。 */
+  const modelCounts = new Map<string, number>();
 
   for (const raw of lines) {
     const line = raw.trim();
@@ -133,6 +143,13 @@ export function parseSubagentTranscript(lines: readonly string[]): SubagentTrans
       const message = asRecord(event.message);
       if (!message || message.role !== "assistant") continue;
       turns += 1;
+      // 实际模型（DSH-REQ-466）：router 场景下这里可能与派发时的 tier 别名不同。
+      const provider = typeof message.provider === "string" ? message.provider : "";
+      const modelName = typeof message.model === "string" ? message.model : "";
+      if (modelName) {
+        const key = provider ? `${provider}/${modelName}` : modelName;
+        modelCounts.set(key, (modelCounts.get(key) ?? 0) + 1);
+      }
       const content = Array.isArray(message.content) ? message.content : [];
       for (const block of content) {
         const b = asRecord(block) as ContentBlock | null;
@@ -178,5 +195,15 @@ export function parseSubagentTranscript(lines: readonly string[]): SubagentTrans
     entries[idx] = { ...entries[idx]!, toolOutput: res.output, toolError: res.isError || undefined };
   }
 
-  return { entries, finished, turns, toolCalls };
+  // 实际模型：取出现最多的一次口径（同一轮内不会换模型，多模型并存取主用者）。
+  let model: string | undefined;
+  let best = 0;
+  for (const [key, count] of modelCounts) {
+    if (count > best) {
+      model = key;
+      best = count;
+    }
+  }
+
+  return { entries, finished, turns, toolCalls, ...(model ? { model } : {}) };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSubagentTranscript } from "./subagent";
+import { parseSubagentTranscript, shortModelName } from "./subagent";
 
 const line = (value: unknown) => JSON.stringify(value);
 
@@ -77,5 +77,32 @@ describe("parseSubagentTranscript（REQ-397）", () => {
   it("没有 agent_end 时 finished=false（进行中或异常退出）", () => {
     const t = parseSubagentTranscript([line({ type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: "x" }] } })]);
     expect(t.finished).toBe(false);
+  });
+});
+
+describe("实际模型统计（DSH-REQ-466）", () => {
+  it("从 assistant 消息统计 provider/model，取出现最多者", () => {
+    const t = parseSubagentTranscript([
+      line({ type: "turn_end", message: { role: "assistant", provider: "llm-provider-router", model: "low-model-auto", content: [{ type: "text", text: "a" }] } }),
+      line({ type: "turn_end", message: { role: "assistant", provider: "llm-provider-router", model: "low-model-auto", content: [] } }),
+      line({ type: "turn_end", message: { role: "assistant", provider: "llm-provider-router", model: "high-model-auto", content: [] } }),
+    ]);
+    expect(t.model).toBe("llm-provider-router/low-model-auto");
+    expect(t.turns).toBe(3);
+  });
+
+  it("没有 provider 时只记模型名；全程无 assistant 消息则缺省", () => {
+    const t = parseSubagentTranscript([
+      line({ type: "turn_end", message: { role: "assistant", model: "gpt-x", content: [] } }),
+    ]);
+    expect(t.model).toBe("gpt-x");
+    expect(parseSubagentTranscript([line({ type: "agent_end" })]).model).toBeUndefined();
+  });
+});
+
+describe("shortModelName（DSH-REQ-466）", () => {
+  it("去掉 provider 前缀，无前缀原样返回", () => {
+    expect(shortModelName("llm-provider-router/high-model-auto")).toBe("high-model-auto");
+    expect(shortModelName("low-model-auto")).toBe("low-model-auto");
   });
 });

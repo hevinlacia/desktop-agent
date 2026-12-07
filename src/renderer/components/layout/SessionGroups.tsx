@@ -300,8 +300,16 @@ export function SessionGroups() {
       const base = await configClient.get();
       const existing = superAgentFor(base.superAgents, groupId);
       if (existing) {
-        await switchSession(existing);
-        return;
+        // 语义（REQ-464）：关闭过的 super agent 就算不要了——绑定指向「已不在打开清单」的
+        // 会话时，点击 = 新建替换绑定；还开着才提示已存在（打开走会话行，按钮不再代切）。
+        const stillOpen = (base.openSessions?.[groupId] ?? []).includes(existing);
+        if (stillOpen) {
+          notify(
+            `「${target.label}」分组已存在 super agent（在下方打开清单里，点它的会话行即可打开；Shift+点击本按钮可解除绑定）`,
+          );
+          return;
+        }
+        notify(`「${target.label}」原 super agent 已关闭，将新建替换（旧会话文件保留在历史里）`);
       }
       setBusy(true);
       try {
@@ -325,7 +333,11 @@ export function SessionGroups() {
           },
         });
         await switchSession(sessionFile, SUPER_AGENT_TITLE);
-        notify(`已为「${target.label}」创建 super agent：跟它说要盯哪些会话就行`);
+        notify(
+          existing
+            ? `已为「${target.label}」重建 super agent：跟它说要盯哪些会话就行`
+            : `已为「${target.label}」创建 super agent：跟它说要盯哪些会话就行`,
+        );
       } catch (e) {
         notify(`创建 super agent 失败：${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -529,6 +541,7 @@ export function SessionGroups() {
               onRename={(label) => void commitRename(g.id, label)}
               onDelete={() => void deleteGroup(g.id)}
               superAgent={superAgentFor(config?.superAgents, g.id)}
+              superOpen={(state.openSessions[g.id] ?? []).includes(superAgentFor(config?.superAgents, g.id) ?? "")}
               superActive={
                 Boolean(superAgentFor(config?.superAgents, g.id)) &&
                 currentFile === superAgentFor(config?.superAgents, g.id)
@@ -686,6 +699,7 @@ function GroupRow({
   superActive,
   onSuper,
   onReleaseSuper,
+  superOpen,
 }: {
   group: SessionGroup;
   active: boolean;
@@ -699,8 +713,10 @@ function GroupRow({
   onPick: () => void;
   onRename: (label: string) => void;
   onDelete: () => void;
-  /** 该分组的 super agent 会话路径（REQ-443）：有值 = 已有 super，入口改为「打开」。 */
+  /** 该分组的 super agent 会话路径（REQ-443）。有值 = 已有绑定；指向是否还开着由 superOpen 区分（REQ-464）。 */
   superAgent?: string | null;
+  /** 绑定指向的会话还在分组打开清单里（还活着：点击只提示，不再代切）。 */
+  superOpen?: boolean;
   /** 当前会话就是这个 super agent（入口高亮）。 */
   superActive?: boolean;
   onSuper: () => void;
@@ -813,15 +829,19 @@ function GroupRow({
           </>
         ) : (
           <>
-            {/* super agent（REQ-443）：没建 = 「+」新建；已建 = 打开它（Shift 点击解除绑定）。
-                同组唯一由数据模型保证，这里只负责不提供第二个入口。 */}
+            {/* super agent（REQ-443/464）：没建 = 「+」新建；绑定还开着 = 提示已存在（打开走会话行）；
+                绑定已关 = 新建替换（关闭即不要了）。同组唯一由数据模型保证。
+                Shift 点击 = 无条件解除绑定。 */}
             <button
               type="button"
               data-group-super={superAgent ? "on" : "off"}
+              data-group-super-open={superAgent ? (superOpen ? "open" : "closed") : undefined}
               title={
-                superAgent
-                  ? `打开「${group.label}」的 super agent（Shift+点击：解除绑定）`
-                  : `为「${group.label}」创建 super agent（同组唯一）`
+                !superAgent
+                  ? `为「${group.label}」创建 super agent（同组唯一）`
+                  : superOpen
+                    ? `「${group.label}」已存在 super agent（在下方打开清单里；Shift+点击解除绑定）`
+                    : `为「${group.label}」新建 super agent（原 super agent 已关闭，点击替换）`
               }
               onClick={(e) => {
                 if (superAgent && e.shiftKey) onReleaseSuper();

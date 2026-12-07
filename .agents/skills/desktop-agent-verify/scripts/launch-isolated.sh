@@ -81,7 +81,10 @@ done
 # ---- 启动 ----
 LOG="/tmp/isolated-instance.log"
 echo "==> 启动隔离实例（CDP:$PORT）"
-nohup env DESKTOP_AGENT_USERDATA="$UD" DESKTOP_AGENT_REMOTE_DEBUG_PORT="$PORT" \
+# ELECTRON_RENDERER_URL 必须剥离（REQ-464 实测踩坑）：agent shell 若带着宿主 just dev
+# 的该变量，window.ts 会优先 loadURL(dev server)，隔离实例渲染层变成宿主的旧代码，
+# 验证全部打在错误的 UI 上（主进程倒是新构建，表象极隐蔽）。
+nohup env -u ELECTRON_RENDERER_URL DESKTOP_AGENT_USERDATA="$UD" DESKTOP_AGENT_REMOTE_DEBUG_PORT="$PORT" \
   bun run start >"$LOG" 2>&1 &
 BUN_PID=$!
 echo "$BUN_PID" > "$UD/.launch-bun-pid"

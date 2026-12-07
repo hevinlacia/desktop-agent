@@ -220,9 +220,22 @@ export function ProjectRequirementsDialog() {
           reqId={statusPicker.reqId}
           current={statusPicker.current}
           onClose={() => setStatusPicker(null)}
-          onChanged={() => {
+          onChanged={(next) => {
+            const reqId = statusPicker.reqId;
             setStatusPicker(null);
-            void load();
+            // 乐观更新（DSH-REQ-469）：服务端已确认成功；不再立刻重拉——hub 列表是
+            // 派生数据有短暂滞后（且桌面端列表缓存才刚被置空重拉也拿不到更新），
+            // 本地先改行，下次打开/手动刷新自然对账。
+            setBundle((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    requirements: prev.requirements.map((r) =>
+                      r.id === reqId ? { ...r, status: next } : r,
+                    ),
+                  }
+                : prev,
+            );
           }}
         />
       )}

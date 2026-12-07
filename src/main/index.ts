@@ -38,7 +38,6 @@ import {
   fetchRequirementStatusFlow,
   fetchSessionRequirements,
   generateRequirementDiff,
-  invalidateRequirementStatusFlow,
   setRequirementStatus,
 } from "./panel-client";
 import {
@@ -425,6 +424,11 @@ function createHandlers(): CommandHandlers {
         const failed = tr.gates.filter((g) => g.blocking && g.state === "failed");
         if (failed.length > 0) blockedBy[tr.to] = failed.map((g) => g.label || g.reason || "门禁未通过");
       }
+      // 状态列表主源 = hub status-flow（REQ-425 根治已在 Panel 落地：statuses 按项目机器返回），
+      // 本地 resolveStatusMachine 仅在 hub 未提供时兜底。历史教训（DSH-REQ-469）：本地常量
+      // 滞后于 Panel 退役经验总结，把已退役状态当选项提供给用户——以 hub 为权威后，机器演进
+      // 桌面端不再需要手工同步常量。
+      const statuses = flow.ok && flow.statuses.length > 0 ? flow.statuses : resolved.statuses;
       return {
         ok: flow.ok,
         hubUrl: flow.hubUrl,
@@ -432,7 +436,7 @@ function createHandlers(): CommandHandlers {
         currentStatus: flow.currentStatus,
         suspended: flow.suspended,
         resumeStatus: flow.resumeStatus,
-        statuses: resolved.statuses,
+        statuses,
         blockedBy,
         machine: resolved.id,
         machineReason: resolved.reason,
@@ -440,9 +444,7 @@ function createHandlers(): CommandHandlers {
       };
     },
     panel_req_set_status: async ({ reqId, status, note }) => {
-      const res = await setRequirementStatus({ reqId, status, note, configUrl: getConfig().panelUrl });
-      if (res.ok) invalidateRequirementStatusFlow(reqId);
-      return res;
+      return await setRequirementStatus({ reqId, status, note, configUrl: getConfig().panelUrl });
     },
     // 发版冻结（REQ-410）：标题栏读/切 Panel 的发版状态。
     panel_deploy_freeze_get: () => fetchDeployFreeze({ configUrl: getConfig().panelUrl }),

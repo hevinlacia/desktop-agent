@@ -8,6 +8,7 @@ import {
   normalizeReleaseAttachments,
   sessionRequirementIds,
   summarize,
+  summarizeBranchRepos,
   summarizeBranchScope,
   summarizeComplianceBranch,
 } from "./panel-client";
@@ -223,7 +224,14 @@ describe("summarizeComplianceBranch 规范分支名提取（DSH-REQ-482）", () 
 
 describe("fetchRequirementBranchNames（DSH-REQ-482）", () => {
   const base = { reqId: "WMS-REQ-435-x", configUrl: "http://hub.test" };
-  const regPayload = { scope: { repos: [{ branches: ["hevin.yang/feature/WMS-REQ-435-x"] }] } };
+  const regPayload = {
+    scope: {
+      repos: [
+        { repoName: "yl-cwhsea-wms-log-api", role: "后端", branches: ["hevin.yang/feature/WMS-REQ-435-x"] },
+        { repoName: "yl-cwhsea-wms-web", role: "前端", branches: ["hevin.yang/feature/WMS-REQ-435-x"] },
+      ],
+    },
+  };
 
   it("两端点都成功：返回登记分支唯一值 + 规范分支名", async () => {
     const res = await fetchRequirementBranchNames({
@@ -243,6 +251,10 @@ describe("fetchRequirementBranchNames（DSH-REQ-482）", () => {
       hubUrl: "http://hub.test",
       reqId: "WMS-REQ-435-x",
       reqBranches: ["hevin.yang/feature/WMS-REQ-435-x"],
+      repos: [
+        { repoName: "yl-cwhsea-wms-log-api", role: "后端" },
+        { repoName: "yl-cwhsea-wms-web", role: "前端" },
+      ],
       complianceBranch: "feature/1348467-xxx",
       complianceNote: undefined,
       error: undefined,
@@ -260,6 +272,7 @@ describe("fetchRequirementBranchNames（DSH-REQ-482）", () => {
     });
     expect(res.ok).toBe(true);
     expect(res.reqBranches).toEqual(["hevin.yang/feature/WMS-REQ-435-x"]);
+    expect(res.repos).toHaveLength(2);
     expect(res.complianceBranch).toBeNull();
     expect(res.complianceNote).toBe("需求尚未绑定 ONES 且未传入 ones 文本");
   });
@@ -272,6 +285,7 @@ describe("fetchRequirementBranchNames（DSH-REQ-482）", () => {
     });
     expect(res.ok).toBe(true);
     expect(res.reqBranches).toEqual([]);
+    expect(res.repos).toEqual([]);
     expect(res.complianceBranch).toBe("feature/1-a");
   });
 
@@ -315,5 +329,26 @@ describe("fetchRequirementBranchNames（DSH-REQ-482）", () => {
     expect(res.error).toBe("down");
     expect(res.reqBranches).toEqual([]);
     expect(res.complianceBranch).toBeNull();
+  });
+});
+
+describe("summarizeBranchRepos 涉及仓库提取（DSH-REQ-484）", () => {
+  it("按 repoName 去重保留首个 role；脏行丢弃；非登记结构返回空", () => {
+    const payload = {
+      scope: {
+        repos: [
+          { repoName: "a", role: "后端", branches: ["x"] },
+          { repoName: "a", role: "前端" },
+          { repoName: "  b  ", role: "  " },
+          { repoName: "" },
+          42,
+          { branches: ["no-name"] },
+        ],
+      },
+    };
+    expect(summarizeBranchRepos(payload)).toEqual([{ repoName: "a", role: "后端" }, { repoName: "b" }]);
+    expect(summarizeBranchRepos({ scope: { repos: [] } })).toEqual([]);
+    expect(summarizeBranchRepos({})).toEqual([]);
+    expect(summarizeBranchRepos(null)).toEqual([]);
   });
 });

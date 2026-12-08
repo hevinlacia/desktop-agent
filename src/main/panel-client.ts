@@ -19,6 +19,7 @@ import type {
   PanelRequirementBundle,
   PanelProjectRequirementBundle,
   PanelRequirementBranchNames,
+  PanelRequirementRepoRef,
 } from "../shared/protocol";
 import { matchProjectForPath } from "../shared/projectMatch";
 
@@ -720,6 +721,23 @@ export function summarizeBranchScope(payload: unknown): string[] {
 }
 
 /**
+ * 从 branch-registration 响应提取涉及的仓库（按 repoName 去重保留首个 role）。纯函数，便于单测。
+ * DSH-REQ-484：卡片上展示「这个需求动了哪些仓」，点击仓库名可复制。
+ */
+export function summarizeBranchRepos(payload: unknown): PanelRequirementRepoRef[] {
+  if (!isRecord(payload) || !isRecord(payload.scope) || !Array.isArray(payload.scope.repos)) return [];
+  const seen = new Map<string, string | undefined>();
+  for (const repo of payload.scope.repos) {
+    if (!isRecord(repo)) continue;
+    const name = typeof repo.repoName === "string" ? repo.repoName.trim() : "";
+    if (!name || seen.has(name)) continue;
+    const role = typeof repo.role === "string" && repo.role.trim() ? repo.role.trim() : undefined;
+    seen.set(name, role);
+  }
+  return [...seen.entries()].map(([repoName, role]) => (role ? { repoName, role } : { repoName }));
+}
+
+/**
  * 从 compliance-branch/preview 200 响应提取公司规范分支名。纯函数，便于单测。
  * branchName 缺失 = 命名规则未配置（预览端点此时不阻塞，只在 create 才报错）。
  */
@@ -764,6 +782,7 @@ export async function fetchRequirementBranchNames(opts: {
   const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const candidates = candidateHubUrls(opts.configUrl);
   let reqBranches: string[] | null = null;
+  let repos: PanelRequirementRepoRef[] | null = null;
   let complianceBranch: string | null = null;
   let complianceNote: string | undefined;
   let usedHubUrl: string | undefined;
@@ -778,6 +797,7 @@ export async function fetchRequirementBranchNames(opts: {
         )
           .then((payload) => {
             reqBranches = summarizeBranchScope(payload);
+            repos = summarizeBranchRepos(payload);
             usedHubUrl = hubUrl;
           })
           .catch((err: unknown) => {
@@ -820,6 +840,7 @@ export async function fetchRequirementBranchNames(opts: {
     hubUrl: usedHubUrl ?? candidates[candidates.length - 1] ?? "",
     reqId: opts.reqId,
     reqBranches: reqBranches ?? [],
+    repos: repos ?? [],
     complianceBranch,
     complianceNote,
     error: ok ? undefined : lastError,

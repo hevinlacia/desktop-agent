@@ -1,0 +1,27 @@
+.agents/skills/desktop-agent-verify/scripts/list-instances.sh
+  d8dfd176564d64f5 1-76
+.agents/skills/desktop-agent-verify/scripts/lib-instances.sh
+  d8dfd176564d64f5 1-99,117-138
+.agents/skills/desktop-agent-verify/scripts/stop-isolated.sh
+  d8dfd176564d64f5 2,4-11,14-17,20,24-34,39-42,45-50,52-59,61-64,71-73,84,86,88,91,94,104-106,108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "f7ace07aaf84317d785540f4adde45e44d66b79e",
+  "prompts": {
+    "d8dfd176564d64f5": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25360-0403-70d4-bc76-d9fa5be0b3e6",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 453,
+      "total_deletions": 221,
+      "accepted_lines": 238,
+      "overriden_lines": 17
+    }
+  }
+}

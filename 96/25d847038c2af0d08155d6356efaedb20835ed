@@ -1,0 +1,56 @@
+src/agent/host.ts
+  b6b30cd9649a0b46 61-70,160,536,705-707,751-752,759,761-767,857,2454,2464
+src/renderer/components/layout/Sidebar.tsx
+  b6b30cd9649a0b46 361,363-375
+src/main/index.ts
+  b6b30cd9649a0b46 308-309,585,592-597,665
+src/shared/bridge.ts
+  b6b30cd9649a0b46 154
+src/shared/config.ts
+  b6b30cd9649a0b46 17-18,42,79,82
+src/shared/protocol.ts
+  b6b30cd9649a0b46 468,470-472
+src/agent/sessionPool.test.ts
+  b6b30cd9649a0b46 2-10,158-262
+src/main/agentProcess.ts
+  b6b30cd9649a0b46 300-301
+src/agent/sessionPool.ts
+  b6b30cd9649a0b46 5-6,8-9,24,29-38,40-52,57-58,63,66-67,69-71,73-74,93,98,120-125
+src/shared/config.test.ts
+  b6b30cd9649a0b46 75,79,97,99-106
+src/shared/agentIpc.ts
+  b6b30cd9649a0b46 30,82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "9625d847038c2af0d08155d6356efaedb20835ed",
+  "prompts": {
+    "b6b30cd9649a0b46": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25454-e875-711b-969e-e5aa1ce5cf7b",
+        "model": "low-model-auto"
+      },
+      "human_author": null,
+      "messages": [],
+      "total_additions": 0,
+      "total_deletions": 0,
+      "accepted_lines": 152,
+      "overriden_lines": 18
+    },
+    "c04f6749799fc2e8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25470-4044-711b-969e-e5b2cd3f2f56",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 251,
+      "total_deletions": 21,
+      "accepted_lines": 230,
+      "overriden_lines": 0
+    }
+  }
+}

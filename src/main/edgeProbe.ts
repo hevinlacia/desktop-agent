@@ -13,6 +13,7 @@
  */
 import type { PanelEdgeProbeArgs, PanelEdgeProbeResult } from "../shared/protocol";
 import { noteHubResponse } from "./hubTraffic";
+import { hubFetch } from "./hubFetch";
 
 /** 延迟探测超时：内网/隧道都远小于这个值，超了就当这条链路不可用。 */
 export const LATENCY_TIMEOUT_MS = 5_000;
@@ -46,7 +47,7 @@ async function fetchWithTimeout(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = performance.now();
   try {
-    const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
+    const res = await hubFetch(url, { signal: controller.signal, cache: "no-store" });
     return { res, ms: performance.now() - started };
   } catch {
     return null;

@@ -165,6 +165,23 @@ session 对象会换成另一个文件。踩过的两个坑：
 展示层把 Panel 给的每仓库整段 unified diff 按文件切开（`renderer/lib/diff.ts`），
 逐行标增/删/上下文上色；Panel 截断过的 diff 会显式提示去 Panel 看全文。
 
+## hub 网络出口（HTTP/3，DSK-REQ-486）
+
+主进程访问 Agent Panel 一律走 `src/main/hubFetch.ts` 的 `hubFetch`，不要直接用全局 `fetch`：
+
+- 全局 `fetch` 是 Node 内置 undici，只有 HTTP/1.1 + HTTP/2，**没有 h3 客户端**（Electron 45 内嵌
+  Node 24.22，`node:quic` 不存在）。
+- `hubFetch` 走 Electron `net` 模块（Chromium 网络栈）：Caddy 通告 `alt-svc: h3` 后自动升级
+  HTTP/3，UDP 不通时 Chromium 自己回落 h2/h1.1 —— 不需要侧车进程 / curl / node addon。
+- 默认带 `cache: "no-store"`：hub 响应没有 `Cache-Control`，不显式绕开会命中 Chromium 的启发式
+  缓存，需求数据可能读到旧值。
+- 行为差异（预期内）：Chromium 会走系统代理、用自己的 DNS 与连接池。
+- **取证坑**：Electron 的 `httpVersion` 对 h3 响应也报 `1.1`（`Response` 上还是 `undefined`），
+  不能拿它证明协议。证明只能靠 `--log-net-log=<file>` 看 `QUIC_SESSION` /
+  `HTTP3_HEADERS_DECODED`，或看 hub 侧 Caddy 访问日志的 proto。
+- `DESKTOP_AGENT_HUB_FETCH=node` 可退回 undici 出口，只用于 A/B 对比与排障。
+- `cmdqClient`（worker 本机 `127.0.0.1:7332`）仍用全局 fetch：本地明文 HTTP，没有协商空间。
+
 ## 远程接管（serve / remote）
 
 一台机器跑 Agent，另一台机器只做界面。**工具、文件、会话都留在 serve 那台**，远程端拿到的

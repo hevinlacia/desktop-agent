@@ -297,8 +297,8 @@ export class AgentProcess {
   }
 
   /** 调整会话常驻池参数（设置页保存后推送，不重启 Agent）。 */
-  setPoolConfig(poolSize: number, idleSuspendMs: number, idleExemptFiles: string[] = []) {
-    return this.send<void>((id) => ({ id, cmd: "setPoolConfig", poolSize, idleSuspendMs, idleExemptFiles }));
+  setPoolConfig(poolSize: number, idleSuspendMs: number, idleExemptFiles: string[] = [], hotPoolSize = 0) {
+    return this.send<void>((id) => ({ id, cmd: "setPoolConfig", poolSize, hotPoolSize, idleSuspendMs, idleExemptFiles }));
   }
 
   /** 同步 super agent 映射（REQ-443）：宿主靠它判定某会话是不是 super agent。 */

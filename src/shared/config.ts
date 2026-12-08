@@ -14,6 +14,8 @@ export const DEFAULT_SERVE_PORT = 7676;
 
 export const DEFAULT_SESSION_POOL_SIZE = 10;
 export const DEFAULT_SESSION_IDLE_SUSPEND_MINUTES = 10;
+/** 热池名额默认 0 = 关闭：热池会话永不闲置回收，开了就是常驻内存，让用户显式开启。 */
+export const DEFAULT_SESSION_HOT_POOL_SIZE = 0;
 export const MAX_SESSION_POOL_SIZE = 50;
 
 export function defaultConfig(homeDir: string): AppConfig {
@@ -37,6 +39,7 @@ export function defaultConfig(homeDir: string): AppConfig {
     groupLastSession: {},
     sessionPoolSize: DEFAULT_SESSION_POOL_SIZE,
     sessionIdleSuspendMinutes: DEFAULT_SESSION_IDLE_SUSPEND_MINUTES,
+    sessionHotPoolSize: DEFAULT_SESSION_HOT_POOL_SIZE,
     serve: { enabled: false, host: DEFAULT_SERVE_HOST, port: DEFAULT_SERVE_PORT, token: "" },
     remote: null,
   };
@@ -73,9 +76,10 @@ export function resolveConfig(raw: unknown, homeDir: string): AppConfig {
     // 分组上次激活会话（DSH-REQ-475）：groupId → 会话路径；白名单登记——漏了会被这里丢字段，
     // 写盘后读回即丢，记忆永远不生效。
     groupLastSession: stringMap(raw.groupLastSession),
-    // 池大小夹到 [1, 50]；闲置分钟允许 0（= 不挂起），上限 24h 够用了
+    // 池大小夹到 [1, 50]；闲置分钟允许 0（= 不挂起），上限 24h 够用了；热池名额 0..50（0 = 关闭）
     sessionPoolSize: num(raw.sessionPoolSize, d.sessionPoolSize, 1, MAX_SESSION_POOL_SIZE),
     sessionIdleSuspendMinutes: num(raw.sessionIdleSuspendMinutes, d.sessionIdleSuspendMinutes, 0, 1440),
+    sessionHotPoolSize: num(raw.sessionHotPoolSize, d.sessionHotPoolSize, 0, MAX_SESSION_POOL_SIZE),
     serve: serveConfig(raw.serve, d.serve),
     remote: remoteConfig(raw.remote),
   };

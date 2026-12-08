@@ -151,7 +151,7 @@ export interface CommandIO {
   agent_set_model: { args: { provider: string; modelId: string; persist?: boolean }; result: void };
   agent_set_thinking_level: { args: { level: string }; result: void };
   /** 调整会话常驻池参数（设置页保存后主进程推送，不重启 Agent）。 */
-  agent_set_pool_config: { args: { poolSize: number; idleSuspendMs: number }; result: void };
+  agent_set_pool_config: { args: { poolSize: number; hotPoolSize: number; idleSuspendMs: number }; result: void };
   /** 同步分组 super agent 映射（REQ-443）：新建/清除后让宿主重新判定身份。 */
   agent_set_super_agents: { args: { superAgents: Record<string, string> }; result: void };
   /** 在分组目录新建 super agent 会话（REQ-443），返回新会话文件供持久化映射。 */

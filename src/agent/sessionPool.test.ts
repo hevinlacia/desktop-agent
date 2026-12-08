@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
+import {
+  clampHotPoolSize,
+  mergeNameIndexRows,
+  pageSlice,
+  pickEvict,
+  pickHot,
+  pickIdle,
+  type PoolEntryState,
+} from "./sessionPool";
 
 function entry(lastUsedAt: number, busy = false): PoolEntryState {
   return { lastUsedAt, busy };
@@ -145,5 +153,112 @@ describe("super agent 持有的会话（REQ-443 held）", () => {
     ]);
     expect(pickIdle(entries, null, 1_000_000, 1000)).toEqual(["idle"]);
     expect(pickIdle(new Map([["held", held(0)]]), null, 1_000_000, 1000)).toEqual([]);
+  });
+});
+
+describe("热池排名 pickHot（DSH-REQ-483 冷热分层）", () => {
+  const sup = (lastUsedAt: number, busy = false): PoolEntryState => ({ lastUsedAt, busy, super: true });
+
+  it("super 优先占热池，同级内按最近使用排序", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["normal-new", entry(3000)],
+      ["super-old", sup(100)],
+      ["normal-old", entry(2000)],
+      ["super-new", sup(2000)],
+    ]);
+    expect(pickHot(entries, 2)).toEqual(new Set(["super-new", "super-old"]));
+    expect(pickHot(entries, 3)).toEqual(new Set(["super-new", "super-old", "normal-new"]));
+  });
+
+  it("没有 super 时纯 LRU 排名；名额多于会话数时全入热池", () => {
+    const entries = new Map<string, PoolEntryState>([["a", entry(100)], ["b", entry(200)]]);
+    expect(pickHot(entries, 1)).toEqual(new Set(["b"]));
+    expect(pickHot(entries, 5)).toEqual(new Set(["a", "b"]));
+  });
+
+  it("hotSize <= 0 返回空集（关闭）；空池返回空集", () => {
+    const entries = new Map<string, PoolEntryState>([["a", sup(0)]]);
+    expect(pickHot(entries, 0)).toEqual(new Set());
+    expect(pickHot(entries, -3)).toEqual(new Set());
+    expect(pickHot(new Map(), 3)).toEqual(new Set());
+  });
+});
+
+describe("容量驱逐与热池（DSH-REQ-483）", () => {
+  const sup = (lastUsedAt: number, busy = false): PoolEntryState => ({ lastUsedAt, busy, super: true });
+
+  it("热池成员不被直接驱逐：唯一可驱逐的是热池成员时返回 null（暂时超员）", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["super-hot", sup(100)], // 热池成员：本身可驱逐但被热池保护
+      ["normal-busy", entry(900, true)], // 冷池但忙，杀不得
+    ]);
+    const hot = pickHot(entries, 1);
+    expect(hot).toEqual(new Set(["super-hot"]));
+    expect(pickEvict(entries, null, hot)).toBeNull();
+  });
+
+  it("掉出热池的会话立即变得可驱逐（降级即进冷池规则）", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["super-new", sup(900)],
+      ["super-old", sup(100)], // hotSize=1 时掉出排名，降级冷池
+    ]);
+    const hot = pickHot(entries, 1);
+    expect(hot).toEqual(new Set(["super-new"]));
+    expect(pickEvict(entries, null, hot)).toBe("super-old");
+  });
+
+  it("驱逐排序：普通会话先走，同级里最近没用过的先走", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["super-old", sup(100)],
+      ["normal-older", entry(200)],
+      ["normal-newer", entry(300)],
+    ]);
+    // hotSize=1：super-old 独占热池；冷池里普通会话按 LRU 驱逐
+    const hot = pickHot(entries, 1);
+    expect(pickEvict(entries, null, hot)).toBe("normal-older");
+    // normal-older 被驱逐后，下一个还是冷池里最久未用的
+    const rest = new Map([...entries].filter(([k]) => k !== "normal-older"));
+    expect(pickEvict(rest, null, hot)).toBe("normal-newer");
+  });
+
+  it("冷池里优先驱逐普通会话，super 冷池成员殿后", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["super-hot", sup(500)],
+      ["super-cold", sup(100)], // 掉出热池的 super，仍比普通会话晚驱逐
+      ["normal", entry(50)],
+    ]);
+    const hot = pickHot(entries, 1);
+    expect(hot).toEqual(new Set(["super-hot"]));
+    expect(pickEvict(entries, null, hot)).toBe("normal");
+  });
+
+  it("全是热池/忙/当前时返回 null（允许暂时超员）", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["a", entry(100)],
+      ["b", entry(200)],
+    ]);
+    expect(pickEvict(entries, null, pickHot(entries, 2))).toBeNull();
+  });
+
+  it("pickIdle：热池成员超时也不挂起（永不过期），冷池照常", () => {
+    const entries = new Map<string, PoolEntryState>([
+      ["hot", sup(0)],
+      ["cold", entry(100)],
+    ]);
+    const hot = pickHot(entries, 2);
+    expect(pickIdle(entries, null, 1_000_000, 5_000, new Set(), hot)).toEqual([]);
+    const hot1 = pickHot(entries, 1);
+    expect(pickIdle(entries, null, 1_000_000, 5_000, new Set(), hot1)).toEqual(["cold"]);
+  });
+});
+
+describe("clampHotPoolSize（DSH-REQ-483）", () => {
+  it("负数/非法回 0（关闭），正数夹到 ≤ poolSize", () => {
+    expect(clampHotPoolSize(0, 10)).toBe(0);
+    expect(clampHotPoolSize(-1, 10)).toBe(0);
+    expect(clampHotPoolSize(Number.NaN, 10)).toBe(0);
+    expect(clampHotPoolSize(3, 10)).toBe(3);
+    expect(clampHotPoolSize(20, 10)).toBe(10);
+    expect(clampHotPoolSize(3, 0)).toBe(0); // poolSize 非法（≤0）时热池直接关闭
   });
 });

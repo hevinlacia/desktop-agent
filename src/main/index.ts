@@ -9,8 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { AgentProcess } from "./agentProcess";
 import { remoteLink } from "./agentLink";
-import { startServe, type ServeHandle } from "./serve";
-import { generateToken } from "./serveProtocol";
+import { currentServe, restartServe, type ServeRuntimeDeps } from "./serve";
 import { configPath, getConfig, loadConfig, saveConfig } from "./config";
 import { legacyKWinWarning } from "./legacy";
 import { registerIpc, type CommandHandlers } from "./ipc";
@@ -26,6 +25,8 @@ import {
   setDeployFreeze,
   setPanelCmdqPool,
 } from "./panel-client";
+import { probeEdge } from "./edgeProbe";
+import { hubTrafficSummary } from "./hubTraffic";
 import {
   cancelCmdqTask,
   fetchCmdqPoolConfig,
@@ -39,6 +40,7 @@ import { listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTrans
 import {
   fetchGitBlame,
   fetchProjectRequirements,
+  fetchRequirementBranchNames,
   fetchRequirementDiff,
   fetchRequirementReleaseBundle,
   fetchRequirementReviewBundle,
@@ -71,8 +73,6 @@ import type { AppConfig } from "../shared/protocol";
 // 远程模式下不拉起本机子进程，而是连到对端的 serve 实例；两者只差一个传输工厂。
 let agent = new AgentProcess();
 let lastAgentStatus: AgentStatus | null = null;
-/** 本机 serve 句柄（未开启时为 null）。 */
-let serve: ServeHandle | null = null;
 /** 远程模式的目标描述（标题栏展示用）。 */
 let remoteInfo: { host: string; port: number } | null = null;
 
@@ -213,17 +213,17 @@ function wireAgentStreams(): void {
   });
   agent.onEvent.add((event) => {
     sendToRenderer(AGENT_EVENT_CHANNEL, event);
-    serve?.broadcast({ kind: "event", event });
+    currentServe()?.broadcast({ kind: "event", event });
   });
   agent.onLog.add((level, message) => {
     if (level === "error") console.error(`[agent] ${message}`);
     else if (level === "warn") console.warn(`[agent] ${message}`);
     else console.log(`[agent] ${message}`);
-    serve?.broadcast({ kind: "log", level, message });
+    currentServe()?.broadcast({ kind: "log", level, message });
   });
   agent.onStatus.add((status) => {
     lastAgentStatus = status;
-    serve?.broadcast({ kind: "status", status });
+    currentServe()?.broadcast({ kind: "status", status });
     if (status === "restarting") sendBootError("Agent 子进程意外退出，正在重启…");
     if (status === "crashed") {
       sendBootError("Agent 子进程反复崩溃，已停止自动重启。请退出应用后重试，并查看终端日志。");
@@ -232,45 +232,33 @@ function wireAgentStreams(): void {
 }
 
 /**
- * 启动 / 停止 serve（本机被远程接管）。
- * 开启条件：配置里 serve.enabled，或本次以 `--serve` 启动（远程模式下不提供 serve，避免中继成环）。
+ * serve 运行时依赖：转发命令到本机 agent，并把配置读写 / 报错交回宿主这一层。
+ * 每次启动现取——`agent` 会被远程模式换成 socket 实现，闭包里读当前值。
  */
-async function maybeStartServe(config: AppConfig, forceByFlag: boolean): Promise<void> {
-  const wanted = (config.serve.enabled || forceByFlag) && !config.remote;
-  if (!wanted) {
-    if (forceByFlag && config.remote) sendBootError("远程模式下不再提供 serve（避免连成环）");
-    return;
-  }
-  let token = config.serve.token;
-  if (!token) {
-    // 第一次开启：生成并写回配置，用户从配置里取到它填到另一端。
-    token = generateToken();
-    try {
+function serveDeps(): ServeRuntimeDeps {
+  return {
+    sendCommand: (payload) => agent.sendCommand(payload),
+    getConfig: () => getConfig(),
+    applyConfig: (next) => applyConfig(next),
+    log: (level, message) => {
+      if (level === "error") console.error(message);
+      else if (level === "warn") console.warn(message);
+      else console.log(message);
+    },
+    persistToken: (token) => {
       saveConfig({ ...getConfig(), serve: { ...getConfig().serve, token } });
       console.log(`[serve] 已生成访问 token 并写入配置：${configPath()}`);
-    } catch (err) {
-      sendBootError(`serve token 写入配置失败：${errorMessage(err)}`);
-      return;
-    }
-  }
-  try {
-    serve = await startServe(
-      {
-        sendCommand: (payload) => agent.sendCommand(payload),
-        getConfig: () => getConfig(),
-        applyConfig: (next) => applyConfig(next),
-        log: (level, message) => {
-          if (level === "error") console.error(message);
-          else if (level === "warn") console.warn(message);
-          else console.log(message);
-        },
-      },
-      { host: getConfig().serve.host, port: getConfig().serve.port, token },
-    );
-    console.log(`[serve] 监听 ${serve.host}:${serve.port}（远程客户端可用 token 接管本机 Agent）`);
-  } catch (err) {
-    sendBootError(`serve 启动失败（${getConfig().serve.host}:${getConfig().serve.port}）：${errorMessage(err)}`);
-  }
+    },
+    bootError: (message) => sendBootError(message),
+  };
+}
+
+/**
+ * 启动 / 停止 serve（本机被远程接管）。
+ * 具体语义全在 serve.ts 的 restartServe：先停再按配置起，远程模式下不提供 serve（避免成环）。
+ */
+async function maybeStartServe(config: AppConfig, forceByFlag: boolean): Promise<void> {
+  await restartServe(serveDeps(), config, { forceByFlag });
 }
 
 async function boot(): Promise<void> {
@@ -345,7 +333,8 @@ function createHandlers(): CommandHandlers {
     agent_fork_state: () => agent.forkState(),
     agent_new_session: (args) => agent.newSession(args?.cwd),
     agent_switch_session: ({ sessionPath }) => agent.switchSession(sessionPath),
-    agent_set_pool_config: ({ poolSize, idleSuspendMs }) => agent.setPoolConfig(poolSize, idleSuspendMs),
+    agent_set_pool_config: ({ poolSize, hotPoolSize, idleSuspendMs }) =>
+      agent.setPoolConfig(poolSize, idleSuspendMs, [], hotPoolSize),
     agent_set_super_agents: ({ superAgents }) => agent.setSuperAgents(superAgents),
     agent_new_super_agent: ({ cwd }) => agent.newSuperAgent(cwd),
     agent_set_super_config: ({ superAgent }) => agent.setSuperConfig(superAgent),
@@ -390,18 +379,24 @@ function createHandlers(): CommandHandlers {
     // 远程模式下配置归对端（分组路径、cwd 都是对端的路径，本地那份没意义）。
     config_get: () => (agent.isRemote() ? remoteConfigGet() : getConfig()),
     config_set: ({ config }) => (agent.isRemote() ? remoteConfigSet(config) : applyConfig(config)),
-    link_info: () => ({
-      mode: remoteInfo ? ("remote" as const) : ("local" as const),
-      ...(remoteInfo ? { host: remoteInfo.host, port: remoteInfo.port } : {}),
-      serving: Boolean(serve),
-      ...(serve ? { serveHost: serve.host, servePort: serve.port } : {}),
-    }),
+    link_info: () => {
+      const serve = currentServe();
+      return {
+        mode: remoteInfo ? ("remote" as const) : ("local" as const),
+        ...(remoteInfo ? { host: remoteInfo.host, port: remoteInfo.port } : {}),
+        serving: Boolean(serve),
+        ...(serve ? { serveHost: serve.host, servePort: serve.port } : {}),
+      };
+    },
     // 右侧需求栏：只读 Agent Panel，失败降级为可展示的 error（不抛）。
     panel_requirements: ({ sessionId }) =>
       fetchSessionRequirements({ sessionId, configUrl: getConfig().panelUrl }),
     // 项目（分组）需求池（REQ-394）：不打开网页也能看该项目的需求列表。
     panel_project_requirements: ({ path, project }) =>
       fetchProjectRequirements({ path, project, configUrl: getConfig().panelUrl }),
+    // 需求分支名（DSH-REQ-482）：点编号弹卡片复制用，纯读。
+    panel_req_branch_names: ({ reqId }) =>
+      fetchRequirementBranchNames({ reqId, configUrl: getConfig().panelUrl }),
     // 命令队列（REQ-402）：侧栏「队列」视图读 worker 的任务列表与输出尾部。
     cmdq_list: () => listCmdqTasks(),
     cmdq_output: ({ path, maxBytes }) => readCmdqOutput({ path, maxBytes }),
@@ -541,6 +536,9 @@ function createHandlers(): CommandHandlers {
     panel_requirement_release: ({ reqId }) =>
       fetchRequirementReleaseBundle({ reqId, configUrl: getConfig().panelUrl }),
     dialog_pick_directory: ({ defaultPath }) => pickDirectory(defaultPath),
+    // edge 节点轻量探测（REQ-472）：渲染进程直连 hub 会撞 CSP/CORS，网络统一在主进程做。
+    panel_edge_probe: (args) => probeEdge(args),
+    panel_traffic: () => hubTrafficSummary(),
   };
 }
 
@@ -605,6 +603,22 @@ function applyConfig(next: AppConfig): AppConfig {
     applyWindowSize();
   }
 
+  // 本机 serve 设置变化（REQ-474）：地址/端口/token/开关任一改动都要重绑，不然新 token 要重启才生效。
+  // 延时一拍再重绑：config-set 可能就是远程客户端发来的，先让对方收到回复，再断开旧连接。
+  if (
+    saved.serve.enabled !== prev.serve.enabled ||
+    saved.serve.host !== prev.serve.host ||
+    saved.serve.port !== prev.serve.port ||
+    saved.serve.token !== prev.serve.token
+  ) {
+    // 远程配置变化也会影响 serve（成环守卫），但 restartServe 内部会重新判断，这里只负责触发。
+    setTimeout(() => {
+      void maybeStartServe(saved, false).catch((err: unknown) =>
+        sendBootError(`serve 重绑失败：${errorMessage(err)}`),
+      );
+    }, 0);
+  }
+
   if (saved.cwd !== prev.cwd || saved.persistSession !== prev.persistSession || saved.extensions !== prev.extensions) {
     // 这三项是子进程的启动参数，只能重启。期间发来的请求会等新进程就绪。
     sendToRenderer(AGENT_RESET_CHANNEL, { sessionFile: null });
@@ -617,13 +631,19 @@ function applyConfig(next: AppConfig): AppConfig {
     return saved;
   } else if (
     saved.sessionPoolSize !== prev.sessionPoolSize ||
+    saved.sessionHotPoolSize !== prev.sessionHotPoolSize ||
     saved.sessionIdleSuspendMinutes !== prev.sessionIdleSuspendMinutes ||
     JSON.stringify(exemptSessionFiles(saved)) !== JSON.stringify(exemptSessionFiles(prev))
   ) {
-    // 池参数热生效（REQ-346）：不需要重启，直接推给 Agent 子进程。
+    // 池参数热生效（REQ-346/DSH-REQ-483）：不需要重启，直接推给 Agent 子进程。
     // 豁免集变化也热推（REQ-352）：分组开关会话会改变各组默认会话。
     void agent
-      .setPoolConfig(saved.sessionPoolSize, saved.sessionIdleSuspendMinutes * 60_000, exemptSessionFiles(saved))
+      .setPoolConfig(
+        saved.sessionPoolSize,
+        saved.sessionIdleSuspendMinutes * 60_000,
+        exemptSessionFiles(saved),
+        saved.sessionHotPoolSize,
+      )
       .catch((err: unknown) => sendBootError(`会话池参数下发失败：${errorMessage(err)}`));
   }
   // super agent 运行参数变化（REQ-443 P2）：巡检定时器与并发上限即时生效。
@@ -691,6 +711,7 @@ function agentOptions(cfg: AppConfig): AgentInitOptions {
     persistSession,
     extensions: cfg.extensions,
     sessionPoolSize: cfg.sessionPoolSize,
+    sessionHotPoolSize: cfg.sessionHotPoolSize,
     sessionIdleSuspendMs: cfg.sessionIdleSuspendMinutes * 60_000,
     sessionIdleExemptFiles: exemptSessionFiles(cfg),
     superAgents: cfg.superAgents ?? {},

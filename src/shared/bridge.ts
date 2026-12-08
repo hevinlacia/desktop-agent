@@ -14,6 +14,9 @@ import type {
   PanelReleaseBundle,
   PanelRequirementBundle,
   PanelProjectRequirementBundle,
+  PanelEdgeProbeArgs,
+  PanelEdgeProbeResult,
+  HubTrafficSummary,
   SubagentViewBundle,
   PanelReviewBundle,
   PromptOutcome,
@@ -105,6 +108,7 @@ export const COMMANDS = [
   "panel_requirements",
   "panel_project_requirements",
   "panel_req_status_flow",
+  "panel_req_branch_names",
   "panel_req_set_status",
   "panel_deploy_freeze_get",
   "panel_deploy_freeze_set",
@@ -120,6 +124,10 @@ export const COMMANDS = [
   "panel_requirement_diff_generate",
   "panel_requirement_review",
   "panel_requirement_release",
+  // edge 节点轻量探测（REQ-472）：渲染层直连 hub 撞 CSP/CORS，探测下沉主进程
+  "panel_edge_probe",
+  // 右下角真实流量汇总（主进程 hub 出口打点，替代已移除的合成测速）
+  "panel_traffic",
 ] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
@@ -152,7 +160,7 @@ export interface CommandIO {
   agent_set_model: { args: { provider: string; modelId: string; persist?: boolean }; result: void };
   agent_set_thinking_level: { args: { level: string }; result: void };
   /** 调整会话常驻池参数（设置页保存后主进程推送，不重启 Agent）。 */
-  agent_set_pool_config: { args: { poolSize: number; idleSuspendMs: number }; result: void };
+  agent_set_pool_config: { args: { poolSize: number; hotPoolSize: number; idleSuspendMs: number }; result: void };
   /** 同步分组 super agent 映射（REQ-443）：新建/清除后让宿主重新判定身份。 */
   agent_set_super_agents: { args: { superAgents: Record<string, string> }; result: void };
   /** 在分组目录新建 super agent 会话（REQ-443），返回新会话文件供持久化映射。 */
@@ -237,6 +245,8 @@ export interface CommandIO {
   };
   /** 需求状态切换（REQ-415）：读状态流 + 写状态。 */
   panel_req_status_flow: { args: { reqId: string }; result: import("./protocol").RequirementStatusFlowState };
+  /** 需求分支名（DSH-REQ-482）：round1 登记分支唯一值 + hub 计算的公司规范分支名，纯读。 */
+  panel_req_branch_names: { args: { reqId: string }; result: import("./protocol").PanelRequirementBranchNames };
   panel_req_set_status: {
     args: { reqId: string; status: string; note?: string };
     result: import("./protocol").RequirementStatusSetResult;
@@ -263,6 +273,12 @@ export interface CommandIO {
   panel_requirement_diff_generate: { args: { reqId: string; round: number }; result: PanelDiffBundle };
   panel_requirement_review: { args: { reqId: string }; result: PanelReviewBundle };
   panel_requirement_release: { args: { reqId: string }; result: PanelReleaseBundle };
+  /**
+   * edge 节点轻量探测（REQ-472）：延迟（/health 首字节）与下载速度（SPA asset）。
+   * 失败以 `{ok:false,error}` 作为**返回值**带回（不是抛错），渲染层据此保留上一次数值。
+   */
+  panel_edge_probe: { args: PanelEdgeProbeArgs; result: PanelEdgeProbeResult };
+  panel_traffic: { args: null; result: HubTrafficSummary };
 }
 
 /** 命令的统一返回：成功带 data，失败带可直接展示给用户的 error。 */

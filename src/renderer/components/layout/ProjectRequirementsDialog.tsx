@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ClipboardList, ExternalLink, FileDiff, Loader2, RefreshCw, Search } from "lucide-react";
 import type { PanelProjectRequirementBundle, PanelRequirement } from "@shared/protocol";
 import { agentClient } from "@/services/agentClient";
@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { requirementPageUrl } from "@/lib/reqPanel";
 import { formatUpdated, statusClass } from "./RequirementPanel";
 import { ReqStatusPicker } from "./ReqStatusPicker";
+import { ReqBranchCard } from "./ReqBranchCard";
 
 /**
  * 项目需求列表（REQ-460）：把「这个分组目录所属项目的全部需求」铺在主对话区。
@@ -36,6 +37,8 @@ export function ProjectRequirementsDialog() {
   const [visible, setVisible] = useState(PAGE_SIZE);
   /** 状态切换弹窗（复用 REQ-415 的 ReqStatusPicker，DSH-REQ-465）：`{reqId, current}` 非空即打开。 */
   const [statusPicker, setStatusPicker] = useState<{ reqId: string; current: string } | null>(null);
+  /** 分支名卡片（DSH-REQ-482）：点编号弹出，复制需求分支 / 公司规范分支。 */
+  const [branchCard, setBranchCard] = useState<{ reqId: string; title: string } | null>(null);
   const path = view?.path ?? "";
 
   const load = useMemo(
@@ -67,11 +70,24 @@ export function ProjectRequirementsDialog() {
   // Esc 关闭（捕获阶段：别让输入框/全局快捷键先吃掉）。
   // 只在弹窗打开时注册：组件常驻挂载，无条件注册会把全局每一次 Esc 都吞掉
   // （DSH-REQ-463 实测：差异查找条的 Esc 关闭被这里拦截，永远收不到）。
+  // 有子弹窗打开时 Esc 先关子弹窗（ref 同步最新状态，免重新注册监听）。
+  const statusPickerRef = useRef(statusPicker);
+  statusPickerRef.current = statusPicker;
+  const branchCardRef = useRef(branchCard);
+  branchCardRef.current = branchCard;
   useEffect(() => {
     if (!view) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
+        if (branchCardRef.current) {
+          setBranchCard(null);
+          return;
+        }
+        if (statusPickerRef.current) {
+          setStatusPicker(null);
+          return;
+        }
         close();
       }
     };
@@ -196,6 +212,7 @@ export function ProjectRequirementsDialog() {
             req={req}
             hubUrl={hubUrl}
             onPickStatus={() => setStatusPicker({ reqId: req.id, current: req.status })}
+            onShowBranches={() => setBranchCard({ reqId: req.id, title: req.title })}
             onDiff={() => {
               // 差异视图也在主区：先收掉本视图，别互相盖住。
               close();
@@ -237,6 +254,16 @@ export function ProjectRequirementsDialog() {
                 : prev,
             );
           }}
+        />
+      )}
+
+      {/* 分支名卡片（DSH-REQ-482）：点编号弹出，三行各带复制，长名字能看全。 */}
+      {branchCard && (
+        <ReqBranchCard
+          zClass="z-[60]"
+          reqId={branchCard.reqId}
+          title={branchCard.title}
+          onClose={() => setBranchCard(null)}
         />
       )}
 
@@ -285,12 +312,15 @@ function Row({
   hubUrl,
   onDiff,
   onPickStatus,
+  onShowBranches,
 }: {
   req: PanelRequirement;
   hubUrl: string;
   onDiff: () => void;
   /** 点状态徽标 → 打开状态切换弹窗（REQ-415 弹窗复用，DSH-REQ-465）。 */
   onPickStatus: () => void;
+  /** 点编号 → 打开分支名卡片（DSH-REQ-482）：复制编号 / 需求分支 / 公司规范分支。 */
+  onShowBranches: () => void;
 }) {
   const url = requirementPageUrl(hubUrl, req.id);
   return (
@@ -313,8 +343,8 @@ function Row({
       </button>
       <span
         role="button"
-        title={`点击复制编号 ${req.id}`}
-        onClick={() => void navigator.clipboard?.writeText(req.id).catch(() => undefined)}
+        title="点击查看 / 复制：编号、需求分支、公司规范分支"
+        onClick={onShowBranches}
         className="w-40 shrink-0 cursor-pointer truncate font-mono text-[10.5px] text-accent hover:underline"
       >
         {req.id}

@@ -129,6 +129,11 @@ session 对象会换成另一个文件。踩过的两个坑：
    `injectIntoSession` 注入；**编排者忙也消费这次触发**（写 lastRunAt 作废，不排队堆积）。增删改走
    `schedule_list/set/remove` 工具（只有编排者注入），写回经 `superSchedulesChanged` 消息由主进程
    落 config（SSOT），重启不重跑。消息来源标 `schedule`，渲染成「定时任务」。
+9. **编排者提示词**：super 会话经 `resourceLoaderOptions.appendSystemPrompt` 注入
+   `~/.pi/agent/orchestrators/base.md` + 按分组目录名小写匹配的 `<role>-orchestrator.md`
+   （与终端 `--append-system-prompt` 同一套文件，真源 store `asset:global/pi-orchestrators`）；
+   普通会话不注入，角色文件无匹配时只注入 base。解析纯函数在 `orchestrator-prompts.ts`——
+   只返回**存在的**文件路径（SDK 会把不存在的路径当字面文本注入）。
 
 为什么定时任务不走 cmdq：cmdq 的 wake 链路按 `session_id` 认领、30 分钟无人认领即清理、interrupt
 语义面向打断——都是「单次长命令终态唤醒」的一次性语义，没有「每 N 分钟重复」概念，伪造 sessionId
@@ -186,9 +191,14 @@ serve 侧（`src/main/serve.ts`）**只做转发**：命令原样交给本机 `A
   （常量时间比较），单帧超过 64MB 直接断开。默认只绑 `127.0.0.1`，要对端可达必须显式改成
   Tailscale IP 或 `0.0.0.0`。加密交给承载网络（Tailscale/WireGuard），不自己上 TLS。
 - **不成环**：远程模式下不提供 serve。
+- **生命周期跟配置走**：句柄归 `serve.ts`（`currentServe()`），`restartServe()` 是唯一的启动入口——
+  boot 与「保存设置」走同一条路径。改开关 / 地址 / 端口 / token 保存后即时重绑（旧的监听与
+  已建连接一起断掉），不用重启应用。鉴权失败也会先回一帧 `{kind:"auth", ok:false, error}` 再断开，
+  客户端能直接说「token 不匹配」，而不是只看到连接被重置。
 
-开启方式：一端在设置里勾「本机 serve」并填监听地址（token 留空则首次启动自动生成并写回配置），
-另一端在设置里填对端地址与同一个 token，重启应用生效。
+开启方式：一端在设置里勾「本机 serve」并填监听地址（token 留空则首次启动自动生成并写回配置，
+点「重新生成」当场换一个随机 token，保存即生效），另一端在设置里填对端地址与同一个 token，
+重启应用生效（连接在启动时建立）。
 
 ## 模型切换
 

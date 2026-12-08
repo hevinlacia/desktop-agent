@@ -521,6 +521,11 @@ export interface AppConfig {
   sessionPoolSize: number;
   /** 闲置挂起分钟数：池内会话超过这个时长未使用就释放运行时（0 = 不挂起）。回切走一次冷加载。 */
   sessionIdleSuspendMinutes: number;
+  /**
+   * 热池名额（DSH-REQ-483）：池内按「优先级（super > 普通）+ 最近使用」排名的前 N 名免闲置挂起，
+   * 永不过期；掉出排名自动降级为冷池成员。0 = 关闭（兼容旧行为）。
+   */
+  sessionHotPoolSize: number;
 }
 
 /** 会话分组：一个工作目录。 */
@@ -779,6 +784,29 @@ export interface SubagentViewBundle {
 }
 
 /** 项目（分组）需求池（REQ-394）：右侧栏在「项目」模式下用它渲染整组需求。 */
+/** 需求分支登记涉及的一个仓库（branches.json scope.repos，DSH-REQ-484）。 */
+export interface PanelRequirementRepoRef {
+  repoName: string;
+  /** 登记角色（后端/前端/PDA…），可能缺省。 */
+  role?: string;
+}
+
+/** 需求分支名查询（DSH-REQ-482）：点编号弹卡片复制需求分支 / 公司规范分支用。 */
+export interface PanelRequirementBranchNames {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  /** 需求分支（round 1 登记 branches.json 全部仓分支唯一值，升序）；空数组 = 未登记。 */
+  reqBranches: string[];
+  /** 涉及的代码仓库（登记 repos 去重，DSH-REQ-484）；空数组 = 未登记。 */
+  repos: PanelRequirementRepoRef[];
+  /** 公司规范分支名（hub 由 ONES 绑定 + adapter 命名规则计算）；null = 未绑 ONES / 规则未配置。 */
+  complianceBranch: string | null;
+  /** 规范分支名拿不到的原因（未绑 ONES / 命名规则未配置），置灰提示用。 */
+  complianceNote?: string;
+  error?: string;
+}
+
 export interface PanelProjectRequirementBundle {
   ok: boolean;
   hubUrl: string;
@@ -797,4 +825,37 @@ export interface PanelRequirementBundle {
   requirements: PanelRequirement[];
   /** 失败原因（网络/非 JSON/无绑定等）。 */
   error?: string;
+}
+
+/**
+ * edge 节点轻量探测（DSH-REQ-472）。
+ *
+ * 探测必须在主进程做：渲染进程直连 hub 会撞 CSP / CORS（上轮实测已被拦掉），
+ * 而主进程的 fetch 没有这两层限制。渲染层只提供 hub 地址。
+ *
+ * 原有的合成测速（下载 asset 折算 KB/s）已移除：数值因自动解压虚高，
+ * 且测速本身是假流量源头；速度段改为主进程真实流量打点（panel_traffic）。
+ */
+export interface PanelEdgeProbeArgs {
+  /** hub 入口地址（配置值 / 需求栏里拿到的实际地址）。 */
+  hubUrl: string;
+  /** 目前只有延迟探测；保留字段以便后续加指标。 */
+  kind: "latency";
+}
+
+export type PanelEdgeProbeResult =
+  | { ok: true; latencyMs: number }
+  | { ok: false; error: string };
+
+/** 流量类目：panel=面板 API 数据；probe=edge 探测（/health）。 */
+export type HubTrafficKind = "panel" | "probe";
+
+/** 右下角真实流量汇总（主进程 hub 出口打点，滚动窗口）。 */
+export interface HubTrafficSummary {
+  /** 汇总窗口宽度（毫秒），文案直接折分钟。 */
+  windowMs: number;
+  downBytes: number;
+  upBytes: number;
+  requests: number;
+  kinds: Record<HubTrafficKind, { downBytes: number; requests: number }>;
 }

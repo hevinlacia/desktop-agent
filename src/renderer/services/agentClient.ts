@@ -10,6 +10,9 @@ import type {
   ExtensionUiResponse,
   LinkInfo,
   PanelDiffBundle,
+  PanelEdgeProbeArgs,
+  PanelEdgeProbeResult,
+  HubTrafficSummary,
   PromptOutcome,
   SessionSummary,
   SuperAgentConfig,
@@ -151,6 +154,8 @@ export const agentClient = {
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
   /** 需求状态切换（REQ-415）：读状态流（含阻断门禁）/ 写状态。 */
   requirementStatusFlow: (reqId: string) => call("panel_req_status_flow", { reqId }),
+  /** 需求分支名（DSH-REQ-482）：round1 登记分支 + hub 计算的公司规范分支，纯读。 */
+  requirementBranchNames: (reqId: string) => call("panel_req_branch_names", { reqId }),
   setRequirementStatus: (reqId: string, status: string, note?: string) =>
     call("panel_req_set_status", { reqId, status, note }),
   /** 发版冻结（REQ-410）。 */
@@ -184,6 +189,14 @@ export const agentClient = {
     call("panel_requirement_diff_generate", { reqId, round }),
   requirementReview: (reqId: string) => call("panel_requirement_review", { reqId }),
   requirementRelease: (reqId: string) => call("panel_requirement_release", { reqId }),
+  /**
+   * edge 节点轻量探测（REQ-472）：延迟走主进程 fetch
+   * （渲染进程直连 hub 会被 CSP/CORS 拦掉）。失败以 `{ok:false,error}` 返回，不抛错。
+   */
+  edgeProbe: (args: PanelEdgeProbeArgs): Promise<PanelEdgeProbeResult> =>
+    call("panel_edge_probe", args),
+  /** 右下角真实流量汇总（主进程 hub 出口打点，10min 滚动窗口）。 */
+  panelTraffic: (): Promise<HubTrafficSummary> => call("panel_traffic"),
 };
 
 export const windowClient = {

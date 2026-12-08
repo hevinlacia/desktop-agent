@@ -72,10 +72,11 @@ describe("normalizeAccelerator", () => {
 });
 
 describe("会话常驻池配置（REQ-346）", () => {
-  it("缺省时池大小=10、闲置挂起=10 分钟", () => {
+  it("缺省时池大小=10、闲置挂起=10 分钟、热池名额=0（关闭）", () => {
     const cfg = resolveConfig(null, "/home/u");
     expect(cfg.sessionPoolSize).toBe(10);
     expect(cfg.sessionIdleSuspendMinutes).toBe(10);
+    expect(cfg.sessionHotPoolSize).toBe(0);
   });
 
   it("合法值原样保留；非法/越界回默认或夹取", () => {
@@ -92,6 +93,17 @@ describe("会话常驻池配置（REQ-346）", () => {
     const junk = resolveConfig({ sessionPoolSize: "很多", sessionIdleSuspendMinutes: -5 }, "/home/u");
     expect(junk.sessionPoolSize).toBe(10);
     expect(junk.sessionIdleSuspendMinutes).toBe(10);
+  });
+
+  it("热池名额（DSH-REQ-483）：0 = 关闭合法，越界回默认，负数回默认", () => {
+    const ok = resolveConfig({ sessionHotPoolSize: 3 }, "/home/u");
+    expect(ok.sessionHotPoolSize).toBe(3);
+
+    const zero = resolveConfig({ sessionHotPoolSize: 0 }, "/home/u");
+    expect(zero.sessionHotPoolSize).toBe(0); // 0 = 关闭，合法
+
+    const junk = resolveConfig({ sessionHotPoolSize: -1 }, "/home/u");
+    expect(junk.sessionHotPoolSize).toBe(0); // 负数越界 → 默认 0
   });
 });
 

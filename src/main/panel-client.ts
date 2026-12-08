@@ -7,6 +7,7 @@
  * 只做「读」：右侧信息栏展示当前会话绑定的需求，不写任何东西。
  */
 import os from "node:os";
+import { noteHubResponse } from "./hubTraffic";
 import type {
   PanelDiffBundle,
   PanelReviewBundle,
@@ -18,6 +19,8 @@ import type {
   PanelRequirementBundle,
   PanelProjectRequirementBundle,
   ApprovalQueueItem,
+  PanelRequirementBranchNames,
+  PanelRequirementRepoRef,
 } from "../shared/protocol";
 import { matchProjectForPath } from "../shared/projectMatch";
 import {
@@ -83,6 +86,8 @@ const defaultFetchJson: FetchJson = async (url, timeoutMs) => {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
+    // 无论状态码都计真实流量（非 2xx 的响应体也是传输量）。
+    noteHubResponse({ kind: "panel", response });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return (await response.json()) as unknown;
   } finally {
@@ -420,19 +425,26 @@ export async function setRequirementStatus(opts: {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const body = JSON.stringify({
+        reqId: opts.reqId,
+        status: opts.status,
+        ...(opts.note ? { note: opts.note } : {}),
+        via: "ui",
+      });
       try {
         const res = await fetch(`${hubUrl}/api/requirement/status`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({
-            reqId: opts.reqId,
-            status: opts.status,
-            ...(opts.note ? { note: opts.note } : {}),
-            via: "ui",
-          }),
+          body,
           signal: controller.signal,
         });
         const text = await res.text();
+        noteHubResponse({
+          kind: "panel",
+          response: res,
+          bodyBytes: Buffer.byteLength(text),
+          upBytes: Buffer.byteLength(body),
+        });
         if (!res.ok) {
           let detail = text.slice(0, 400);
           try {
@@ -501,15 +513,17 @@ export async function setDeployFreeze(opts: {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const body = JSON.stringify({
+        deployFreeze: { enabled: opts.enabled, reason: opts.reason ?? "", since: "" },
+      });
       try {
         const res = await fetch(`${hubUrl}/api/config`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({
-            deployFreeze: { enabled: opts.enabled, reason: opts.reason ?? "", since: "" },
-          }),
+          body,
           signal: controller.signal,
         });
+        noteHubResponse({ kind: "panel", response: res, upBytes: Buffer.byteLength(body) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } finally {
         clearTimeout(timer);
@@ -666,6 +680,178 @@ export async function fetchProjectRequirements(opts: {
       error: `Agent Panel 不可达（${err instanceof Error ? err.message : String(err)}）`,
     };
   }
+}
+
+// ---- 需求分支名（DSH-REQ-482：点编号弹卡片复制） --------------------------------
+
+/** POST JSON 的可注入形态（与 FetchJson 同风格）：返回 status 与原始文本，由调用方解析。 */
+type PostJson = (url: string, body: unknown, timeoutMs: number) => Promise<{ status: number; text: string }>;
+
+const defaultPostJson: PostJson = async (url, body, timeoutMs) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const payload = JSON.stringify(body);
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: payload,
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    noteHubResponse({
+      kind: "panel",
+      response,
+      bodyBytes: Buffer.byteLength(text),
+      upBytes: Buffer.byteLength(payload),
+    });
+    return { status: response.status, text };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/**
+ * 从 branch-registration 响应提取全部分支唯一值（升序）。纯函数，便于单测。
+ * 登记结构：`scope.repos[]` 每仓一个，`branches` 是字符串数组（多仓通常同名，不保证）。
+ */
+export function summarizeBranchScope(payload: unknown): string[] {
+  if (!isRecord(payload) || !isRecord(payload.scope) || !Array.isArray(payload.scope.repos)) return [];
+  const names = new Set<string>();
+  for (const repo of payload.scope.repos) {
+    if (!isRecord(repo) || !Array.isArray(repo.branches)) continue;
+    for (const b of repo.branches) {
+      if (typeof b === "string" && b.trim()) names.add(b.trim());
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * 从 branch-registration 响应提取涉及的仓库（按 repoName 去重保留首个 role）。纯函数，便于单测。
+ * DSH-REQ-484：卡片上展示「这个需求动了哪些仓」，点击仓库名可复制。
+ */
+export function summarizeBranchRepos(payload: unknown): PanelRequirementRepoRef[] {
+  if (!isRecord(payload) || !isRecord(payload.scope) || !Array.isArray(payload.scope.repos)) return [];
+  const seen = new Map<string, string | undefined>();
+  for (const repo of payload.scope.repos) {
+    if (!isRecord(repo)) continue;
+    const name = typeof repo.repoName === "string" ? repo.repoName.trim() : "";
+    if (!name || seen.has(name)) continue;
+    const role = typeof repo.role === "string" && repo.role.trim() ? repo.role.trim() : undefined;
+    seen.set(name, role);
+  }
+  return [...seen.entries()].map(([repoName, role]) => (role ? { repoName, role } : { repoName }));
+}
+
+/**
+ * 从 compliance-branch/preview 200 响应提取公司规范分支名。纯函数，便于单测。
+ * branchName 缺失 = 命名规则未配置（预览端点此时不阻塞，只在 create 才报错）。
+ */
+export function summarizeComplianceBranch(payload: unknown): { name: string | null; note?: string } {
+  if (!isRecord(payload)) return { name: null, note: "响应格式异常" };
+  const name = typeof payload.branchName === "string" ? payload.branchName.trim() : "";
+  if (!name) return { name: null, note: "命名规则未配置（adapter complianceBranch）" };
+  return { name };
+}
+
+/** 从 hub 错误响应提取人话原因（未绑 ONES 等），截断到 300 字符。 */
+export function complianceErrorNote(text: string): string {
+  let detail = text.slice(0, 300);
+  try {
+    const parsed = JSON.parse(text) as { error?: string; message?: string };
+    detail = parsed.error || parsed.message || detail;
+  } catch {
+    /* 非 JSON：保留原文 */
+  }
+  return detail;
+}
+
+/**
+ * 需求分支名（DSH-REQ-482）：点编号弹卡片的数据面。
+ *
+ * 并行调两个 hub 端点（都是纯读/纯计算，无副作用）：
+ *  - GET  /api/requirement/branch-registration?reqId=&round=1 → 需求分支（branches.json 登记）
+ *  - POST /api/requirement/compliance-branch/preview → 公司规范分支名（ONES 绑定 + adapter 规则）
+ *
+ * 两者互不拖累：一边失败另一边照常返回。400 是确定性答复（未绑 ONES）不换候选重试；
+ * 网络/5xx 才试下一个候选。两个都拿不到才 ok=false。
+ */
+export async function fetchRequirementBranchNames(opts: {
+  reqId: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  postJson?: PostJson;
+  timeoutMs?: number;
+}): Promise<PanelRequirementBranchNames> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const postJson = opts.postJson ?? defaultPostJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  let reqBranches: string[] | null = null;
+  let repos: PanelRequirementRepoRef[] | null = null;
+  let complianceBranch: string | null = null;
+  let complianceNote: string | undefined;
+  let usedHubUrl: string | undefined;
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    const attempts: Promise<void>[] = [];
+    if (reqBranches === null) {
+      attempts.push(
+        fetchJson(
+          `${hubUrl}/api/requirement/branch-registration?reqId=${encodeURIComponent(opts.reqId)}&round=1`,
+          timeoutMs,
+        )
+          .then((payload) => {
+            reqBranches = summarizeBranchScope(payload);
+            repos = summarizeBranchRepos(payload);
+            usedHubUrl = hubUrl;
+          })
+          .catch((err: unknown) => {
+            lastError = err instanceof Error ? err.message : String(err);
+          }),
+      );
+    }
+    if (complianceBranch === null && complianceNote === undefined) {
+      attempts.push(
+        postJson(`${hubUrl}/api/requirement/compliance-branch/preview`, { reqId: opts.reqId }, timeoutMs)
+          .then(({ status, text }) => {
+            if (status >= 200 && status < 300) {
+              let payload: unknown = null;
+              try {
+                payload = JSON.parse(text) as unknown;
+              } catch {
+                throw new Error("非 JSON 响应");
+              }
+              const { name, note } = summarizeComplianceBranch(payload);
+              complianceBranch = name;
+              complianceNote = note;
+              usedHubUrl = hubUrl;
+            } else {
+              // 400/404 = 确定性答复（未绑 ONES / 需求不存在），记录原因后不再换候选重试
+              complianceNote = complianceErrorNote(text);
+              usedHubUrl = hubUrl;
+            }
+          })
+          .catch((err: unknown) => {
+            lastError = err instanceof Error ? err.message : String(err);
+          }),
+      );
+    }
+    await Promise.all(attempts);
+    if (reqBranches !== null && (complianceBranch !== null || complianceNote !== undefined)) break;
+  }
+  const ok = reqBranches !== null || complianceBranch !== null || complianceNote !== undefined;
+  return {
+    ok,
+    hubUrl: usedHubUrl ?? candidates[candidates.length - 1] ?? "",
+    reqId: opts.reqId,
+    reqBranches: reqBranches ?? [],
+    repos: repos ?? [],
+    complianceBranch,
+    complianceNote,
+    error: ok ? undefined : lastError,
+  };
 }
 
 // ---- 需求代码差异（读 Panel 已物化的快照） --------------------------------
@@ -839,16 +1025,23 @@ export async function generateRequirementDiff(opts: {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 120_000);
     try {
+      const payload = body.toString();
       const response = await fetch(`${hubUrl}/api/requirement/master-diff`, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json",
         },
-        body: body.toString(),
+        body: payload,
         signal: controller.signal,
       });
       const text = await response.text();
+      noteHubResponse({
+        kind: "panel",
+        response,
+        bodyBytes: Buffer.byteLength(text),
+        upBytes: Buffer.byteLength(payload),
+      });
       if (!response.ok) throw new Error(`HTTP ${response.status}：${text.slice(0, 200)}`);
       return { ok: true, hubUrl, snapshots: JSON.parse(text) as unknown };
     } catch (err) {
@@ -1078,17 +1271,19 @@ export async function setPanelCmdqPool(opts: {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const body = JSON.stringify({
+        cmdqConcurrency: opts.concurrency,
+        cmdqQueueLimit: opts.queueLimit,
+        cmdqSubagentConcurrency: opts.subagentConcurrency,
+      });
       try {
         const res = await fetch(`${hubUrl}/api/config`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({
-            cmdqConcurrency: opts.concurrency,
-            cmdqQueueLimit: opts.queueLimit,
-            cmdqSubagentConcurrency: opts.subagentConcurrency,
-          }),
+          body,
           signal: controller.signal,
         });
+        noteHubResponse({ kind: "panel", response: res, upBytes: Buffer.byteLength(body) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } finally {
         clearTimeout(timer);

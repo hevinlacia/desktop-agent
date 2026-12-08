@@ -58,8 +58,18 @@ import type {
 import type { AgentInitOptions, AgentRequest, LogLevel } from "@shared/agentIpc";
 import type { EarlierMessagesResult } from "@shared/protocol";
 import { mapSessionEvent, toChatMessage, toModelInfo, toSessionSummary } from "./mapping";
+import { orchestratorPromptFiles } from "./orchestrator-prompts";
 import { createPlainTheme } from "./plain-theme";
-import { clampPoolSize, mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
+import {
+  clampHotPoolSize,
+  clampPoolSize,
+  mergeNameIndexRows,
+  pageSlice,
+  pickEvict,
+  pickHot,
+  pickIdle,
+  type PoolEntryState,
+} from "./sessionPool";
 import { isWithinGroup, orderSiblingRows, patrolDue, tailSlice, toSiblingRow, type SiblingRow } from "./sibling";
 import {
   dueSchedules,
@@ -150,6 +160,8 @@ export class AgentHost {
   /** 当前接线的会话文件（池 key；内存会话为 null）。 */
   private currentFile: string | null = null;
   private poolSize = clampPoolSize(Number.NaN);
+  /** 热池名额（DSH-REQ-483）：排名前 N 免闲置挂起；0 = 关闭。随 setPoolConfig 热更新。 */
+  private hotPoolSize = 0;
   private idleSuspendMs = 0;
   /** 各分组默认会话豁免闲置挂起（REQ-352 软驻留），随 setPoolConfig 热更新。 */
   private idleExempt = new Set<string>();
@@ -189,6 +201,9 @@ export class AgentHost {
   /** 运行时工厂：start 与池内冷加载共用（原来内联在 start 里）。 */
   private readonly createRuntime: CreateAgentSessionRuntimeFactory = async (target) => {
     const settingsManager = this.pi.SettingsManager.create(target.cwd, target.agentDir);
+    // 编排者提示词注入：super 会话加载 ~/.pi/agent/orchestrators/ 下的定义（与终端
+    // --append-system-prompt 同一套文件、同一真源）；普通会话不注入。
+    const superTarget = this.isSuperTarget(target);
     const services = await this.pi.createAgentSessionServices({
       cwd: target.cwd,
       agentDir: target.agentDir,
@@ -198,6 +213,9 @@ export class AgentHost {
         // 没有终端可显示安装输出，交给 pi 自己捕获。
         packageCommandOutput: "capture",
         noExtensions: !this.options.extensions,
+        ...(superTarget
+          ? { appendSystemPrompt: orchestratorPromptFiles({ agentDir: target.agentDir, groupPath: target.cwd }) }
+          : {}),
         // CLI 默认带的三类内置扩展，SDK 会话默认不带；补齐以保持和命令行一致。
         extensionFactories: [
           this.pi.createCodemodeExtension(),
@@ -211,11 +229,11 @@ export class AgentHost {
       sessionManager: target.sessionManager,
       sessionStartEvent: target.sessionStartEvent,
       // super agent（REQ-443）：只有它的运行时拿到跨会话工具，普通会话不注入。
-      ...(this.isSuperTarget(target) ? { customTools: this.superTools(target) } : {}),
+      ...(superTarget ? { customTools: this.superTools(target) } : {}),
     });
     // super 会话统一叫「分组组长」（REQ-443）：老会话没名字的在这里补齐，新建的也走这条，
     // 这样终端 / 历史 / 侧栏看到的是同一个名字（侧栏另有同值兜底）。
-    if (this.isSuperTarget(target) && !created.session.sessionName) {
+    if (superTarget && !created.session.sessionName) {
       try {
         created.session.setSessionName(SUPER_AGENT_TITLE);
       } catch (err) {
@@ -519,6 +537,7 @@ export class AgentHost {
     const agentDir = pi.getAgentDir();
     this.agentDir = agentDir;
     this.poolSize = clampPoolSize(options.sessionPoolSize);
+    this.hotPoolSize = clampHotPoolSize(options.sessionHotPoolSize, this.poolSize);
     this.idleSuspendMs = Math.max(0, Math.floor(options.sessionIdleSuspendMs) || 0);
     this.idleExempt = new Set(options.sessionIdleExemptFiles ?? []);
     this.superAgents = { ...(options.superAgents ?? {}) };
@@ -687,8 +706,9 @@ export class AgentHost {
 
   private evictIfNeeded() {
     while (this.pool.size > this.poolSize) {
-      const victim = pickEvict(poolStates(this.pool, this.heldFiles), this.currentFile);
-      if (!victim) return; // 全忙或只剩当前：允许暂时超员，忙会话不能杀
+      const states = this.poolStatesNow();
+      const victim = pickEvict(states, this.currentFile, pickHot(states, this.hotPoolSize));
+      if (!victim) return; // 全忙或只剩当前/热池：允许暂时超员，忙会话不能杀
       // 先取 entry 再删：disposeRuntime 靠它退订 + dispose（旧实现在删除后查找，永远拿到 undefined）。
       const entry = this.pool.get(victim);
       this.pool.delete(victim);
@@ -732,11 +752,21 @@ export class AgentHost {
 
 
   private suspendIdle() {
-    for (const key of pickIdle(poolStates(this.pool, this.heldFiles), this.currentFile, Date.now(), this.idleSuspendMs, this.idleExempt)) {
+    const states = this.poolStatesNow();
+    for (const key of pickIdle(states, this.currentFile, Date.now(), this.idleSuspendMs, this.idleExempt, pickHot(states, this.hotPoolSize))) {
       const entry = this.pool.get(key);
       this.pool.delete(key);
       void this.disposeRuntime(key, entry, "idle");
     }
+  }
+
+  /**
+   * 当前池快照（DSH-REQ-483）：busy/held 之外再标 super——super 会话在热池排名与容量驱逐里优先级更高。
+   * super 判定用 superAgents 映射的值集合（groupId → 会话文件）。
+   */
+  private poolStatesNow(): Map<string, PoolEntryState> {
+    const superFiles = new Set(Object.values(this.superAgents ?? {}));
+    return poolStates(this.pool, this.heldFiles, superFiles);
   }
 
   private async disposeRuntime(
@@ -828,6 +858,7 @@ export class AgentHost {
       }
       case "setPoolConfig": {
         this.poolSize = clampPoolSize(req.poolSize);
+        this.hotPoolSize = clampHotPoolSize(req.hotPoolSize, this.poolSize);
         this.idleSuspendMs = Math.max(0, Math.floor(req.idleSuspendMs) || 0);
         this.idleExempt = new Set(req.idleExemptFiles ?? []);
         // 立即按新阈值收敛一次（调小池/调短挂起时不用等下一个扫描周期）。
@@ -2536,6 +2567,8 @@ function fileSize(path: string): number {
 export function poolStates(
   pool: ReadonlyMap<string, { runtime: AgentSessionRuntime; lastUsedAt: number }>,
   held?: ReadonlySet<string>,
+  /** super agent 会话文件集合（DSH-REQ-483）：命中的 entry 标 super，参与热池排名。 */
+  superFiles?: ReadonlySet<string>,
 ): Map<string, PoolEntryState> {
   const out = new Map<string, PoolEntryState>();
   for (const [key, value] of pool) {
@@ -2544,6 +2577,8 @@ export function poolStates(
       busy: value.runtime.session.isStreaming || value.runtime.session.isCompacting,
       // super agent 持有的会话（REQ-443）：排队期间不忙，但同样不能驱逐/挂起。
       ...(held?.has(key) ? { held: true } : {}),
+      // super agent 会话本体（DSH-REQ-483）：热池排名优先级更高。
+      ...(superFiles?.has(key) ? { super: true } : {}),
     });
   }
   return out;

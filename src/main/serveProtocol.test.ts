@@ -59,8 +59,9 @@ describe("generateToken", () => {
   it("生成足够长的随机 token，且每次不同", () => {
     const a = generateToken();
     const b = generateToken();
-    expect(a.length).toBeGreaterThanOrEqual(40);
+    // 32 字节 → 43 字符 base64url，无填充（shared/serveToken 现在也供渲染层用）。
+    expect(a).toHaveLength(43);
     expect(a).not.toBe(b);
-    expect(a).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
 });

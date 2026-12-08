@@ -5,7 +5,7 @@ import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { requirementPageUrl } from "@/lib/reqPanel";
-import { formatUpdated, statusClass } from "./RequirementPanel";
+import { formatUpdated, statusClass, UserDrivenBadge } from "./RequirementPanel";
 import { ReqStatusPicker } from "./ReqStatusPicker";
 import { ReqBranchCard } from "./ReqBranchCard";
 
@@ -36,7 +36,12 @@ export function ProjectRequirementsDialog() {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [visible, setVisible] = useState(PAGE_SIZE);
   /** 状态切换弹窗（复用 REQ-415 的 ReqStatusPicker，DSH-REQ-465）：`{reqId, current}` 非空即打开。 */
-  const [statusPicker, setStatusPicker] = useState<{ reqId: string; current: string } | null>(null);
+  const [statusPicker, setStatusPicker] = useState<{
+    reqId: string;
+    current: string;
+    /** 「亲自控制」当前值（DSH-REQ-481）：弹窗里勾选框的初始值。 */
+    userDriven: boolean;
+  } | null>(null);
   /** 分支名卡片（DSH-REQ-482）：点编号弹出，复制需求分支 / 公司规范分支。 */
   const [branchCard, setBranchCard] = useState<{ reqId: string; title: string } | null>(null);
   const path = view?.path ?? "";
@@ -211,7 +216,13 @@ export function ProjectRequirementsDialog() {
             key={req.id}
             req={req}
             hubUrl={hubUrl}
-            onPickStatus={() => setStatusPicker({ reqId: req.id, current: req.status })}
+            onPickStatus={() =>
+              setStatusPicker({
+                reqId: req.id,
+                current: req.status,
+                userDriven: req.userDriven === true,
+              })
+            }
             onShowBranches={() => setBranchCard({ reqId: req.id, title: req.title })}
             onDiff={() => {
               // 差异视图也在主区：先收掉本视图，别互相盖住。
@@ -236,6 +247,7 @@ export function ProjectRequirementsDialog() {
           zClass="z-[60]"
           reqId={statusPicker.reqId}
           current={statusPicker.current}
+          userDriven={statusPicker.userDriven}
           onClose={() => setStatusPicker(null)}
           onChanged={(next) => {
             const reqId = statusPicker.reqId;
@@ -249,6 +261,28 @@ export function ProjectRequirementsDialog() {
                     ...prev,
                     requirements: prev.requirements.map((r) =>
                       r.id === reqId ? { ...r, status: next } : r,
+                    ),
+                  }
+                : prev,
+            );
+          }}
+          onUserDrivenChanged={(next) => {
+            const reqId = statusPicker.reqId;
+            setStatusPicker((prev) => (prev ? { ...prev, userDriven: next } : prev));
+            // 乐观更新（与状态切换同口径 DSH-REQ-469）：宿主已确认写入，不再重拉列表。
+            setBundle((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    requirements: prev.requirements.map((r) =>
+                      r.id === reqId
+                        ? {
+                            ...r,
+                            ...(next
+                              ? { userDriven: true as const, userDrivenSource: "manual" as const }
+                              : { userDriven: false as const, userDrivenSource: undefined }),
+                          }
+                        : r,
                     ),
                   }
                 : prev,
@@ -341,6 +375,7 @@ function Row({
       >
         {req.status}
       </button>
+      <UserDrivenBadge req={req} />
       <span
         role="button"
         title="点击查看 / 复制：编号、需求分支、公司规范分支"

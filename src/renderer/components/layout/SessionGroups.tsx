@@ -256,6 +256,9 @@ export function SessionGroups() {
   const closeInApp = useCallback(
     async (path: string) => {
       if (!state || !group) return;
+      // 「亲自控制」自动解除（DSH-REQ-481）：关掉的是哪个会话就得先取它的 sessionId，
+      // 关完再取可能已被列表刷新掉（新建就关的会话还来不及扫出 sessionId，那时跳过即可）。
+      const closedSessionId = info.byPath.get(path)?.sessionId ?? "";
       // 关掉前先记归属（REQ-408）：会话 header 的 cwd 未必等于它所属项目，
       // 恢复历史会话时靠这条记忆回到原分组，而不是按 cwd 猜。
       const next = closeSession(state, group.id, path);
@@ -284,8 +287,13 @@ export function SessionGroups() {
           useAgentStore.getState().pushNotice("所有会话已关闭，已新建一个会话");
         }
       }
+      // 落完界面状态再让宿主去 hub 收尾（DSH-REQ-481）：auto 来源的「亲自控制」标记
+      // 依据这个会话，会话没了就该解掉。宿主内部只记日志，这里也不能 await 卡住关闭。
+      if (closedSessionId) {
+        void agentClient.releaseUserDriven(closedSessionId).catch(() => undefined);
+      }
     },
-    [state, group, persist, currentFile, switchSession, newSession],
+    [state, group, persist, currentFile, switchSession, newSession, info],
   );
 
   const createSession = useCallback(async () => {

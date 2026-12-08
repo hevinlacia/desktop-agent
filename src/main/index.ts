@@ -50,7 +50,9 @@ import {
   fetchSessionRequirements,
   generateRequirementDiff,
   setRequirementStatus,
+  setRequirementUserDriven,
 } from "./panel-client";
+import { planUserDrivenRelease, type UserDrivenDetail } from "./userDrivenRelease";
 import {
   applyWindowSize,
   closeWindow,
@@ -320,6 +322,54 @@ async function boot(): Promise<void> {
   }
 }
 
+/**
+ * 关闭会话后解除「亲自控制」标记（DSH-REQ-481）：只解除 auto 来源且依据这个会话的标记。
+ * 只读 hub（会话绑定需求 + 逐条判定字段）→ 纯函数算命中 → 逐条写回 false。
+ * 整段 try/catch：失败只记 warn，`ok:false` 带回，关闭会话流程不受影响。
+ */
+async function releaseUserDriven(
+  sessionId: string | null,
+): Promise<{ ok: boolean; released: string[]; error?: string }> {
+  if (!sessionId) return { ok: true, released: [] };
+  try {
+    const configUrl = getConfig().panelUrl;
+    const bundle = await fetchSessionRequirements({ sessionId, configUrl });
+    const boundReqIds = bundle.requirements.map((req) => req.id);
+    if (boundReqIds.length === 0) return { ok: true, released: [] };
+    const details: UserDrivenDetail[] = [];
+    for (const reqId of boundReqIds) {
+      // 单条取不到就跳过：宁可留一个标记，也不拿猜测去解别人的标记。
+      try {
+        const brief = await fetchRequirementBrief({ reqId, configUrl });
+        details.push({ reqId, ...brief });
+      } catch (err) {
+        console.warn(`[user-driven] 取 ${reqId} 判定字段失败：${errorMessage(err)}`);
+      }
+    }
+    const released: string[] = [];
+    for (const reqId of planUserDrivenRelease(boundReqIds, details, sessionId)) {
+      try {
+        await setRequirementUserDriven({
+          reqId,
+          userDriven: false,
+          source: "auto",
+          sessionId,
+          reason: "session-closed",
+          configUrl,
+        });
+        released.push(reqId);
+      } catch (err) {
+        console.warn(`[user-driven] 解除 ${reqId} 失败：${errorMessage(err)}`);
+      }
+    }
+    return { ok: true, released };
+  } catch (err) {
+    const message = errorMessage(err);
+    console.warn(`[user-driven] 关闭会话后解除标记失败（${sessionId}）：${message}`);
+    return { ok: false, released: [], error: message };
+  }
+}
+
 function createHandlers(): CommandHandlers {
   return {
     agent_state: () => agent.state(),
@@ -391,6 +441,20 @@ function createHandlers(): CommandHandlers {
     // 右侧需求栏：只读 Agent Panel，失败降级为可展示的 error（不抛）。
     panel_requirements: ({ sessionId }) =>
       fetchSessionRequirements({ sessionId, configUrl: getConfig().panelUrl }),
+    // 需求「亲自控制」标记（DSH-REQ-481）：桌面勾选属人工（source=manual）；失败抛给渲染层
+    // 以便回滚勾选（这句是用户点的，必须能感知失败）。
+    agent_set_user_driven: async ({ reqId, userDriven }) => {
+      const res = await setRequirementUserDriven({
+        reqId,
+        userDriven,
+        source: "manual",
+        configUrl: getConfig().panelUrl,
+      });
+      return { ok: res.ok, changed: res.changed, userDriven: res.userDriven };
+    },
+    // 会话关闭后自动解除 auto 来源的「亲自控制」（DSH-REQ-481）：任何失败只 warn，
+    // 关会话是用户操作，绝不能被这一步卡住。
+    panel_release_user_driven: ({ sessionId }) => releaseUserDriven(sessionId),
     // 项目（分组）需求池（REQ-394）：不打开网页也能看该项目的需求列表。
     panel_project_requirements: ({ path, project }) =>
       fetchProjectRequirements({ path, project, configUrl: getConfig().panelUrl }),

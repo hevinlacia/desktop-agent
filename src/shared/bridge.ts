@@ -97,6 +97,9 @@ export const COMMANDS = [
   // 审批队列（DSH-REQ-480）：右栏「审批」视图读 hub 待决项 / 裁决并回写
   "agent_approval_list",
   "agent_approval_decide",
+  // 需求「亲自控制」标记（DSH-REQ-481）：状态弹窗里勾选；关闭会话后自动解除 auto 标记
+  "agent_set_user_driven",
+  "panel_release_user_driven",
   "window_minimize",
   "window_close",
   "window_toggle_maximize",
@@ -202,6 +205,22 @@ export interface CommandIO {
   agent_approval_decide: {
     args: { id: string; choice: string; note?: string; version?: number };
     result: { item: ApprovalQueueItem; delivered: boolean; deliverError?: string };
+  };
+  /**
+   * 需求「亲自控制」标记（DSH-REQ-481）：桌面勾选属人工（source 固定 manual）。
+   * 写 hub `POST /api/requirement/user-driven`；失败由宿主带回可展示的 error。
+   */
+  agent_set_user_driven: {
+    args: { reqId: string; userDriven: boolean };
+    result: { ok: boolean; changed: boolean; userDriven: boolean };
+  };
+  /**
+   * 会话关闭后自动解除「亲自控制」（DSH-REQ-481）：只解除 auto 来源且依据的是这个会话的标记。
+   * 失败只记日志、以 `ok:false + error` 带回，**绝不抛错**——关闭会话是用户操作，不能被它卡住。
+   */
+  panel_release_user_driven: {
+    args: { sessionId: string | null };
+    result: { ok: boolean; released: string[]; error?: string };
   };
   /** 最小化窗口（标题栏按钮）。 */
   window_minimize: { args: null; result: void };

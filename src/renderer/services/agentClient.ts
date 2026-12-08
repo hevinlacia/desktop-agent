@@ -138,6 +138,8 @@ export const agentClient = {
   panelRequirements: (sessionId: string | null) => call("panel_requirements", { sessionId }),
   /** 需求状态切换（REQ-415）：读状态流（含阻断门禁）/ 写状态。 */
   requirementStatusFlow: (reqId: string) => call("panel_req_status_flow", { reqId }),
+  /** 需求分支名（DSH-REQ-482）：round1 登记分支 + hub 计算的公司规范分支，纯读。 */
+  requirementBranchNames: (reqId: string) => call("panel_req_branch_names", { reqId }),
   setRequirementStatus: (reqId: string, status: string, note?: string) =>
     call("panel_req_set_status", { reqId, status, note }),
   /** 发版冻结（REQ-410）。 */

@@ -30,6 +30,7 @@ import { listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTrans
 import {
   fetchGitBlame,
   fetchProjectRequirements,
+  fetchRequirementBranchNames,
   fetchRequirementDiff,
   fetchRequirementReleaseBundle,
   fetchRequirementReviewBundle,
@@ -348,6 +349,9 @@ function createHandlers(): CommandHandlers {
     // 项目（分组）需求池（REQ-394）：不打开网页也能看该项目的需求列表。
     panel_project_requirements: ({ path, project }) =>
       fetchProjectRequirements({ path, project, configUrl: getConfig().panelUrl }),
+    // 需求分支名（DSH-REQ-482）：点编号弹卡片复制用，纯读。
+    panel_req_branch_names: ({ reqId }) =>
+      fetchRequirementBranchNames({ reqId, configUrl: getConfig().panelUrl }),
     // 命令队列（REQ-402）：侧栏「队列」视图读 worker 的任务列表与输出尾部。
     cmdq_list: () => listCmdqTasks(),
     cmdq_output: ({ path, maxBytes }) => readCmdqOutput({ path, maxBytes }),

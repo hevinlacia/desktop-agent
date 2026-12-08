@@ -14,6 +14,8 @@ import { cn } from "@/lib/utils";
  * 数据面：两个 hub 端点都是纯读/纯计算（branches.json 登记 + ONES 绑定派生），按需现取、
  * 不做缓存——重开卡片即重取，避免登记变更后拿到旧名字。两个名字后端都不是列表数据，
  * 前端不可从 id 拼接（分支名与 id 不同名；规范分支命名规则在公司特化 adapter 数据里）。
+ * 另展示涉及的代码仓库（branches.json 登记 repos，DSH-REQ-484）：一仓一行，点击仓库名复制，
+ * 角色徽标标注后端/前端/PDA。
  */
 export function ReqBranchCard({
   reqId,
@@ -46,7 +48,7 @@ export function ReqBranchCard({
       .catch((e) => {
         if (!alive) return;
         // IPC 层异常（hub 完全不可达也会在结果里带 ok=false，这里兜真正的抛错路径）。
-        setData({ ok: false, hubUrl: "", reqId, reqBranches: [], complianceBranch: null, error: e instanceof Error ? e.message : String(e) });
+        setData({ ok: false, hubUrl: "", reqId, reqBranches: [], repos: [], complianceBranch: null, error: e instanceof Error ? e.message : String(e) });
         setLoading(false);
       });
     return () => {
@@ -131,6 +133,19 @@ export function ReqBranchCard({
           />
         )}
 
+        {/* 涉及的代码仓库（DSH-REQ-484）：一仓一行，点击仓库名复制，角色徽标标注。 */}
+        {!loading &&
+          (data?.repos ?? []).map((r, i) => (
+            <BranchRow
+              key={r.repoName}
+              label={(data?.repos.length ?? 0) > 1 ? `仓库 ${i + 1}` : "仓库"}
+              value={r.repoName}
+              role={r.role}
+              copied={copied}
+              onCopy={copy}
+            />
+          ))}
+
         {data?.ok === false && (
           <div className="mt-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-300">
             读不到分支名：{data.error ?? "Panel 不可达"}
@@ -159,11 +174,12 @@ export function ReqBranchCard({
   );
 }
 
-/** 一行可复制值：标签 + 全文（长名换行显示）+ 复制按钮。 */
+/** 一行可复制值：标签 + 全文（长名换行显示）+ 可选角色徽标 + 复制按钮。 */
 function BranchRow({
   label,
   value,
   note,
+  role,
   copied,
   onCopy,
 }: {
@@ -171,6 +187,8 @@ function BranchRow({
   /** 要复制的值；缺省时本行不可复制（note 说明原因）。 */
   value?: string;
   note?: string;
+  /** 角色徽标（仓库行的后端/前端/PDA，DSH-REQ-484）。 */
+  role?: string;
   copied: string | null;
   onCopy: (label: string, value: string) => void;
 }) {
@@ -195,6 +213,14 @@ function BranchRow({
           className="min-w-0 flex-1 break-all text-[10.5px] leading-4 text-ink-muted/70"
         >
           {note}
+        </span>
+      )}
+      {value && role && (
+        <span
+          className="shrink-0 rounded border border-border-subtle px-1 py-px text-[9px] leading-none text-ink-muted/70"
+          title="登记角色"
+        >
+          {role}
         </span>
       )}
       <button

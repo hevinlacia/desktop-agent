@@ -1,6 +1,8 @@
 import type {
   AgentEvent,
   AppConfig,
+  ApprovalQueueItem,
+  ApprovalQueueStatus,
   SuperAgentConfig,
   SuperGroupStatus,
   EarlierMessagesResult,
@@ -89,6 +91,9 @@ export const COMMANDS = [
   // 桌面端实现的 pi 内置命令（REQ-458）：目前只有 /reload
   "agent_reload",
   "agent_models",
+  // 审批队列（DSH-REQ-480）：右栏「审批」视图读 hub 待决项 / 裁决并回写
+  "agent_approval_list",
+  "agent_approval_decide",
   "window_minimize",
   "window_close",
   "window_toggle_maximize",
@@ -177,6 +182,19 @@ export interface CommandIO {
   agent_reload: { args: null; result: SlashCommand[] };
   /** 切换模型用的可选列表：当前有可用凭据的模型。 */
   agent_models: { args: null; result: ModelInfo[] };
+  /** 审批队列列表（DSH-REQ-480）：按状态拉 hub 的待决项（缺省 pending），createdAt 倒序。 */
+  agent_approval_list: {
+    args: { status?: ApprovalQueueStatus | "all" } | null;
+    result: { items: ApprovalQueueItem[] };
+  };
+  /**
+   * 裁决一条审批项（DSH-REQ-480）：先在 hub 落裁决（version 乐观锁，冲突 409），
+   * 再按 `item.source.kind` 回写到发起方；回写失败不回滚裁决，用 delivered/deliverError 如实带回。
+   */
+  agent_approval_decide: {
+    args: { id: string; choice: string; note?: string; version?: number };
+    result: { item: ApprovalQueueItem; delivered: boolean; deliverError?: string };
+  };
   /** 最小化窗口（标题栏按钮）。 */
   window_minimize: { args: null; result: void };
   /** 关闭窗口（= 退出应用；退出流程在主进程 will-quit 里等 Agent 收尾）。 */

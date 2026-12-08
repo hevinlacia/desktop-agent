@@ -4,7 +4,7 @@
  * 为什么放主进程：worker 在本机 127.0.0.1:7332（agent 提交长任务的地方），渲染进程是 sandbox；
  * 而且「读输出文件尾部」需要 fs 权限。
  *
- * 只读为主，唯一的写是 cancel（用户在面板上显式点「取消」）。
+ * 只读为主；写只有 cancel（用户在面板上显式点「取消」）与 steer（审批队列给子 agent 回写裁决，DSH-REQ-480）。
  */
 import fs from "node:fs/promises";
 
@@ -166,6 +166,48 @@ export async function cancelCmdqTask(id: string): Promise<{ ok: boolean; error?:
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+const STEER_TIMEOUT_MS = 8_000;
+
+/**
+ * 向运行中任务的 stdin 写一行（worker 的 `POST /api/cmdq/steer`，REQ-457）。
+ *
+ * 用途是审批队列的裁决回写（DSH-REQ-480）：子 agent 跑在 cmdq 任务里，它挂着的申诉对话框只能靠
+ * 一行应答帧喂进任务 stdin、由 runner 转进子 agent。worker 只转发不解析内容，
+ * 所以任务不在运行 / 没保留 stdin / 进程已退出都在这里如实报回（带 worker 的原因文案）。
+ * 直连本机 worker，不经 hub。失败不抛。
+ */
+export async function steerCmdqTask(opts: { id: string; input: string }): Promise<{ ok: boolean; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), STEER_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${cmdqBaseUrl()}/api/cmdq/steer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ id: opts.id, input: opts.input }),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let payload: unknown = null;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      /* 非 JSON 响应：按原文报回 */
+    }
+    const detail = isRecord(payload) && typeof payload.error === "string" ? payload.error : text.slice(0, 300);
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}：${detail}` };
+    // worker 的拒绝（任务不在运行 / 没保留 stdin / 进程已退出）是 409 + 统一错误体，上面已按状态码拦下；
+    // 2xx 但 `ok:false`（与 cancel 同款的防御性判断）同样按失败算，不把「没写进去」报成成功。
+    if (isRecord(payload) && payload.ok === false) {
+      return { ok: false, error: detail || "worker 拒绝了这次注入" };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `本机 worker 不可达（${cmdqBaseUrl()}）：${err instanceof Error ? err.message : String(err)}` };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -6,6 +6,7 @@
 import type {
   AgentEvent,
   AppConfig,
+  ApprovalQueueStatus,
   ExtensionUiResponse,
   LinkInfo,
   PanelDiffBundle,
@@ -128,6 +129,20 @@ export const agentClient = {
   },
   /** 切换模型用的可选列表（当前有可用凭据的模型）。 */
   models: () => call("agent_models"),
+  /** 审批队列列表（DSH-REQ-480）：按状态拉 hub 待决项（缺省 pending）。 */
+  approvalList: (status?: ApprovalQueueStatus | "all") =>
+    call("agent_approval_list", status ? { status } : null),
+  /**
+   * 裁决一条审批项（DSH-REQ-480）：hub 落裁决（version 乐观锁）+ 回写发起方。
+   * `version` 必须传列表里读到的那个；回写失败不抛，用 `delivered/deliverError` 带回。
+   */
+  approvalDecide: (id: string, choice: string, note?: string, version?: number) =>
+    call("agent_approval_decide", {
+      id,
+      choice,
+      ...(note ? { note } : {}),
+      ...(version !== undefined ? { version } : {}),
+    }),
   /** 往前翻页拿更早的消息（REQ-346 首屏只渲染最近一页）。 */
   earlierMessages: (fromEnd: number, count: number) => call("agent_earlier_messages", { fromEnd, count }),
   userMessages: () => call("agent_user_messages"),

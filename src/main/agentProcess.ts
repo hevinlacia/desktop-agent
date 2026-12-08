@@ -9,6 +9,7 @@ import type { AgentLink, AgentLinkFactory } from "./agentLink";
 import { localLink } from "./agentLink";
 import type {
   AgentEvent,
+  ApprovalQueueItem,
   EarlierMessagesResult,
   ExtensionUiResponse,
   ForkSessionInfo,
@@ -24,7 +25,7 @@ import type {
   SuperScheduleItem,
   WireImage,
 } from "../shared/protocol";
-import type { AgentInitOptions, AgentRequest, AgentStatus, AgentToMain, LogLevel } from "../shared/agentIpc";
+import type { AgentInitOptions, AgentReplies, AgentRequest, AgentStatus, AgentToMain, LogLevel } from "../shared/agentIpc";
 
 const READY_TIMEOUT_MS = 30_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
@@ -70,6 +71,8 @@ export class AgentProcess {
   readonly onLog = new Set<(level: LogLevel, message: string) => void>();
   /** 编排者定时任务变化（REQ-443 P3）：宿主是调度者，主进程订阅它做持久化。 */
   readonly onSuperSchedulesChanged = new Set<(superSchedules: Record<string, SuperScheduleItem[]>) => void>();
+  /** 审批队列入队（DSH-REQ-480）：宿主把要用户裁决的事交给主进程，由主进程 POST 到 hub。 */
+  readonly onApprovalQueueItem = new Set<(item: ApprovalQueueItem) => void>();
   readonly onStatus = new Set<(status: AgentStatus) => void>();
 
   /**
@@ -199,6 +202,8 @@ export class AgentProcess {
       if (message.kind === "event") for (const fn of this.onEvent) fn(message.event);
       else if (message.kind === "superSchedulesChanged") {
         for (const fn of this.onSuperSchedulesChanged) fn(message.superSchedules);
+      } else if (message.kind === "approvalQueueItem") {
+        for (const fn of this.onApprovalQueueItem) fn(message.item);
       } else this.emitLog(message.level, message.message);
       return;
     }
@@ -383,6 +388,11 @@ export class AgentProcess {
 
   respondExtensionUi(response: ExtensionUiResponse) {
     return this.send<void>((id) => ({ id, cmd: "extensionUiResponse", response }));
+  }
+
+  /** 审批队列裁决回写（DSH-REQ-480）：替用户作答某个会话里还挂着的对话框（宿主校验归属与选项）。 */
+  answerDialog(sessionFile: string, dialogId: string, choice: string) {
+    return this.send<AgentReplies["answerDialog"]>((id) => ({ id, cmd: "answerDialog", sessionFile, dialogId, choice }));
   }
 
   private failPending(err: Error) {

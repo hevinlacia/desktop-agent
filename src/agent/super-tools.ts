@@ -13,7 +13,13 @@
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { PromptOutcome, SuperScheduleItem } from "@shared/protocol";
+import type {
+  ApprovalQueueRisk,
+  ApprovalQueueType,
+  PromptOutcome,
+  SuperScheduleItem,
+} from "@shared/protocol";
+import { approvalTypeLabel } from "@shared/approval-queue";
 import {
   clampTailLimit,
   clipText,
@@ -59,6 +65,20 @@ export type AnswerDialogResult =
   | { status: "needs-user"; reason: string; suggestedChoice: string; options: string[] }
   | { status: "error"; reason: string };
 
+/** 审批队列条目的类型 / 风险档（与 hub `/api/approval/queue` 的受控枚举一致）。 */
+export const APPROVAL_PUSH_TYPES: readonly ApprovalQueueType[] = ["permission", "question", "status-advance", "acceptance"];
+export const APPROVAL_PUSH_RISKS: readonly ApprovalQueueRisk[] = ["hard-deny", "needs-user", "policy-allowed"];
+
+/** approval_push 的入参（编排者视角；来源、状态、时间戳由宿主补）。 */
+export interface ApprovalPushFields {
+  type: ApprovalQueueType;
+  title: string;
+  detail: string;
+  options?: string[];
+  agentAssessment?: string;
+  risk?: ApprovalQueueRisk;
+}
+
 export interface SiblingApi {
   /** 当前 super agent 管辖的分组目录（= 它自己会话的 cwd）。 */
   groupPath: string;
@@ -97,6 +117,11 @@ export interface SiblingApi {
   listSchedules: () => SuperScheduleItem[];
   upsertSchedule: (entry: SuperScheduleItem) => { ok: true } | { ok: false; error: string };
   removeSchedule: (id: string) => { removed: boolean };
+  /**
+   * 把一件事放进用户的审批队列（DSH-REQ-480，approval_push）：宿主补上来源（编排者自己的会话 + 分组）
+   * 后转交主进程入队到 hub。受理即回；用户裁决后主进程另行转告编排者。
+   */
+  enqueueApproval: (fields: ApprovalPushFields) => { ok: boolean; error?: string };
 }
 
 function textResult(text: string): { content: Array<{ type: "text"; text: string }>; details: Record<string, never> } {
@@ -466,5 +491,96 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
     },
   };
 
-  return [groupSessions, sessionRead, sessionAsk, sessionAnswer, sessionSpawn, scheduleList, scheduleSet, scheduleRemove, sessionAbort];
+  const approvalPush: ToolDefinition = {
+    name: "approval_push",
+    label: "Push a decision to the approval queue",
+    description:
+      "把一件你必须让用户拍板的事放进用户的**审批队列**（桌面端右栏「审批」），用户裁决后你会收到一条转告。"
+      + "适用：需要授权的危险动作（permission）、拿不准的取舍（question）、需求状态推进的确权（status-advance）、"
+      + "验收结论（acceptance）。这是异步的：入队后接着做不依赖它的事，不要原地等，也不要再用 ask_user 问同一件事。",
+    promptSnippet: "把待裁决事项放进用户的审批队列",
+    promptGuidelines: [
+      "不确定的判断 / 验收 / 状态推进请示入队，不要自己拍板。",
+      "status-advance 必须先完成逐条核验（base.md 假账防线）再入队，把核验证据写进 agentAssessment：逐项列核对了什么、结果如何；没核验就入队等于让用户替你背书。",
+      "title 一句话说清要裁决什么；options 给 2~4 个选项原文、推荐项放第一个，并在 agentAssessment 里写明推荐理由。",
+      "同一件事只入队一次；收到裁决后按裁决执行，并把结果汇报给用户。",
+    ],
+    parameters: Type.Object({
+      type: Type.Unsafe<ApprovalQueueType>(
+        Type.String({
+          description: "permission（授权）| question（请示）| status-advance（状态推进）| acceptance（验收）",
+        }),
+      ),
+      title: Type.String({ description: "一句话说清要裁决什么（≤200 字）" }),
+      detail: Type.String({ description: "背景与依据：要做什么、为什么需要裁决、影响范围" }),
+      options: Type.Optional(
+        Type.Array(Type.String({ description: "选项原文" }), {
+          description: "可点的选项原文（2~4 个，推荐项在前）；不传 = 只有「同意 / 拒绝」",
+        }),
+      ),
+      agentAssessment: Type.Optional(
+        Type.String({ description: "你的判断与核验证据（status-advance 必填）：结论 + 依据" }),
+      ),
+      risk: Type.Optional(
+        Type.Unsafe<ApprovalQueueRisk>(
+          Type.String({ description: "hard-deny（硬黑名单：sudo/生产写/git push…）| needs-user | policy-allowed" }),
+        ),
+      ),
+    }),
+    async execute(_id, params) {
+      const p = params as {
+        type?: string;
+        title?: string;
+        detail?: string;
+        options?: string[];
+        agentAssessment?: string;
+        risk?: string;
+      };
+      const type = p.type as ApprovalQueueType;
+      if (!APPROVAL_PUSH_TYPES.includes(type)) {
+        return textResult(`type 不合法：${p.type ?? "(空)"}。只能是 ${APPROVAL_PUSH_TYPES.join(" | ")}。`);
+      }
+      const title = (p.title ?? "").trim();
+      if (!title) return textResult("title 为空：用一句话写清要用户裁决什么。");
+      const detail = (p.detail ?? "").trim();
+      if (!detail) {
+        return textResult("detail 为空：写明背景与依据（要做什么、为什么需要裁决）。只给标题，用户没法判断。");
+      }
+      // 用户在队列里是「点选项即裁决」：没有选项就点不了，所以缺省给一对通用选项。
+      const options = (p.options ?? []).map((o) => String(o).trim()).filter(Boolean).slice(0, 8);
+      const assessment = (p.agentAssessment ?? "").trim();
+      if (type === "status-advance" && !assessment) {
+        return textResult(
+          "status-advance 必须带 agentAssessment：先完成逐条核验，再把核对了什么、结果如何写进去（假账防线）。",
+        );
+      }
+      const risk = p.risk as ApprovalQueueRisk | undefined;
+      const result = api.enqueueApproval({
+        type,
+        title: title.slice(0, 200),
+        detail,
+        options: options.length >= 2 ? options : ["同意", "拒绝"],
+        ...(assessment ? { agentAssessment: assessment } : {}),
+        ...(risk && APPROVAL_PUSH_RISKS.includes(risk) ? { risk } : {}),
+      });
+      if (!result.ok) return textResult(`没入队：${result.error ?? "原因未知"}`);
+      return textResult(
+        `已入队（${approvalTypeLabel(type)}）：${title.slice(0, 200)}\n`
+          + `用户裁决后你会收到通知。这期间不要重复入队，也不要再用 ask_user 问同一件事；先做不依赖它的部分。`,
+      );
+    },
+  };
+
+  return [
+    groupSessions,
+    sessionRead,
+    sessionAsk,
+    sessionAnswer,
+    approvalPush,
+    sessionSpawn,
+    scheduleList,
+    scheduleSet,
+    scheduleRemove,
+    sessionAbort,
+  ];
 }

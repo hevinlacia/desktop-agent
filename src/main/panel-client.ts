@@ -17,8 +17,15 @@ import type {
   PanelRequirement,
   PanelRequirementBundle,
   PanelProjectRequirementBundle,
+  ApprovalQueueItem,
 } from "../shared/protocol";
 import { matchProjectForPath } from "../shared/projectMatch";
+import {
+  APPROVAL_DEFAULT_TTL_HOURS,
+  normalizeApprovalItem,
+  normalizeApprovalItems,
+  type ApprovalQueueListStatus,
+} from "../shared/approval-queue";
 
 /** 单次请求超时：右侧栏是辅助信息，绝不能拖慢界面。 */
 const REQUEST_TIMEOUT_MS = 4000;
@@ -1092,4 +1099,281 @@ export async function setPanelCmdqPool(opts: {
     }
   }
   return { ok: false, hubUrl: candidates[0] ?? "", error: lastError };
+}
+
+// ---- 审批队列（DSH-REQ-480：hub `/api/approval/queue` 的访问层）----------
+//
+// hub 直挂（不代理到 worker）：待决项的 SSOT 在 hub。**裁决回写不在这里做**——宿主里挂着的对话框、
+// cmdq 子进程的 stdin 都只有本机碰得到，主进程落完裁决后按 `item.source.kind` 自己路由（见 index.ts）。
+
+/** hub 侧的字段上限（approval-queue 的写路径校验）：超限整条 400，这里先裁到上限内，宁可截断也不丢。 */
+const APPROVAL_TITLE_MAX = 300;
+const APPROVAL_DETAIL_MAX = 20_000;
+const APPROVAL_OPTIONS_MAX = 32;
+const APPROVAL_OPTION_MAX = 300;
+const APPROVAL_ASSESSMENT_MAX = 4_000;
+const APPROVAL_TTL_MAX_HOURS = 720;
+
+/**
+ * 写请求的最小注入点（测试替身用；默认走全局 fetch）：发一个 JSON body，回状态码与解析后的响应体。
+ * 响应体不是 JSON 时给 `{ error: 原文前 400 字 }`，调用方不必区分两种失败形态。
+ */
+export type PostJson = (
+  url: string,
+  init: { body: string; timeoutMs: number },
+) => Promise<{ status: number; payload: unknown }>;
+
+const defaultPostJson: PostJson = async (url, init) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), init.timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: init.body,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let payload: unknown;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = { error: text.slice(0, 400) };
+    }
+    return { status: res.status, payload };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/**
+ * 向 hub 发一个写请求，按候选地址依次尝试。
+ *
+ * 2xx 与 4xx（429 除外）都是 hub 的**明确答复**，直接返回、不换地址重试：几个候选地址指向同一个 hub，
+ * 换入口重试结果只会一样，还会把「版本冲突」这类确定性拒绝拖成几倍超时，更糟的是把一个已经
+ * 生效的写请求再发一遍。网络错误 / 5xx / 429 才换下一个候选。
+ */
+async function postHubJson(opts: {
+  candidates: string[];
+  path: string;
+  body: unknown;
+  postJson: PostJson;
+  timeoutMs: number;
+}): Promise<{ hubUrl: string; status: number; payload: unknown } | { hubUrl: string; error: string }> {
+  let lastHub = opts.candidates[0] ?? "";
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of opts.candidates) {
+    lastHub = hubUrl;
+    try {
+      const { status, payload } = await opts.postJson(`${hubUrl}${opts.path}`, {
+        body: JSON.stringify(opts.body),
+        timeoutMs: opts.timeoutMs,
+      });
+      if ((status >= 200 && status < 300) || (status >= 400 && status < 500 && status !== 429)) {
+        return { hubUrl, status, payload };
+      }
+      lastError = `HTTP ${status}`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { hubUrl: lastHub, error: `Agent Panel 不可达（${lastError}）` };
+}
+
+/**
+ * 入队请求体（纯函数）：**只挑 hub 认识的字段**——hub 的入队体 `deny_unknown_fields`，
+ * 把契约里的 id/status/version/createdAt… 原样发过去会被 400 拒收。id 由 hub 生成；
+ * 有效期按宿主给的 expiresAt−createdAt 折成整小时（与缺省 24h 相同就不带）。
+ */
+export function approvalEnqueueBody(item: ApprovalQueueItem): Record<string, unknown> {
+  const source = item.source;
+  const has = (value: string | undefined): value is string => typeof value === "string" && value.trim().length > 0;
+  const clip = (value: string, max: number) => value.trim().slice(0, max);
+  const body: Record<string, unknown> = {
+    source: {
+      kind: source.kind,
+      ...(has(source.sessionFile) ? { sessionFile: source.sessionFile } : {}),
+      ...(has(source.sessionId) ? { sessionId: source.sessionId } : {}),
+      ...(has(source.dialogId) ? { dialogId: source.dialogId } : {}),
+      ...(has(source.appealId) ? { appealId: source.appealId } : {}),
+      ...(has(source.cmdqTaskId) ? { cmdqTaskId: source.cmdqTaskId } : {}),
+      ...(has(source.groupPath) ? { groupPath: source.groupPath } : {}),
+    },
+    type: item.type,
+    title: clip(item.title, APPROVAL_TITLE_MAX) || "(无标题)",
+    detail: clip(item.detail ?? "", APPROVAL_DETAIL_MAX),
+    options: item.options
+      .filter((o): o is string => has(o))
+      .slice(0, APPROVAL_OPTIONS_MAX)
+      .map((o) => clip(o, APPROVAL_OPTION_MAX)),
+    ...(has(item.agentAssessment) ? { agentAssessment: clip(item.agentAssessment, APPROVAL_ASSESSMENT_MAX) } : {}),
+    ...(item.risk ? { risk: item.risk } : {}),
+  };
+  const ttlHours = Math.round((item.expiresAt - item.createdAt) / 3_600_000);
+  if (ttlHours >= 1 && ttlHours <= APPROVAL_TTL_MAX_HOURS && ttlHours !== APPROVAL_DEFAULT_TTL_HOURS) {
+    body.ttlHours = ttlHours;
+  }
+  return body;
+}
+
+/**
+ * decide 非 2xx 时的可展示文案。hub 的统一错误体是 `{ok:false, errorCode, error, reason?, current?}`：
+ * `current` 是 hub 上那条的最新状态（已裁决 / 已撤回 / 版本已变），把它翻成人话，
+ * 而不是把「HTTP 409」甩给用户。
+ */
+export function approvalDecideFailure(
+  status: number,
+  payload: unknown,
+): { error: string; reason: string | null; current: ApprovalQueueItem | null } {
+  const body = isRecord(payload) ? payload : {};
+  const reason = asString(body.reason) ?? null;
+  const current = normalizeApprovalItem(body.current);
+  const raw = asString(body.error) ?? "";
+  let error: string;
+  if (reason === "version-conflict" && current?.status === "pending") {
+    error = `这条待决项刚被更新（当前第 ${current.version} 版），列表已刷新，请按最新内容重新裁决`;
+  } else if (reason === "version-conflict" || reason === "already-decided") {
+    const by = current?.decidedBy ? `（${current.decidedBy}）` : "";
+    error = `这条已被裁决：${current?.choice || "（未知选项）"}${by}`;
+  } else if (reason === "already-withdrawn") {
+    error = "这条已被撤回，无需再裁决";
+  } else if (status === 404) {
+    error = "hub 上没有这条待决项（可能已被清理）";
+  } else {
+    error = raw ? `HTTP ${status}：${raw}` : `HTTP ${status}`;
+  }
+  return { error, reason, current };
+}
+
+export interface ApprovalQueueListResult {
+  ok: boolean;
+  /** 实际使用的 hub 地址；ok=false 时是最后尝试的地址。 */
+  hubUrl: string;
+  items: ApprovalQueueItem[];
+  error?: string;
+}
+
+/** 读审批队列列表（`GET /api/approval/queue`）：状态缺省 pending，createdAt 倒序。失败不抛。 */
+export async function fetchApprovalQueue(opts: {
+  status?: ApprovalQueueListStatus;
+  limit?: number;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<ApprovalQueueListResult> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  const query = new URLSearchParams();
+  if (opts.status) query.set("status", opts.status);
+  if (opts.limit) query.set("limit", String(Math.max(1, Math.floor(opts.limit))));
+  const text = query.toString();
+  const lastUrl = candidates[candidates.length - 1] ?? "";
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const payload = await fetchJson(`${hubUrl}/api/approval/queue${text ? `?${text}` : ""}`, timeoutMs);
+      return { ok: true, hubUrl, items: normalizeApprovalItems(payload) };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: lastUrl, items: [], error: `Agent Panel 不可达（${lastError}）` };
+}
+
+export type ApprovalEnqueueResult =
+  | { ok: true; hubUrl: string; item: ApprovalQueueItem | null; deduped: boolean }
+  | { ok: false; hubUrl: string; error: string };
+
+/**
+ * 入队一条待决项（`POST /api/approval/queue`）。hub 按来源键幂等：同来源已有 pending 项时不新建，
+ * 返回现有项 + `deduped:true`。失败不抛（入队是旁路，不该影响发起方）。
+ */
+export async function enqueueApprovalQueue(opts: {
+  item: ApprovalQueueItem;
+  configUrl: string;
+  postJson?: PostJson;
+  timeoutMs?: number;
+}): Promise<ApprovalEnqueueResult> {
+  const posted = await postHubJson({
+    candidates: candidateHubUrls(opts.configUrl),
+    path: "/api/approval/queue",
+    body: approvalEnqueueBody(opts.item),
+    postJson: opts.postJson ?? defaultPostJson,
+    timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
+  });
+  if ("error" in posted) return { ok: false, ...posted };
+  const failure = approvalDecideFailure(posted.status, posted.payload);
+  return posted.status >= 200 && posted.status < 300
+    ? {
+        ok: true,
+        hubUrl: posted.hubUrl,
+        item: normalizeApprovalItem(isRecord(posted.payload) ? posted.payload.item : null),
+        deduped: isRecord(posted.payload) && posted.payload.deduped === true,
+      }
+    : { ok: false, hubUrl: posted.hubUrl, error: failure.error };
+}
+
+export type ApprovalDecideResult =
+  | { ok: true; hubUrl: string; item: ApprovalQueueItem }
+  | { ok: false; hubUrl: string; error: string; reason: string | null; current: ApprovalQueueItem | null };
+
+/**
+ * 裁决一条待决项（`POST /api/approval/queue/:id/decide`，version 乐观锁）。
+ *
+ * `version` 必须是调用方从列表里读到的那个：hub 拿它做 CAS，不一致 409 并带回 `current`。
+ * 没带 version 直接判失败，不猜一个值去撞——撞上了就等于绕过了乐观锁。
+ */
+export async function decideApprovalQueue(opts: {
+  id: string;
+  choice: string;
+  note?: string;
+  version: number;
+  configUrl: string;
+  postJson?: PostJson;
+  timeoutMs?: number;
+}): Promise<ApprovalDecideResult> {
+  const candidates = candidateHubUrls(opts.configUrl);
+  const id = opts.id.trim();
+  const choice = opts.choice.trim();
+  if (!id || !choice) {
+    return { ok: false, hubUrl: candidates[0] ?? "", error: "缺少待决项编号或裁决选项", reason: null, current: null };
+  }
+  if (!Number.isInteger(opts.version) || opts.version < 1) {
+    return {
+      ok: false,
+      hubUrl: candidates[0] ?? "",
+      error: "缺少待决项版本号（裁决必须基于列表里读到的版本），请刷新后重试",
+      reason: null,
+      current: null,
+    };
+  }
+  const posted = await postHubJson({
+    candidates,
+    path: `/api/approval/queue/${encodeURIComponent(id)}/decide`,
+    body: {
+      choice,
+      ...(opts.note?.trim() ? { note: opts.note.trim() } : {}),
+      decidedBy: "user",
+      version: opts.version,
+    },
+    postJson: opts.postJson ?? defaultPostJson,
+    timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
+  });
+  if ("error" in posted) return { ok: false, hubUrl: posted.hubUrl, error: posted.error, reason: null, current: null };
+  if (posted.status >= 200 && posted.status < 300) {
+    const item = normalizeApprovalItem(isRecord(posted.payload) ? posted.payload.item : null);
+    // 2xx 但回的 item 形状不认识：裁决多半已落库，如实报成功但拿不到最新条目会误导用户再点一次
+    // （下次就是 409 already-decided）——所以按失败处理并写明原因。
+    if (item) return { ok: true, hubUrl: posted.hubUrl, item };
+    return {
+      ok: false,
+      hubUrl: posted.hubUrl,
+      error: "hub 已受理裁决，但返回的条目无法识别：请切到「已裁决」核对结果，不要重复提交",
+      reason: null,
+      current: null,
+    };
+  }
+  const failure = approvalDecideFailure(posted.status, posted.payload);
+  return { ok: false, hubUrl: posted.hubUrl, ...failure };
 }

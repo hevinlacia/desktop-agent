@@ -29,12 +29,14 @@ const PENDING_DIALOG_NOTIFY_DELAY_MS = 8_000;
 const PENDING_DIALOG_NOTIFY_COOLDOWN_MS = 90_000;
 
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import type * as Pi from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "@earendil-works/pi-coding-agent";
 import type {
   AgentEvent,
+  ApprovalQueueItem,
   SessionIndexRow,
   SuperAgentConfig,
   SuperGroupStatus,
@@ -69,7 +71,7 @@ import {
   SCHEDULES_MAX,
   type SuperSchedule,
 } from "./super-schedule";
-import { createSuperAgentTools, type AnswerDialogResult, type PendingDialogView, type SiblingMessageView } from "./super-tools";
+import { createSuperAgentTools, type AnswerDialogResult, type ApprovalPushFields, type PendingDialogView, type SiblingMessageView } from "./super-tools";
 import {
   claimPendingInjections,
   type InjectionCandidate,
@@ -87,9 +89,11 @@ import {
   parseApprovalPolicy,
   summarizeDialogForAgent,
   type ApprovalPolicy,
+  type ApprovalVerdict,
   type DialogSummary,
 } from "./approval-policy";
 import { appendApprovalAudit } from "./approval-audit";
+import { dialogAnswerProblem, permissionQueueItem } from "./dialog-approval";
 import { scanGroupSessionDirs } from "./sessionScan";
 import { DEFAULT_SUPER_AGENT_CONFIG, SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
@@ -894,6 +898,9 @@ export class AgentHost {
       case "extensionUiResponse":
         this.resolveDialog(req.response);
         return null;
+      case "answerDialog":
+        // 审批队列裁决回写（DSH-REQ-480）：同步处理、不 await，所以也能安全地绕过串行队列。
+        return this.answerQueuedDialog(req.sessionFile, req.dialogId, req.choice);
       case "init":
       case "shutdown":
         throw new Error(`${req.cmd} 不应到达这里`);
@@ -979,7 +986,10 @@ export class AgentHost {
   }
 
   /** super agent 的跨会话工具集：分组 = 它自己会话的 cwd。 */
-  private superTools(target: { cwd: string; sessionManager: { getSessionId(): string } }) {
+  private superTools(target: {
+    cwd: string;
+    sessionManager: { getSessionId(): string; getSessionFile(): string | undefined };
+  }) {
     return createSuperAgentTools({
       groupPath: target.cwd,
       selfId: () => target.sessionManager.getSessionId(),
@@ -1001,7 +1011,45 @@ export class AgentHost {
       listSchedules: () => this.schedulesForTarget(target.cwd),
       upsertSchedule: (entry) => this.saveSchedule(target.cwd, entry),
       removeSchedule: (id) => this.deleteSchedule(target.cwd, id),
+      enqueueApproval: (fields) => this.enqueueOrchestratorApproval(target, fields),
     });
+  }
+
+  /**
+   * 编排者的 approval_push（DSH-REQ-480）：补上来源后转交主进程入队到 hub。
+   *
+   * 来源记编排者**自己**的会话：用 target（发起工具调用的 runtime）而不是 `this.session`——
+   * 编排者经常在后台跑（用户此刻看着别的会话），`this.session` 是界面当前会话，记错了裁决就转告不到它。
+   * 受理即回、不等 hub 响应；裁决到达后主进程用 promptSuper 转告（按 groupPath 定位编排者）。
+   */
+  private enqueueOrchestratorApproval(
+    target: { cwd: string; sessionManager: { getSessionId(): string; getSessionFile(): string | undefined } },
+    fields: ApprovalPushFields,
+  ): { ok: boolean; error?: string } {
+    const now = Date.now();
+    this.send({
+      kind: "approvalQueueItem",
+      item: {
+        id: "",
+        source: {
+          kind: "orchestrator-decision",
+          sessionId: target.sessionManager.getSessionId(),
+          sessionFile: target.sessionManager.getSessionFile() ?? undefined,
+          groupPath: target.cwd.replace(/\/+$/, ""),
+        },
+        type: fields.type,
+        title: fields.title,
+        detail: fields.detail,
+        options: fields.options ?? [],
+        ...(fields.agentAssessment ? { agentAssessment: fields.agentAssessment } : {}),
+        ...(fields.risk ? { risk: fields.risk } : {}),
+        status: "pending",
+        createdAt: now,
+        expiresAt: now + 24 * 3_600_000,
+        version: 1,
+      },
+    });
+    return { ok: true };
   }
 
   /** 某个会话的实时状态（池内 runtime + 按会话归属的待答对话框）。 */
@@ -2096,7 +2144,10 @@ export class AgentHost {
     origin?: { id: string; file: string | null },
   ): Promise<T> {
     if (opts?.signal?.aborted) return Promise.resolve(pick(undefined));
-    const id = `ui-${++this.dialogSeq}`;
+    // id 要跨进程重启唯一（DSH-REQ-480）：审批队列按「来源 + dialogId」在 hub 去重，纯自增序号
+    // 每次 Agent 重启都从 1 重数，新的权限确认会被当成「同一条已入队」而悄悄丢掉。
+    // 序号保留在前面是为了人读（编排者的工具输出里仍是 `ui-7-…`），后缀只负责不撞号。
+    const id = `ui-${++this.dialogSeq}-${randomUUID().slice(0, 8)}`;
     const sessionId = origin?.id ?? this.session.sessionId;
     const sessionFile = origin ? origin.file : (this.session.sessionFile ?? null);
     return new Promise<T>((resolve) => {
@@ -2121,6 +2172,39 @@ export class AgentHost {
 
   private resolveDialog(response: ExtensionUiResponse) {
     this.pendingDialogs.get(response.id)?.settle(response);
+  }
+
+  /**
+   * 审批队列的裁决回写（DSH-REQ-480）：用户在右栏「审批」里点了选项，主进程带着条目里的
+   * `source.sessionFile + dialogId + choice` 转来这里。校验与回写帧都复用跨会话代答那套，
+   * 另外逐笔记审计（authority=user、actorSessionFile=null = 裁决来自审批队列而不是某个编排者）。
+   */
+  private answerQueuedDialog(
+    sessionFile: string,
+    dialogId: string,
+    choice: string,
+  ): { ok: boolean; error?: string } {
+    const dialog = this.pendingDialogs.get(dialogId);
+    const problem = dialogAnswerProblem(dialog, { sessionFile, dialogId, choice });
+    if (problem || !dialog) return { ok: false, error: problem ?? "对话框不可作答" };
+    const summary = this.dialogSummaryOf(dialog.request);
+    this.resolveDialog(this.responseFor(dialog.request, choice));
+    appendApprovalAudit({
+      ts: new Date().toISOString(),
+      sessionId: dialog.sessionId,
+      sessionFile: dialog.sessionFile,
+      sessionLabel: null,
+      dialogId,
+      dialogKind: dialog.request.kind,
+      title: summary.title ?? "",
+      command: summary.options ? extractCommand(summary) : null,
+      authority: "user",
+      rule: null,
+      choice,
+      actorSessionFile: null,
+    });
+    this.log("info", `审批队列代答：${dialog.sessionId.slice(0, 8)} ${dialogId} → ${choice}`);
+    return { ok: true };
   }
 
   // ---- 跨会话代答（DSH-REQ-476 P0）----------------------------------------
@@ -2235,6 +2319,13 @@ export class AgentHost {
   private async notifySuperOfPendingDialog(superFile: string, dialogId: string) {
     const dialog = this.pendingDialogs.get(dialogId);
     if (!dialog) return; // 已被作答/超时，不用打扰
+    const summary = this.dialogSummaryOf(dialog.request);
+    const policy = this.currentApprovalPolicy();
+    const verdict = classifyAutoAnswer(summary, policy);
+    // 审批队列（DSH-REQ-480）：权限确认一律入队，**不受下面给编排者的节流影响**——节流防的是
+    // 刷编排者的上下文，队列是给用户看的独立列表，少一条就是少一次裁决机会。
+    // 提问类不入队：答案是一句话，队列的「点选项」承接不了（代答提问 = 替用户表达意图）。
+    if (isPermissionDialog(summary)) this.enqueuePermissionDialog(dialog, summary, verdict, superFile);
     const now = Date.now();
     const last = this.lastDialogNotifyAt.get(superFile) ?? 0;
     if (now - last < PENDING_DIALOG_NOTIFY_COOLDOWN_MS) {
@@ -2243,9 +2334,6 @@ export class AgentHost {
       return;
     }
     const label = this.freshPoolEntry(dialog.sessionFile ?? "")?.runtime.session.sessionName ?? null;
-    const summary = this.dialogSummaryOf(dialog.request);
-    const policy = this.currentApprovalPolicy();
-    const verdict = classifyAutoAnswer(summary, policy);
     const text = [
       "[super-pending-dialog] 兄弟会话有对话框在等人处理（DSH-REQ-476）",
       summarizeDialogForAgent({
@@ -2273,6 +2361,34 @@ export class AgentHost {
     } catch (err) {
       this.log("warn", `待答提示注入编排者失败：${errorMessage(err)}`);
     }
+  }
+
+  /**
+   * 把一个还挂着的权限确认交给主进程入队到 hub 审批队列（DSH-REQ-480）。
+   *
+   * 只有落盘会话入队：内存会话没有 sessionFile，队列裁决回来也定位不到对话框，入队就是一条
+   * 点了必然「回写未送达」的死项。入队结果由主进程记日志，这里发完即走、不等待。
+   */
+  private enqueuePermissionDialog(
+    dialog: PendingDialog,
+    summary: DialogSummary,
+    verdict: ApprovalVerdict,
+    superFile: string,
+  ): void {
+    if (!dialog.sessionFile) return;
+    const groupPath =
+      (this.cwdOfSessionFile(superFile) ?? this.freshPoolEntry(superFile)?.runtime.cwd ?? "").replace(/\/+$/, "") || null;
+    this.send({
+      kind: "approvalQueueItem",
+      item: permissionQueueItem({
+        dialogId: dialog.request.id,
+        sessionId: dialog.sessionId,
+        sessionFile: dialog.sessionFile,
+        groupPath,
+        summary,
+        verdict,
+      }),
+    });
   }
 
   /**
@@ -2402,7 +2518,8 @@ export class AgentHost {
 type AgentToMainLike =
   | { kind: "event"; event: AgentEvent }
   | { kind: "log"; level: LogLevel; message: string }
-  | { kind: "superSchedulesChanged"; superSchedules: Record<string, SuperScheduleItem[]> };
+  | { kind: "superSchedulesChanged"; superSchedules: Record<string, SuperScheduleItem[]> }
+  | { kind: "approvalQueueItem"; item: ApprovalQueueItem };
 
 function diagnosticLevel(type: "info" | "warning" | "error"): LogLevel {
   return type === "warning" ? "warn" : type;

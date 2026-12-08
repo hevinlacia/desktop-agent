@@ -1,0 +1,25 @@
+src/main/hubFetch.ts
+  b041efd361e7ff03 1-67
+src/main/hubFetch.test.ts
+  b041efd361e7ff03 1-52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "d766330347bb32c7e916e3c01b9ba6f582c358fe",
+  "prompts": {
+    "b041efd361e7ff03": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25573-7dbc-75be-9d19-2f6a4b4fea6c",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 119,
+      "total_deletions": 0,
+      "accepted_lines": 119,
+      "overriden_lines": 0
+    }
+  }
+}

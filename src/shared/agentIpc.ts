@@ -129,7 +129,8 @@ export interface AgentReplies {
   models: ModelInfo[];
   stats: SessionStats;
   setModel: null;
-  setThinkingLevel: null;
+  /** 设置思考等级：返回 pi 夹取后的生效值与当前模型的可选档位（DSK-REQ-487）。 */
+  setThinkingLevel: { level: string; levels: string[] };
   setPoolConfig: null;
   setSuperAgents: null;
   setSuperConfig: null;

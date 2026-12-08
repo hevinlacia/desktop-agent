@@ -8,6 +8,7 @@ import { DESKTOP_BUILTIN_COMMANDS } from "@shared/desktopCommands";
 import type { SlashCommand, WireImage } from "@shared/protocol";
 import { CommandSuggestions } from "./CommandSuggestions";
 import { ModelPicker } from "@/components/layout/ModelPicker";
+import { ThinkingPicker } from "./ThinkingPicker";
 import { SessionMeters } from "./SessionMeters";
 import { cn } from "@/lib/utils";
 
@@ -344,9 +345,11 @@ export function InputBox() {
           />
         </div>
         <div className="flex items-center justify-between gap-2 pl-3 pb-1.5 pr-1.5">
-          {/* 左侧胶囊插槽：会话模型 chip（REQ-356，只切当前会话）+ 运行状态胶囊；后续可挂更多胶囊能力 */}
+          {/* 左侧胶囊插槽：会话模型 chip（REQ-356，只切当前会话）+ 思考等级 chip（DSK-REQ-487）
+              + 运行状态胶囊；后续可挂更多胶囊能力 */}
           <div className="flex min-w-0 items-center gap-1.5">
             <ModelPicker mode="session" variant="chip" />
+            <ThinkingPicker />
             {canSendToSuper && (
               <button
                 type="button"

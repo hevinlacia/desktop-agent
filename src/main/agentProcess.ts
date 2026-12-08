@@ -383,7 +383,7 @@ export class AgentProcess {
   }
 
   setThinkingLevel(level: string) {
-    return this.send<void>((id) => ({ id, cmd: "setThinkingLevel", level }));
+    return this.send<{ level: string; levels: string[] }>((id) => ({ id, cmd: "setThinkingLevel", level }));
   }
 
   respondExtensionUi(response: ExtensionUiResponse) {

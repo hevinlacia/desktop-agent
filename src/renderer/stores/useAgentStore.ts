@@ -68,6 +68,8 @@ interface AgentStore {
   /** pi settings 全局默认模型（REQ-356）：左上角选择器展示/切换它，新会话起始模型。 */
   defaultModel: ModelInfo | null;
   thinkingLevel: string;
+  /** 当前模型的可选思考等级（DSK-REQ-487）：来自 pi，模型不支持思考时只有 `off`。 */
+  thinkingLevels: string[];
   messages: ChatMessage[];
   /** 更早的消息（「加载更早」往前翻页累积，REQ-346）；state 只带最近一页。 */
   olderMessages: ChatMessage[];
@@ -411,6 +413,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   model: null,
   defaultModel: null,
   thinkingLevel: "off",
+  thinkingLevels: [],
   messages: [],
   stats: null,
   lastUsage: null,
@@ -1567,12 +1570,19 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async setModel(provider, modelId, persist = false) {
     await agentClient.setModel(provider, modelId, persist);
     const state = await agentClient.state();
-    set({ model: state.model, defaultModel: state.defaultModel });
+    // 换模型会改可选档位，pi 也会把超能力的思考等级夹下来（DSK-REQ-487），所以一并刷新。
+    set({
+      model: state.model,
+      defaultModel: state.defaultModel,
+      thinkingLevel: state.thinkingLevel,
+      thinkingLevels: state.thinkingLevels,
+    });
   },
 
   async setThinkingLevel(level) {
-    await agentClient.setThinkingLevel(level);
-    set({ thinkingLevel: level });
+    // 以 pi 夹取后的生效值为准：模型上限低于用户点的档位时它会降档，界面不能乐观写入。
+    const applied = await agentClient.setThinkingLevel(level);
+    set({ thinkingLevel: applied.level, thinkingLevels: applied.levels });
   },
 }));
 
@@ -1629,6 +1639,7 @@ function chatSnapshot(s: AgentStore): Partial<AgentStore> {
     model: s.model,
     defaultModel: s.defaultModel,
     thinkingLevel: s.thinkingLevel,
+    thinkingLevels: s.thinkingLevels,
     messages: s.messages,
     olderMessages: s.olderMessages,
     hasOlder: s.hasOlder,
@@ -1668,6 +1679,7 @@ function hydrate(state: SessionState): Partial<AgentStore> {
     model: state.model,
     defaultModel: state.defaultModel,
     thinkingLevel: state.thinkingLevel,
+    thinkingLevels: state.thinkingLevels,
     messages: state.messages,
     // 会话切换/刷新后翻页状态重置（REQ-346）：新页从 state 带来的最近一页重新算。
     olderMessages: [],

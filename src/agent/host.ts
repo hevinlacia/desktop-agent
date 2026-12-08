@@ -925,7 +925,8 @@ export class AgentHost {
       }
       case "setThinkingLevel":
         this.session.setThinkingLevel(req.level as ThinkingLevel);
-        return null;
+        // 以 pi 夹取后的生效值为准（模型不支持那么高的档位时会自动降档）。
+        return { level: this.session.thinkingLevel, levels: this.session.getAvailableThinkingLevels() };
       case "extensionUiResponse":
         this.resolveDialog(req.response);
         return null;
@@ -957,6 +958,8 @@ export class AgentHost {
       model: toModelInfo(s.model),
       defaultModel: toModelInfo(this.defaultModel() ?? undefined),
       thinkingLevel: s.thinkingLevel,
+      // 可选档位由 pi 按模型能力给出（虚拟路由模型也有自己的档位表），界面只负责展示。
+      thinkingLevels: s.getAvailableThinkingLevels(),
       isStreaming: s.isStreaming,
       isCompacting: s.isCompacting,
       // 只带最近一页（REQ-346）：大会话全量过 IPC + 全量渲染是切换卡顿的另一半根因。

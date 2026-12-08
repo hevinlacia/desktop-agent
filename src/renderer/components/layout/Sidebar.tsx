@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { agentClient } from "@/services/agentClient";
-import { cn, formatTokens } from "@/lib/utils";
+import { formatTokens } from "@/lib/utils";
 import type { CmdqPoolConfigState } from "@shared/protocol";
 import { generateToken } from "@shared/serveToken";
 import { SessionGroups } from "./SessionGroups";
@@ -151,8 +151,6 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
   const saveConfig = useAgentStore((s) => s.saveConfig);
   const reloadConfig = useAgentStore((s) => s.reloadConfig);
   const model = useAgentStore((s) => s.model);
-  const thinkingLevel = useAgentStore((s) => s.thinkingLevel);
-  const setThinkingLevel = useAgentStore((s) => s.setThinkingLevel);
   const lastUsage = useAgentStore((s) => s.lastUsage);
   const cwd = useAgentStore((s) => s.cwd);
 
@@ -234,8 +232,6 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const levels = ["off", "low", "medium", "high"];
-
   return (
     <div
       data-modal-open
@@ -261,26 +257,6 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
               {model.reasoning ? " · 支持推理" : ""}
             </div>
           )}
-        </Group>
-
-        <Group label="思考强度">
-          <div className="flex gap-1">
-            {levels.map((l) => (
-              <button
-                key={l}
-                type="button"
-                onClick={() => void setThinkingLevel(l)}
-                className={cn(
-                  "flex-1 rounded py-0.5 text-[10px] uppercase transition",
-                  thinkingLevel === l
-                    ? "bg-accent text-white"
-                    : "bg-surface-sunken text-ink-muted hover:text-ink",
-                )}
-              >
-                {l}
-              </button>
-            ))}
-          </div>
         </Group>
 
         <Group label="工作分组">

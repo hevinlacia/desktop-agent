@@ -9,6 +9,7 @@
 #   bash launch-isolated.sh --no-copy-config   # 全新空 userData（无打开会话）
 #   bash launch-isolated.sh --no-build     # 跳过 just build（复用上次的 out/）
 #   bash launch-isolated.sh --port 9330    # 换 CDP 端口（默认 9223，被占自动 +1）
+#   bash launch-isolated.sh --userdata <dir>  # 自定义实例身份（多实例并存时必传；默认 <repo>/tmp/isolated-userdata）
 #   bash launch-isolated.sh -h
 #
 # 退出码：0 成功；2 环境/端口/前置问题（报错带下一步指引）；3 CDP 等待超时。
@@ -19,6 +20,7 @@ COPY_CONFIG=1
 DO_BUILD=1
 WAIT_SEC=45
 REPO=""
+UD_OVERRIDE=""
 
 usage() { sed -n '2,14p' "$0"; exit 0; }
 
@@ -29,6 +31,7 @@ while [ $# -gt 0 ]; do
     --no-copy-config) COPY_CONFIG=0; shift ;;
     --no-build) DO_BUILD=0; shift ;;
     --wait) WAIT_SEC="$2"; shift 2 ;;
+    --userdata) UD_OVERRIDE="${2:-}"; [ -z "$UD_OVERRIDE" ] && { echo "[ERROR] --userdata 需要目录参数"; exit 2; }; shift 2 ;;
     *) echo "[ERROR] 未知参数：$1（--help 看用法）"; exit 2 ;;
   esac
 done
@@ -41,10 +44,19 @@ cd "$REPO"
 
 command -v bun >/dev/null 2>&1 || { echo "[ERROR] 找不到 bun。已尝试 PATH 全部位置。下一步：mise 环境下直接调 bun（shim 自动解析版本），或先 just install"; exit 2; }
 
-# ---- 已有隔离实例在跑则拒绝重复启动 ----
-if pgrep -f "isolated[-]userdata" >/dev/null 2>&1; then
-  echo "[ERROR] 已有一个隔离实例在跑（匹配到 isolated-userdata 进程）。下一步：先 bash $SCRIPT_DIR/stop-isolated.sh 再启动"
-  exit 2
+# ---- 只拒绝「同一个实例身份」重复启动（多实例并存是允许的，见 DSH-REQ-477）----
+UD="$REPO/tmp/isolated-userdata"
+[ -n "$UD_OVERRIDE" ] && UD="${UD_OVERRIDE%/}"
+case "$UD" in
+  /*) : ;;
+  *) UD="$REPO/$UD" ;;
+esac
+if [ -d "$UD" ] && [ -f "$UD/.launch-bun-pid" ]; then
+  OLD="$(cat "$UD/.launch-bun-pid" 2>/dev/null || true)"
+  if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then
+    echo "[ERROR] 这个实例身份（$UD）已经在跑（bun pid=$OLD）。下一步：bash $SCRIPT_DIR/stop-isolated.sh --userdata $UD 先停；要并存就换 --userdata 目录"
+    exit 2
+  fi
 fi
 
 # ---- build ----
@@ -58,7 +70,6 @@ if [ "$DO_BUILD" = 1 ]; then
 fi
 
 # ---- userData 准备 ----
-UD="$REPO/tmp/isolated-userdata"
 LIVE_CONFIG="$HOME/.config/desktop-agent/config.json"
 mkdir -p "$UD"
 if [ "$COPY_CONFIG" = 1 ]; then
@@ -89,6 +100,8 @@ nohup env -u ELECTRON_RENDERER_URL DESKTOP_AGENT_USERDATA="$UD" DESKTOP_AGENT_RE
 BUN_PID=$!
 echo "$BUN_PID" > "$UD/.launch-bun-pid"
 echo "$PORT" > "$UD/.launch-port"
+# 实例身份落盘约定：停止/清单一律按 DESKTOP_AGENT_USERDATA 精确定位，不按 cmdline 形状猜
+# （PGID 不落盘：bun 是 preview 父进程，PGID 不代表 electron 树，容易误导出「按组杀」的想法）
 
 # ---- 等 CDP 就绪 ----
 echo "==> 等待 CDP 就绪（最长 ${WAIT_SEC}s）"
@@ -116,7 +129,7 @@ echo ""
 echo "启动完成："
 echo "  CDP 端口:   $PORT"
 echo "  页面 WS:    $WS_URL"
-echo "  userData:   $UD"
+echo "  userData:   $UD（本实例身份：停止时用 --userdata 指定它）"
 echo "  日志:       $LOG"
 echo "  bun PID:    $BUN_PID（仅记录；停止请用 stop-isolated.sh，它处理 electron 进程树）"
 echo ""

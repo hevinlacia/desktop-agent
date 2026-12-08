@@ -83,13 +83,22 @@ cdp.close();
 `linux-desktop-screenshot` skill（`--list` 找 UUID → `--uuid`）。或 CDP `Page.captureScreenshot`。
 **截完必须 `read` 回读**，不看图不算取证。
 
-### 5. 清理与交付
+### 5. 清理与交付（按实例身份停，绝不按命令形状停）
 
 ```bash
-bash "$(skill-path tools/desktop-agent-verify)/scripts/stop-isolated.sh"
+S="$(skill-path tools/desktop-agent-verify)/scripts"
+bash "$S/list-instances.sh"                                    # 先看清单：谁是用户实例、谁是隔离实例
+bash "$S/stop-isolated.sh" --userdata <上面那行的 userData>      # 再按身份停
 ```
 
-清理后 `pgrep -f "isolated[-]userdata" | wc -l` 必须为 0（不要 `pkill -f <子串>`：会自杀）。
+**红线（DSH-REQ-477，2026-12-08 实测事故）**：用户 `just dev` 实例与隔离实例的命令行**都是** `electron .`，
+用 `ps | grep electron` 之类按**命令形状**选进程必然误伤——那次把用户 dev 实例一起杀了、在跑的会话被打断。
+只允许按**实例身份**（userData 路径，`list-instances.sh` / `stop-isolated.sh` 已固化）或**端口**定位；
+禁止 `ps|grep|awk|kill` 组合，禁止 `pkill -f <子串>`（自身 cmdline 含同样子串会自杀）。
+
+多实例并存是允许的：每个隔离实例用独立 `--userdata`（如 `tmp/isolated-userdata-<task>`），
+按身份停互不影响。清理后 `list-instances.sh --json` 里只应剩 `kind=user` 的行；
+若有残留，先查「是谁把它拉起来的」，不要扩大 kill 范围。
 交付前 `git status --short` 复核未跟踪的 `.ts`/`.test.ts` 源文件。
 
 ## Required Checks

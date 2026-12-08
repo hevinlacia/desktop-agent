@@ -145,6 +145,11 @@ interface AgentStore {
   bootstrap: () => Promise<void>;
   applyEvent: (event: AgentEvent) => void;
   send: (text: string, images?: WireImage[]) => Promise<void>;
+  /** 发送目标（DSH-REQ-479）：session = 本会话（默认）；super = 本组编排者。不持久化，切会话复位。 */
+  sendTarget: "session" | "super";
+  setSendTarget: (t: "session" | "super") => void;
+  /** 转发给本组编排者：宿主侧定位编排者会话（sessionFile 精确匹配 superAgents）。 */
+  sendToSuper: (text: string, images?: WireImage[]) => Promise<void>;
   /** 重发对话里最后一条用户消息（上游断流等瞬态失败后的恢复动作，REQ-370）。 */
   resendLastUserMessage: () => Promise<void>;
   /** 会话回退（REQ-372）：按渲染层 user 消息的「距最新序号」（0=最新一条）回退到它之前，文本回填草稿。 */
@@ -933,6 +938,31 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
+  sendTarget: "session",
+  setSendTarget: (t) => set({ sendTarget: t }),
+
+  async sendToSuper(text, images) {
+    const trimmed = text.trim();
+    if (!trimmed && !images?.length) return;
+    const cfg = await configClient.get();
+    const st = ensureGroups(
+      { groups: cfg.groups, activeGroupId: cfg.activeGroupId, openSessions: cfg.openSessions },
+      cfg.cwd,
+    );
+    const group = st.groups.find((g) => g.id === st.activeGroupId);
+    if (!group) throw new Error("当前没有激活分组");
+    const outcome = await agentClient.sendToSuper(trimmed, { images, groupPath: group.path });
+    if (outcome === "handled") return;
+    // 编排者侧的消息不在本会话上下文里：给一条本地提示说明转给了谁，
+    // 免得用户以为没发出去（编排者会话那边会看到「编排者派发」样式的消息）。
+    set((s) => ({
+      messages: [
+        ...s.messages,
+        notice(`已转发给「${group.label}」编排者（在本会话不显示回复；切到编排者对话看进展）`, "info"),
+      ],
+    }));
+  },
+
   /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发。 */
   async sendCore(text: string, images: WireImage[] | undefined, steerWhileRunning?: boolean) {
     const trimmed = text.trim();
@@ -1021,6 +1051,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   },
 
   async switchSession(path, knownName) {
+    set({ sendTarget: "session" });
     // 切换进行中或目标就是当前会话时直接忽略：连点不该排队多次整页重挂（实测表现为越点越卡）。
     const cur = get();
     // fork 视图展开时先本地收起（REQ-445）：对话区挂着的是旁路会话，

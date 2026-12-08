@@ -77,6 +77,13 @@ export const agentClient = {
       images: opts?.images,
       ...(opts?.target ? { target: opts.target } : {}),
     }),
+  /** 把消息（含图片）转给本组编排者（DSH-REQ-479）：受理即回，不等它跑完。 */
+  sendToSuper: (text: string, opts?: { images?: WireImage[]; groupPath?: string }) =>
+    call("agent_send_super", {
+      text,
+      images: opts?.images,
+      groupPath: opts?.groupPath ?? "",
+    }),
   /** target=fork：中止 fork 旁路会话（REQ-445），主会话不受影响。 */
   abort: (opts?: { target?: "fork" }) =>
     call("agent_abort", opts?.target ? { target: opts.target } : null),

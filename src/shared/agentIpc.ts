@@ -51,6 +51,7 @@ export type AgentRequest =
    * `target`（REQ-445）：缺省 = 当前会话；`fork` = 推到 fork 旁路会话（主会话照常跑，互不影响）。
    */
   | { id: number; cmd: "prompt"; text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[]; target?: "fork" }
+  | { id: number; cmd: "promptSuper"; text: string; images?: WireImage[]; groupPath: string }
   | { id: number; cmd: "abort"; target?: "fork" }
   /** Fork 旁路会话（REQ-445）：创建 / 同步到最新位置 / 收起 / 取状态。 */
   | { id: number; cmd: "forkCreate" }

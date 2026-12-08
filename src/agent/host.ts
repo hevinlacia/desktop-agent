@@ -790,6 +790,10 @@ export class AgentHost {
         return this.enqueueSibling(this.currentFile ?? this.session.sessionId, () =>
           this.prompt(req.text, req.streamingBehavior, req.images),
         );
+      case "promptSuper":
+        // 把消息转给本组编排者（DSH-REQ-479）：渲染层「发到编排者」目标切换的宿主实现。
+        // 图片随消息一起转发；编排者侧来源标 super（复用 DSH-REQ-478 的排队认领）。
+        return this.sendToSuperAgent(req.groupPath, req.text, req.images);
       case "abort":
         if (req.target === "fork") {
           if (this.fork) await this.fork.runtime.session.abort();
@@ -1125,6 +1129,67 @@ export class AgentHost {
     this.evictIfNeeded();
     this.log("info", `super 派活：冷加载会话入池 ${path}（池 ${this.pool.size}/${this.poolSize}）`);
     return rt;
+  }
+
+  /**
+   * 把消息转发给本组编排者（DSH-REQ-479）：渲染层「发到编排者」目标切换的宿主实现。
+   *
+   * 查找用 sessionFile 精确匹配 superAgents 映射（渲染层传来的 groupPath 只做日志归属），
+   * 不按 cwd 前缀猜——两个分组路径有嵌套时会歧义。
+   * 转发走 askSibling 同款语义：受理即回，queued 时由 DSH-REQ-478 的 pending 认领补来源标记；
+   * 编排者卡在授权/提问时如实报错（宿主不代答），渲染层把消息退回输入框让用户自己决定。
+   */
+  private async sendToSuperAgent(
+    groupPath: string,
+    text: string,
+    images?: WireImage[],
+  ): Promise<PromptOutcome> {
+    const body = text.trim();
+    if (!body && !images?.length) throw new Error("消息为空");
+    const hit = Object.entries(this.superAgents).find(([, file]) => {
+      const cwd = this.cwdOfSessionFile(file) ?? this.freshPoolEntry(file)?.runtime.cwd ?? "";
+      return cwd.replace(/\/+$/, "") === groupPath.replace(/\/+$/, "");
+    });
+    const superFile = hit?.[1];
+    if (!superFile) {
+      throw new Error("这个分组没有配置编排者：切到分组设置里创建，或直接在本会话继续");
+    }
+    if (superFile === (this.currentFile ?? this.session.sessionFile)) {
+      // 已经在编排者会话里：普通发送即可（不该走到这，渲染层会隐藏切换）
+      return this.prompt(body, undefined, images);
+    }
+    // askSibling 只支持文本：带图时把图片落盘成临时文件，正文里引用路径，
+    // 编排者侧用 read 工具查看（WireImage 通道只面向当前会话的 prompt）。
+    let forward = body;
+    if (images?.length) {
+      const dir = "/tmp/pi/super-relay";
+      fs.mkdirSync(dir, { recursive: true });
+      const lines: string[] = body ? [body, ""] : [];
+      lines.push(`[图片 x${images.length}]（已存到下列路径，用 read 工具查看）：`);
+      images.forEach((img, i) => {
+        const ext = img.mimeType.includes("jpeg") ? "jpg" : img.mimeType.includes("webp") ? "webp" : "png";
+        const file = `${dir}/${Date.now()}-${i + 1}.${ext}`;
+        fs.writeFileSync(file, Buffer.from(img.data, "base64"));
+        lines.push(`- ${file}`);
+      });
+      forward = lines.join("\n");
+    }
+    const before = this.siblingState(superFile);
+    if (before.pendingKind) {
+      throw new Error(
+        before.pendingKind === "permission"
+          ? "编排者正卡在授权确认上，先把那个处理掉再发（或用 session_answer 代答）"
+          : "编排者正等你回答一个问题，先处理那个对话框再发",
+      );
+    }
+    const result = await this.askSibling(superFile, forward);
+    if (result.accepted === "blocked") {
+      throw new Error("编排者正卡在对话框上，暂时接收不了新消息");
+    }
+    if (result.accepted === "busy") {
+      throw new Error("编排者忙（并发上限），稍后再发");
+    }
+    return result.accepted;
   }
 
   /** 把一条指令派发到另一个会话：不等完成，只回报受理结果与目标当前状态。 */

@@ -253,6 +253,11 @@ export class AgentProcess {
     return this.send<SessionState>((id) => ({ id, cmd: "state" }));
   }
 
+  /** 把消息（含图片）转给本组编排者（DSH-REQ-479）：渲染层「发到编排者」目标切换用。 */
+  promptSuper(text: string, images: WireImage[] | undefined, groupPath: string) {
+    return this.send<PromptOutcome>((id) => ({ id, cmd: "promptSuper", text, ...(images ? { images } : {}), groupPath }));
+  }
+
   prompt(text: string, streamingBehavior?: "steer" | "followUp", images?: WireImage[], target?: "fork") {
     return this.send<PromptOutcome>((id) => ({
       id,

@@ -53,7 +53,7 @@ git worktree add .worktrees/<task> -b req/<需求号或slug>   # 已有则直接
 ### 1. 静态门禁（不允许管道吞退码）
 
 ```bash
-bash "$(skill-path tools/desktop-agent-verify)/scripts/verify-static.sh"
+bash <repo>/.agents/skills/desktop-agent-verify/scripts/verify-static.sh
 ```
 
 内部 = `just typecheck` + `bun run test`，各自独立判退码（历史事故：`| tail -1 &&` 吞掉 typecheck 失败，
@@ -62,7 +62,7 @@ bash "$(skill-path tools/desktop-agent-verify)/scripts/verify-static.sh"
 ### 2. 启动隔离实例
 
 ```bash
-bash "$(skill-path tools/desktop-agent-verify)/scripts/launch-isolated.sh" --copy-config
+bash <repo>/.agents/skills/desktop-agent-verify/scripts/launch-isolated.sh --copy-config
 ```
 
 - 独立 userData（`tmp/isolated-userdata`）+ CDP 端口 9223，不动用户实例。
@@ -100,7 +100,7 @@ cdp.close();
 ### 5. 清理与交付（按实例身份停，绝不按命令形状停）
 
 ```bash
-S="$(skill-path tools/desktop-agent-verify)/scripts"
+S=<repo>/.agents/skills/desktop-agent-verify/scripts
 bash "$S/list-instances.sh"                                    # 先看清单：谁是用户实例、谁是隔离实例
 bash "$S/stop-isolated.sh" --userdata <上面那行的 userData>      # 再按身份停
 ```

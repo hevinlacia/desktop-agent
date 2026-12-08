@@ -189,6 +189,11 @@ export interface SessionState {
   /** pi settings 里的全局默认模型（新会话的起始模型）；未设置时为 null。左上角选择器展示/切换的就是它。 */
   defaultModel: ModelInfo | null;
   thinkingLevel: string;
+  /**
+   * 当前模型可选的思考等级（pi 的 getAvailableThinkingLevels，按从低到高排列）。
+   * 模型不支持思考时只有 `off` 一档——界面据此隐藏思考等级入口（DSK-REQ-487）。
+   */
+  thinkingLevels: string[];
   isStreaming: boolean;
   isCompacting: boolean;
   messages: ChatMessage[];

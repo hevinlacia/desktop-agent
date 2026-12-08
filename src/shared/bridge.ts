@@ -14,6 +14,7 @@ import type {
   PanelProjectRequirementBundle,
   PanelEdgeProbeArgs,
   PanelEdgeProbeResult,
+  HubTrafficSummary,
   SubagentViewBundle,
   PanelReviewBundle,
   PromptOutcome,
@@ -120,6 +121,8 @@ export const COMMANDS = [
   "panel_requirement_release",
   // edge 节点轻量探测（REQ-472）：渲染层直连 hub 撞 CSP/CORS，探测下沉主进程
   "panel_edge_probe",
+  // 右下角真实流量汇总（主进程 hub 出口打点，替代已移除的合成测速）
+  "panel_traffic",
 ] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
@@ -257,6 +260,7 @@ export interface CommandIO {
    * 失败以 `{ok:false,error}` 作为**返回值**带回（不是抛错），渲染层据此保留上一次数值。
    */
   panel_edge_probe: { args: PanelEdgeProbeArgs; result: PanelEdgeProbeResult };
+  panel_traffic: { args: null; result: HubTrafficSummary };
 }
 
 /** 命令的统一返回：成功带 data，失败带可直接展示给用户的 error。 */

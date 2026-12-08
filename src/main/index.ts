@@ -19,6 +19,7 @@ import { runSelfTest } from "./selftest";
 import { resolveStatusMachine } from "@shared/statusMachine";
 import { fetchDeployFreeze, setDeployFreeze, setPanelCmdqPool } from "./panel-client";
 import { probeEdge } from "./edgeProbe";
+import { hubTrafficSummary } from "./hubTraffic";
 import {
   cancelCmdqTask,
   fetchCmdqPoolConfig,
@@ -494,6 +495,7 @@ function createHandlers(): CommandHandlers {
     dialog_pick_directory: ({ defaultPath }) => pickDirectory(defaultPath),
     // edge 节点轻量探测（REQ-472）：渲染进程直连 hub 会撞 CSP/CORS，网络统一在主进程做。
     panel_edge_probe: (args) => probeEdge(args),
+    panel_traffic: () => hubTrafficSummary(),
   };
 }
 

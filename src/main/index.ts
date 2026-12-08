@@ -305,7 +305,8 @@ function createHandlers(): CommandHandlers {
     agent_fork_state: () => agent.forkState(),
     agent_new_session: (args) => agent.newSession(args?.cwd),
     agent_switch_session: ({ sessionPath }) => agent.switchSession(sessionPath),
-    agent_set_pool_config: ({ poolSize, idleSuspendMs }) => agent.setPoolConfig(poolSize, idleSuspendMs),
+    agent_set_pool_config: ({ poolSize, hotPoolSize, idleSuspendMs }) =>
+      agent.setPoolConfig(poolSize, idleSuspendMs, [], hotPoolSize),
     agent_set_super_agents: ({ superAgents }) => agent.setSuperAgents(superAgents),
     agent_new_super_agent: ({ cwd }) => agent.newSuperAgent(cwd),
     agent_set_super_config: ({ superAgent }) => agent.setSuperConfig(superAgent),
@@ -581,13 +582,19 @@ function applyConfig(next: AppConfig): AppConfig {
     return saved;
   } else if (
     saved.sessionPoolSize !== prev.sessionPoolSize ||
+    saved.sessionHotPoolSize !== prev.sessionHotPoolSize ||
     saved.sessionIdleSuspendMinutes !== prev.sessionIdleSuspendMinutes ||
     JSON.stringify(exemptSessionFiles(saved)) !== JSON.stringify(exemptSessionFiles(prev))
   ) {
-    // 池参数热生效（REQ-346）：不需要重启，直接推给 Agent 子进程。
+    // 池参数热生效（REQ-346/DSH-REQ-483）：不需要重启，直接推给 Agent 子进程。
     // 豁免集变化也热推（REQ-352）：分组开关会话会改变各组默认会话。
     void agent
-      .setPoolConfig(saved.sessionPoolSize, saved.sessionIdleSuspendMinutes * 60_000, exemptSessionFiles(saved))
+      .setPoolConfig(
+        saved.sessionPoolSize,
+        saved.sessionIdleSuspendMinutes * 60_000,
+        exemptSessionFiles(saved),
+        saved.sessionHotPoolSize,
+      )
       .catch((err: unknown) => sendBootError(`会话池参数下发失败：${errorMessage(err)}`));
   }
   // super agent 运行参数变化（REQ-443 P2）：巡检定时器与并发上限即时生效。
@@ -655,6 +662,7 @@ function agentOptions(cfg: AppConfig): AgentInitOptions {
     persistSession,
     extensions: cfg.extensions,
     sessionPoolSize: cfg.sessionPoolSize,
+    sessionHotPoolSize: cfg.sessionHotPoolSize,
     sessionIdleSuspendMs: cfg.sessionIdleSuspendMinutes * 60_000,
     sessionIdleExemptFiles: exemptSessionFiles(cfg),
     superAgents: cfg.superAgents ?? {},

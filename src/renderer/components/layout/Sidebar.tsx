@@ -358,6 +358,21 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
                   最近用过的会话各驻留一个完整运行时，池内切换瞬时（不重建）；代价是内存。保存立即生效。
                 </span>
               </label>
+              <label className="mt-2 block text-[11px] text-ink-muted">
+                热池名额（DSH-REQ-483，0 = 关闭）
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={draft.sessionHotPoolSize}
+                  onChange={(e) => setDraft({ ...draft, sessionHotPoolSize: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] text-ink outline-none focus:border-accent/60"
+                />
+                <span className="mt-1 block text-[10px] leading-snug text-ink-muted/60">
+                  池内按「优先级（super agent 优先）+ 最近使用」排名的前 N 名免闲置挂起、永不过期；
+                  掉出排名自动降级回冷池。名额永驻即常驻内存，默认关闭。
+                </span>
+              </label>
               <div className="mt-3 border-t border-border-subtle pt-2">
                 <div className="text-[11px] text-ink-muted">编排者（分组 super agent）</div>
                 <div className="mt-1 text-[10px] leading-snug text-ink-muted/60">

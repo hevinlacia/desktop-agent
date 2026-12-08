@@ -26,6 +26,8 @@ export interface AgentInitOptions {
   extensions: boolean;
   /** 会话常驻池大小（REQ-346）：最近用过的会话各持一个运行时，池内切换瞬时。 */
   sessionPoolSize: number;
+  /** 热池名额（DSH-REQ-483）：排名前 N 免闲置挂起；0 = 关闭。宿主会夹到 ≤ sessionPoolSize。 */
+  sessionHotPoolSize: number;
   /** 闲置挂起毫秒数：超过就释放池内会话的运行时（0 = 不挂起）。 */
   sessionIdleSuspendMs: number;
   /** 各分组默认会话（openSessions[0]）豁免闲置挂起（REQ-352 软驻留）。 */
@@ -77,7 +79,7 @@ export type AgentRequest =
   | { id: number; cmd: "stats" }
   | { id: number; cmd: "setModel"; provider: string; modelId: string; persist?: boolean }
   | { id: number; cmd: "setThinkingLevel"; level: string }
-  | { id: number; cmd: "setPoolConfig"; poolSize: number; idleSuspendMs: number; idleExemptFiles: string[] }
+  | { id: number; cmd: "setPoolConfig"; poolSize: number; hotPoolSize: number; idleSuspendMs: number; idleExemptFiles: string[] }
   /** 同步 super agent 映射（REQ-443）：配置变更或新建 super agent 后由主进程下发。 */
   | { id: number; cmd: "setSuperAgents"; superAgents: Record<string, string> }
   /** 同步 super agent 运行参数（REQ-443 P2）：巡检定时器与派活并发上限即时生效。 */

@@ -465,6 +465,11 @@ export interface AppConfig {
   sessionPoolSize: number;
   /** 闲置挂起分钟数：池内会话超过这个时长未使用就释放运行时（0 = 不挂起）。回切走一次冷加载。 */
   sessionIdleSuspendMinutes: number;
+  /**
+   * 热池名额（DSH-REQ-483）：池内按「优先级（super > 普通）+ 最近使用」排名的前 N 名免闲置挂起，
+   * 永不过期；掉出排名自动降级为冷池成员。0 = 关闭（兼容旧行为）。
+   */
+  sessionHotPoolSize: number;
 }
 
 /** 会话分组：一个工作目录。 */

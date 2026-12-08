@@ -1,6 +1,6 @@
 ---
 name: desktop-agent-verify
-description: "desktop-agent（Electron 桌面端）开发→验证→交付统一流程：三层生效模型（renderer HMR / main+agent 重启 / pi 扩展重启会话）、静态门禁、隔离实例 + CDP DOM 断言、截图取证、热部署到用户 just dev 实例、安全清理、症状速查、Electron 宿主与 pi 的关系、产品 UI 约定。 触发词：desktop agent 开发、desktop-agent 验证、隔离实例、CDP 断言、HMR 生效确认、改完没生效、subagent 在桌面端、Electron 宿主 pi、窗口截图、热部署到我的实例、UI 改版约定。"
+description: "desktop-agent（Electron 桌面端）开发→验证→交付统一流程：worktree 落点检查、三层生效模型（renderer HMR / main+agent 重启 / pi 扩展重启会话）、静态门禁、隔离实例 + CDP DOM 断言、截图取证、需求会话绑定、热部署到用户 just dev 实例、安全清理、症状速查、Electron 宿主与 pi 的关系、产品 UI 约定。 触发词：desktop agent 开发、desktop-agent 验证、隔离实例、CDP 断言、HMR 生效确认、改完没生效、subagent 在桌面端、Electron 宿主 pi、窗口截图、热部署到我的实例、UI 改版约定。"
 allowed-tools: ["bash", "read", "write", "edit"]
 ---
 
@@ -21,6 +21,20 @@ pi 扩展存储本身的治理（那是 agent-panel / hub store 的 skill）。
 - 「改完怎么没生效」「这个按钮点了没反应」「为什么显示旧数据」
 - 「desktop agent 里 subagent 跑不起来」「Electron 里跑 pi」
 - 「UI 上调整一下布局/信息」——先读 `references/ui-conventions.md` 再动手
+
+## 落点检查（先于一切，30 秒）
+
+所有改动一律落在 `<repo>/.worktrees/<task>`（tools/ 全工作区统一，细则见 tools AGENTS.md「Worktree 协作」；主仓 checkout 保持中性分支 + 干净状态）：
+
+```bash
+cd <repo> && git fetch origin --quiet
+git worktree add .worktrees/<task> -b req/<需求号或slug>   # 已有则直接 cd 进去
+```
+
+- 门禁、隔离实例、build 都在 worktree 内跑。**验证脚本必须用仓内副本** `<repo>/.agents/skills/desktop-agent-verify/scripts/…`（随 worktree 走，SCRIPT_DIR 定位仓库根）；`skill-path` 指向的 panel 缓存副本定位不了仓库根（REPO 解析到 ~/.pi/agent，必报错），不要用它跑 scripts/。
+- **不要为了让用户 `just dev` 实例立即生效而改主仓**——主仓脏文件正是多会话互相踩踏的来源（2026-12-08 实测：两个并行会话同时改主仓 src/，一个改到一半才发现）。用户实例的生效时点 = 本分支 merge 回 main 之后（electron-vite watch 自动重启/HMR），在 Final Response 的「生效条件」里写明这个时点。
+- 例外：用户明确授权的单行文档/配置热修复可直改主仓（tools 规范例外条款），汇报里注明。
+- 机械保险：worktree-guard 扩展会在 edit/write 落在主仓 checkout 时拦一下（bash 写只提醒），按提示转 worktree 即可。
 
 ## 0. 先判层（30 秒，能省一小时）
 
@@ -103,6 +117,8 @@ bash "$S/stop-isolated.sh" --userdata <上面那行的 userData>      # 再按�
 
 ## Required Checks
 
+- [ ] 改动落在 worktree（.worktrees/<task>）：主仓 checkout 无本次改动；「生效条件」写明用户实例在 merge 回 main 后生效
+- [ ] 若本次登记/新建了需求：已执行 `panel.py req associate --id <reqId> --session-id <会话id>`（会话 id 用 get_session_info 工具自查）——不绑的话 hub by-session 查不到，桌面右侧「需求」栏会一直显示「当前会话没有绑定需求」
 - [ ] 静态门禁独立链首跑、显式判退码
 - [ ] 明确回答「这次改动需要 HMR / 重启 just dev / 重启 pi 会话」并在汇报里写出来
 - [ ] 隔离实例断言过（DOM 数据 + 截图回读双确认）

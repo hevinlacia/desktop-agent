@@ -7,7 +7,7 @@
  *
  * 数据：主进程代理 Panel `/api/config`（GET 读、POST patch），30s 轮询一次。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Truck } from "lucide-react";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
@@ -23,6 +23,9 @@ export function DeployFreezeBadge() {
   /** 本机 IPC 层面的失败（典型：main 进程还是旧代码，没有 panel_deploy_freeze_* 处理器）。
    *  必须与「Panel 不可达」分开显示，否则点击没反应时完全无从判断。 */
   const [ipcError, setIpcError] = useState<string | null>(null);
+  /** 给 mount effect 读最新 state 用，避免把 state 放进依赖数组（否则自激重跑）。 */
+  const stateRef = useRef<DeployFreezeState | null>(null);
+  stateRef.current = state;
 
   const reload = useCallback(async () => {
     try {
@@ -37,9 +40,11 @@ export function DeployFreezeBadge() {
 
   useEffect(() => {
     void reload();
-    // main 刚重启时第一次可能失败（命令尚未注册）：1.2s 后补一次
+    // main 刚重启时第一次可能失败（命令尚未注册）：1.2s 后补一次。
+    // 注意：state/ipcError 不能进依赖数组——reload 每次都 setState 新对象，
+    // 进了依赖会让 effect 自激重跑，变成无上限的 /api/config 请求风暴（实测 34 次/秒）。
     const retry = window.setTimeout(() => {
-      if (ipcError === null && state === null) void reload();
+      if (stateRef.current === null) void reload();
     }, 1200);
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void reload();
@@ -48,7 +53,7 @@ export function DeployFreezeBadge() {
       window.clearTimeout(retry);
       window.clearInterval(timer);
     };
-  }, [reload, ipcError, state]);
+  }, [reload]);
 
   const toggle = async () => {
     // 直接切换（用户口径：点一下就在开/关之间切，不要每次都弹原因输入）。

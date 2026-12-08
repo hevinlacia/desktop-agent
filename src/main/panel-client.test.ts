@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   candidateHubUrls,
+  complianceErrorNote,
+  fetchRequirementBranchNames,
   fetchSessionRequirements,
   isOnRealLan,
   normalizeReleaseAttachments,
   sessionRequirementIds,
   summarize,
+  summarizeBranchScope,
+  summarizeComplianceBranch,
 } from "./panel-client";
 
 describe("isOnRealLan 真假内网判定", () => {
@@ -170,5 +174,146 @@ describe("normalizeReleaseAttachments（REQ-467：hub 行是对象，主字段 f
     expect(normalizeReleaseAttachments([{ extension: "sql" }, 42, null])).toEqual([]);
     expect(normalizeReleaseAttachments(undefined)).toEqual([]);
     expect(normalizeReleaseAttachments("nope")).toEqual([]);
+  });
+});
+
+describe("summarizeBranchScope 需求分支提取（DSH-REQ-482）", () => {
+  it("多仓分支去重升序；脏行丢弃；非登记结构返回空数组（= 未登记）", () => {
+    const payload = {
+      ok: true,
+      round: 1,
+      scope: {
+        repos: [
+          { repoName: "a", branches: ["hevin.yang/feature/X", "hevin.yang/fix/A"] },
+          { repoName: "b", branches: ["hevin.yang/fix/A", "  ", 42, null] },
+        ],
+      },
+    };
+    expect(summarizeBranchScope(payload)).toEqual(["hevin.yang/feature/X", "hevin.yang/fix/A"]);
+    expect(summarizeBranchScope({ scope: { repos: [] } })).toEqual([]);
+    expect(summarizeBranchScope({})).toEqual([]);
+    expect(summarizeBranchScope(null)).toEqual([]);
+    expect(summarizeBranchScope("nope")).toEqual([]);
+  });
+});
+
+describe("summarizeComplianceBranch 规范分支名提取（DSH-REQ-482）", () => {
+  it("branchName 原样透出；空/缺失给规则未配置提示", () => {
+    expect(summarizeComplianceBranch({ branchName: "feature/1349119-xxx" })).toEqual({
+      name: "feature/1349119-xxx",
+    });
+    expect(summarizeComplianceBranch({ branchName: null })).toEqual({
+      name: null,
+      note: "命名规则未配置（adapter complianceBranch）",
+    });
+    expect(summarizeComplianceBranch({})).toEqual({
+      name: null,
+      note: "命名规则未配置（adapter complianceBranch）",
+    });
+    expect(summarizeComplianceBranch("nope")).toEqual({ name: null, note: "响应格式异常" });
+  });
+
+  it("complianceErrorNote 从 hub 错误响应提取人话原因", () => {
+    expect(complianceErrorNote('{"error":"需求尚未绑定 ONES 且未传入 ones 文本"}')).toBe(
+      "需求尚未绑定 ONES 且未传入 ones 文本",
+    );
+    expect(complianceErrorNote("plain gateway error")).toBe("plain gateway error");
+  });
+});
+
+describe("fetchRequirementBranchNames（DSH-REQ-482）", () => {
+  const base = { reqId: "WMS-REQ-435-x", configUrl: "http://hub.test" };
+  const regPayload = { scope: { repos: [{ branches: ["hevin.yang/feature/WMS-REQ-435-x"] }] } };
+
+  it("两端点都成功：返回登记分支唯一值 + 规范分支名", async () => {
+    const res = await fetchRequirementBranchNames({
+      ...base,
+      fetchJson: async (url) => {
+        expect(url).toContain("/api/requirement/branch-registration?reqId=WMS-REQ-435-x&round=1");
+        return regPayload;
+      },
+      postJson: async (url, body) => {
+        expect(url).toContain("/api/requirement/compliance-branch/preview");
+        expect(body).toEqual({ reqId: "WMS-REQ-435-x" });
+        return { status: 200, text: JSON.stringify({ branchName: "feature/1348467-xxx" }) };
+      },
+    });
+    expect(res).toEqual({
+      ok: true,
+      hubUrl: "http://hub.test",
+      reqId: "WMS-REQ-435-x",
+      reqBranches: ["hevin.yang/feature/WMS-REQ-435-x"],
+      complianceBranch: "feature/1348467-xxx",
+      complianceNote: undefined,
+      error: undefined,
+    });
+  });
+
+  it("未绑 ONES（400）不拖累需求分支：规范侧给原因置灰，需求分支照常", async () => {
+    const res = await fetchRequirementBranchNames({
+      ...base,
+      fetchJson: async () => regPayload,
+      postJson: async () => ({
+        status: 400,
+        text: JSON.stringify({ error: "需求尚未绑定 ONES 且未传入 ones 文本" }),
+      }),
+    });
+    expect(res.ok).toBe(true);
+    expect(res.reqBranches).toEqual(["hevin.yang/feature/WMS-REQ-435-x"]);
+    expect(res.complianceBranch).toBeNull();
+    expect(res.complianceNote).toBe("需求尚未绑定 ONES 且未传入 ones 文本");
+  });
+
+  it("需求分支未登记（空 repos）是有效结果，不触发换候选重试", async () => {
+    const res = await fetchRequirementBranchNames({
+      ...base,
+      fetchJson: async () => ({ scope: { repos: [] } }),
+      postJson: async () => ({ status: 200, text: JSON.stringify({ branchName: "feature/1-a" }) }),
+    });
+    expect(res.ok).toBe(true);
+    expect(res.reqBranches).toEqual([]);
+    expect(res.complianceBranch).toBe("feature/1-a");
+  });
+
+  it("第一候选网络失败换下一个；确定性答复（400）不重试", async () => {
+    const hub2 = "https://edge.tail260d93.ts.net";
+    const urls: string[] = [];
+    const res = await fetchRequirementBranchNames({
+      ...base,
+      fetchJson: async (url) => {
+        urls.push(url);
+        if (url.startsWith("http://hub.test")) throw new Error("boom");
+        return regPayload;
+      },
+      postJson: async (url) => {
+        urls.push(url);
+        if (url.startsWith("http://hub.test")) throw new Error("boom");
+        return { status: 400, text: '{"error":"未绑 ONES"}' };
+      },
+    });
+    expect(res.ok).toBe(true);
+    expect(res.reqBranches).toEqual(["hevin.yang/feature/WMS-REQ-435-x"]);
+    expect(res.complianceNote).toBe("未绑 ONES");
+    // GET 各试了两个候选；POST 只在第一候选打了一次（网络错误会重试，400 不重试）
+    expect(urls.filter((u) => u.includes("branch-registration")).length).toBe(2);
+    expect(urls.filter((u) => u.includes("compliance-branch/preview")).length).toBe(2);
+    void hub2;
+  });
+
+  it("hub 完全不可达：ok=false + 最后一次错误", async () => {
+    const res = await fetchRequirementBranchNames({
+      ...base,
+      timeoutMs: 10,
+      fetchJson: async () => {
+        throw new Error("down");
+      },
+      postJson: async () => {
+        throw new Error("down");
+      },
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe("down");
+    expect(res.reqBranches).toEqual([]);
+    expect(res.complianceBranch).toBeNull();
   });
 });

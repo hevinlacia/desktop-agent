@@ -728,6 +728,20 @@ export interface SubagentViewBundle {
 }
 
 /** 项目（分组）需求池（REQ-394）：右侧栏在「项目」模式下用它渲染整组需求。 */
+/** 需求分支名查询（DSH-REQ-482）：点编号弹卡片复制需求分支 / 公司规范分支用。 */
+export interface PanelRequirementBranchNames {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  /** 需求分支（round 1 登记 branches.json 全部仓分支唯一值，升序）；空数组 = 未登记。 */
+  reqBranches: string[];
+  /** 公司规范分支名（hub 由 ONES 绑定 + adapter 命名规则计算）；null = 未绑 ONES / 规则未配置。 */
+  complianceBranch: string | null;
+  /** 规范分支名拿不到的原因（未绑 ONES / 命名规则未配置），置灰提示用。 */
+  complianceNote?: string;
+  error?: string;
+}
+
 export interface PanelProjectRequirementBundle {
   ok: boolean;
   hubUrl: string;

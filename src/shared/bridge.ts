@@ -102,6 +102,7 @@ export const COMMANDS = [
   "panel_requirements",
   "panel_project_requirements",
   "panel_req_status_flow",
+  "panel_req_branch_names",
   "panel_req_set_status",
   "panel_deploy_freeze_get",
   "panel_deploy_freeze_set",
@@ -223,6 +224,8 @@ export interface CommandIO {
   };
   /** 需求状态切换（REQ-415）：读状态流 + 写状态。 */
   panel_req_status_flow: { args: { reqId: string }; result: import("./protocol").RequirementStatusFlowState };
+  /** 需求分支名（DSH-REQ-482）：round1 登记分支唯一值 + hub 计算的公司规范分支名，纯读。 */
+  panel_req_branch_names: { args: { reqId: string }; result: import("./protocol").PanelRequirementBranchNames };
   panel_req_set_status: {
     args: { reqId: string; status: string; note?: string };
     result: import("./protocol").RequirementStatusSetResult;

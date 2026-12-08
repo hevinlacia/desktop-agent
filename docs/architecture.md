@@ -129,6 +129,11 @@ session 对象会换成另一个文件。踩过的两个坑：
    `injectIntoSession` 注入；**编排者忙也消费这次触发**（写 lastRunAt 作废，不排队堆积）。增删改走
    `schedule_list/set/remove` 工具（只有编排者注入），写回经 `superSchedulesChanged` 消息由主进程
    落 config（SSOT），重启不重跑。消息来源标 `schedule`，渲染成「定时任务」。
+9. **编排者提示词**：super 会话经 `resourceLoaderOptions.appendSystemPrompt` 注入
+   `~/.pi/agent/orchestrators/base.md` + 按分组目录名小写匹配的 `<role>-orchestrator.md`
+   （与终端 `--append-system-prompt` 同一套文件，真源 store `asset:global/pi-orchestrators`）；
+   普通会话不注入，角色文件无匹配时只注入 base。解析纯函数在 `orchestrator-prompts.ts`——
+   只返回**存在的**文件路径（SDK 会把不存在的路径当字面文本注入）。
 
 为什么定时任务不走 cmdq：cmdq 的 wake 链路按 `session_id` 认领、30 分钟无人认领即清理、interrupt
 语义面向打断——都是「单次长命令终态唤醒」的一次性语义，没有「每 N 分钟重复」概念，伪造 sessionId

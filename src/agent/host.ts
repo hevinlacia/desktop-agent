@@ -56,6 +56,7 @@ import type {
 import type { AgentInitOptions, AgentRequest, LogLevel } from "@shared/agentIpc";
 import type { EarlierMessagesResult } from "@shared/protocol";
 import { mapSessionEvent, toChatMessage, toModelInfo, toSessionSummary } from "./mapping";
+import { orchestratorPromptFiles } from "./orchestrator-prompts";
 import { createPlainTheme } from "./plain-theme";
 import { clampPoolSize, mergeNameIndexRows, pageSlice, pickEvict, pickIdle, type PoolEntryState } from "./sessionPool";
 import { isWithinGroup, orderSiblingRows, patrolDue, tailSlice, toSiblingRow, type SiblingRow } from "./sibling";
@@ -185,6 +186,9 @@ export class AgentHost {
   /** 运行时工厂：start 与池内冷加载共用（原来内联在 start 里）。 */
   private readonly createRuntime: CreateAgentSessionRuntimeFactory = async (target) => {
     const settingsManager = this.pi.SettingsManager.create(target.cwd, target.agentDir);
+    // 编排者提示词注入：super 会话加载 ~/.pi/agent/orchestrators/ 下的定义（与终端
+    // --append-system-prompt 同一套文件、同一真源）；普通会话不注入。
+    const superTarget = this.isSuperTarget(target);
     const services = await this.pi.createAgentSessionServices({
       cwd: target.cwd,
       agentDir: target.agentDir,
@@ -194,6 +198,9 @@ export class AgentHost {
         // 没有终端可显示安装输出，交给 pi 自己捕获。
         packageCommandOutput: "capture",
         noExtensions: !this.options.extensions,
+        ...(superTarget
+          ? { appendSystemPrompt: orchestratorPromptFiles({ agentDir: target.agentDir, groupPath: target.cwd }) }
+          : {}),
         // CLI 默认带的三类内置扩展，SDK 会话默认不带；补齐以保持和命令行一致。
         extensionFactories: [
           this.pi.createCodemodeExtension(),
@@ -207,11 +214,11 @@ export class AgentHost {
       sessionManager: target.sessionManager,
       sessionStartEvent: target.sessionStartEvent,
       // super agent（REQ-443）：只有它的运行时拿到跨会话工具，普通会话不注入。
-      ...(this.isSuperTarget(target) ? { customTools: this.superTools(target) } : {}),
+      ...(superTarget ? { customTools: this.superTools(target) } : {}),
     });
     // super 会话统一叫「分组组长」（REQ-443）：老会话没名字的在这里补齐，新建的也走这条，
     // 这样终端 / 历史 / 侧栏看到的是同一个名字（侧栏另有同值兜底）。
-    if (this.isSuperTarget(target) && !created.session.sessionName) {
+    if (superTarget && !created.session.sessionName) {
       try {
         created.session.setSessionName(SUPER_AGENT_TITLE);
       } catch (err) {

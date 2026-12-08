@@ -5,6 +5,7 @@
  * 加密交给承载网络（Tailscale / WireGuard），协议本身不加密也不自己做握手重试。
  */
 import { createHash, timingSafeEqual } from "node:crypto";
+import { generateToken } from "../shared/serveToken";
 
 /** 一次连接的鉴权超时：连上后多久没完成 token 校验就断开。 */
 export const AUTH_TIMEOUT_MS = 8_000;
@@ -53,10 +54,7 @@ export function isCommandFrame(value: unknown): value is ServeCommandFrame {
   return typeof frameValue.id === "number" && typeof frameValue.cmd === "string";
 }
 
-/** 生成本机 serve 用的 token（32 字节随机，base64url）。 */
-export function generateToken(): string {
-  // 用 Web Crypto 的 getRandomValues：主进程与测试环境都有，避免再引依赖。
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Buffer.from(bytes).toString("base64url");
-}
+/** 生成本机 serve 用的 token（32 字节随机，base64url）。
+ * 实现在 shared 层（`src/shared/serveToken.ts`）：设置页的「重新生成」要在渲染进程里直接调，
+ * 那边没有 Buffer，只能用纯 JS 的 base64url 编码。 */
+export { generateToken };

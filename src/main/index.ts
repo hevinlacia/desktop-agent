@@ -9,8 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { AgentProcess } from "./agentProcess";
 import { remoteLink } from "./agentLink";
-import { startServe, type ServeHandle } from "./serve";
-import { generateToken } from "./serveProtocol";
+import { currentServe, restartServe, type ServeRuntimeDeps } from "./serve";
 import { configPath, getConfig, loadConfig, saveConfig } from "./config";
 import { legacyKWinWarning } from "./legacy";
 import { registerIpc, type CommandHandlers } from "./ipc";
@@ -62,8 +61,6 @@ import type { AppConfig } from "../shared/protocol";
 // 远程模式下不拉起本机子进程，而是连到对端的 serve 实例；两者只差一个传输工厂。
 let agent = new AgentProcess();
 let lastAgentStatus: AgentStatus | null = null;
-/** 本机 serve 句柄（未开启时为 null）。 */
-let serve: ServeHandle | null = null;
 /** 远程模式的目标描述（标题栏展示用）。 */
 let remoteInfo: { host: string; port: number } | null = null;
 
@@ -187,17 +184,17 @@ function wireAgentStreams(): void {
   });
   agent.onEvent.add((event) => {
     sendToRenderer(AGENT_EVENT_CHANNEL, event);
-    serve?.broadcast({ kind: "event", event });
+    currentServe()?.broadcast({ kind: "event", event });
   });
   agent.onLog.add((level, message) => {
     if (level === "error") console.error(`[agent] ${message}`);
     else if (level === "warn") console.warn(`[agent] ${message}`);
     else console.log(`[agent] ${message}`);
-    serve?.broadcast({ kind: "log", level, message });
+    currentServe()?.broadcast({ kind: "log", level, message });
   });
   agent.onStatus.add((status) => {
     lastAgentStatus = status;
-    serve?.broadcast({ kind: "status", status });
+    currentServe()?.broadcast({ kind: "status", status });
     if (status === "restarting") sendBootError("Agent 子进程意外退出，正在重启…");
     if (status === "crashed") {
       sendBootError("Agent 子进程反复崩溃，已停止自动重启。请退出应用后重试，并查看终端日志。");
@@ -206,45 +203,33 @@ function wireAgentStreams(): void {
 }
 
 /**
- * 启动 / 停止 serve（本机被远程接管）。
- * 开启条件：配置里 serve.enabled，或本次以 `--serve` 启动（远程模式下不提供 serve，避免中继成环）。
+ * serve 运行时依赖：转发命令到本机 agent，并把配置读写 / 报错交回宿主这一层。
+ * 每次启动现取——`agent` 会被远程模式换成 socket 实现，闭包里读当前值。
  */
-async function maybeStartServe(config: AppConfig, forceByFlag: boolean): Promise<void> {
-  const wanted = (config.serve.enabled || forceByFlag) && !config.remote;
-  if (!wanted) {
-    if (forceByFlag && config.remote) sendBootError("远程模式下不再提供 serve（避免连成环）");
-    return;
-  }
-  let token = config.serve.token;
-  if (!token) {
-    // 第一次开启：生成并写回配置，用户从配置里取到它填到另一端。
-    token = generateToken();
-    try {
+function serveDeps(): ServeRuntimeDeps {
+  return {
+    sendCommand: (payload) => agent.sendCommand(payload),
+    getConfig: () => getConfig(),
+    applyConfig: (next) => applyConfig(next),
+    log: (level, message) => {
+      if (level === "error") console.error(message);
+      else if (level === "warn") console.warn(message);
+      else console.log(message);
+    },
+    persistToken: (token) => {
       saveConfig({ ...getConfig(), serve: { ...getConfig().serve, token } });
       console.log(`[serve] 已生成访问 token 并写入配置：${configPath()}`);
-    } catch (err) {
-      sendBootError(`serve token 写入配置失败：${errorMessage(err)}`);
-      return;
-    }
-  }
-  try {
-    serve = await startServe(
-      {
-        sendCommand: (payload) => agent.sendCommand(payload),
-        getConfig: () => getConfig(),
-        applyConfig: (next) => applyConfig(next),
-        log: (level, message) => {
-          if (level === "error") console.error(message);
-          else if (level === "warn") console.warn(message);
-          else console.log(message);
-        },
-      },
-      { host: getConfig().serve.host, port: getConfig().serve.port, token },
-    );
-    console.log(`[serve] 监听 ${serve.host}:${serve.port}（远程客户端可用 token 接管本机 Agent）`);
-  } catch (err) {
-    sendBootError(`serve 启动失败（${getConfig().serve.host}:${getConfig().serve.port}）：${errorMessage(err)}`);
-  }
+    },
+    bootError: (message) => sendBootError(message),
+  };
+}
+
+/**
+ * 启动 / 停止 serve（本机被远程接管）。
+ * 具体语义全在 serve.ts 的 restartServe：先停再按配置起，远程模式下不提供 serve（避免成环）。
+ */
+async function maybeStartServe(config: AppConfig, forceByFlag: boolean): Promise<void> {
+  await restartServe(serveDeps(), config, { forceByFlag });
 }
 
 async function boot(): Promise<void> {
@@ -346,12 +331,15 @@ function createHandlers(): CommandHandlers {
     // 远程模式下配置归对端（分组路径、cwd 都是对端的路径，本地那份没意义）。
     config_get: () => (agent.isRemote() ? remoteConfigGet() : getConfig()),
     config_set: ({ config }) => (agent.isRemote() ? remoteConfigSet(config) : applyConfig(config)),
-    link_info: () => ({
-      mode: remoteInfo ? ("remote" as const) : ("local" as const),
-      ...(remoteInfo ? { host: remoteInfo.host, port: remoteInfo.port } : {}),
-      serving: Boolean(serve),
-      ...(serve ? { serveHost: serve.host, servePort: serve.port } : {}),
-    }),
+    link_info: () => {
+      const serve = currentServe();
+      return {
+        mode: remoteInfo ? ("remote" as const) : ("local" as const),
+        ...(remoteInfo ? { host: remoteInfo.host, port: remoteInfo.port } : {}),
+        serving: Boolean(serve),
+        ...(serve ? { serveHost: serve.host, servePort: serve.port } : {}),
+      };
+    },
     // 右侧需求栏：只读 Agent Panel，失败降级为可展示的 error（不抛）。
     panel_requirements: ({ sessionId }) =>
       fetchSessionRequirements({ sessionId, configUrl: getConfig().panelUrl }),
@@ -559,6 +547,22 @@ function applyConfig(next: AppConfig): AppConfig {
 
   if (saved.fullWidth !== prev.fullWidth || saved.fullHeight !== prev.fullHeight) {
     applyWindowSize();
+  }
+
+  // 本机 serve 设置变化（REQ-474）：地址/端口/token/开关任一改动都要重绑，不然新 token 要重启才生效。
+  // 延时一拍再重绑：config-set 可能就是远程客户端发来的，先让对方收到回复，再断开旧连接。
+  if (
+    saved.serve.enabled !== prev.serve.enabled ||
+    saved.serve.host !== prev.serve.host ||
+    saved.serve.port !== prev.serve.port ||
+    saved.serve.token !== prev.serve.token
+  ) {
+    // 远程配置变化也会影响 serve（成环守卫），但 restartServe 内部会重新判断，这里只负责触发。
+    setTimeout(() => {
+      void maybeStartServe(saved, false).catch((err: unknown) =>
+        sendBootError(`serve 重绑失败：${errorMessage(err)}`),
+      );
+    }, 0);
   }
 
   if (saved.cwd !== prev.cwd || saved.persistSession !== prev.persistSession || saved.extensions !== prev.extensions) {

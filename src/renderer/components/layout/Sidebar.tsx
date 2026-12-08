@@ -9,6 +9,7 @@ import { useAgentStore } from "@/stores/useAgentStore";
 import { agentClient } from "@/services/agentClient";
 import { cn, formatTokens } from "@/lib/utils";
 import type { CmdqPoolConfigState } from "@shared/protocol";
+import { generateToken } from "@shared/serveToken";
 import { SessionGroups } from "./SessionGroups";
 import { SuperScheduleList } from "./SuperScheduleList";
 
@@ -601,6 +602,7 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
             </div>
             <div className="mt-1 flex items-center gap-1">
               <input
+                data-role="serve-token-input"
                 value={draft.serve.token}
                 onChange={(e) => setDraft({ ...draft, serve: { ...draft.serve, token: e.target.value } })}
                 placeholder="token（留空则首次启动自动生成）"
@@ -608,7 +610,11 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
               />
               <button
                 type="button"
-                onClick={() => setDraft({ ...draft, serve: { ...draft.serve, token: "" } })}
+                data-role="serve-token-regen"
+                onClick={() =>
+                  // 当场生成并显示，保存后由主进程重绑 serve（不用重启应用）。
+                  setDraft({ ...draft, serve: { ...draft.serve, token: generateToken() } })
+                }
                 className="shrink-0 rounded border border-border-subtle px-1.5 py-1 text-[10px] text-ink-muted transition hover:bg-surface-sunken"
               >
                 重新生成
@@ -617,6 +623,7 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
             <div className="mt-1 text-[10px] leading-snug text-ink-muted/60">
               只绑回环时远程连不上；要对端可达改成 Tailscale IP（如 100.x.x.x）或 0.0.0.0。
               每一条连接都必须先通过 token 校验，没有 token 时 serve 拒绝启动。
+              重新生成后保存即生效（serve 自动重绑），无需重启；已连上的远程实例会被断开，需要用新 token 重连。
             </div>
           </Group>
         )}

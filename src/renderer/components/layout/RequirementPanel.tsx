@@ -238,6 +238,23 @@ function statusClass(status: string): string {
   );
 }
 
+/**
+ * 「亲自控制」徽标（DSH-REQ-481）：卡片列表与大视图共用，与状态徽标并列。
+ * 只在标记为真时渲染；点击命中区域交給父级的卡片，不单独响应事件。
+ */
+export function UserDrivenBadge({ req }: { req: PanelRequirement }) {
+  if (req.userDriven !== true) return null;
+  return (
+    <span
+      data-role="req-user-driven-badge"
+      title="你单独开了 session 亲自控制，编排者不会介入"
+      className="shrink-0 rounded-full border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-px text-[9px] leading-none text-indigo-300"
+    >
+      亲自
+    </span>
+  );
+}
+
 function formatUpdated(ts: number | undefined): string {
   if (!ts) return "";
   const diff = Date.now() - ts;
@@ -411,7 +428,12 @@ export function RequirementPanel() {
    * 状态切换弹窗（REQ-415）：`{reqId, current}` 非空即打开。
    * 数据（可选状态 + 阻断门禁）由弹窗自己拉 /api/requirement/status-flow。
    */
-  const [statusPicker, setStatusPicker] = useState<{ reqId: string; current: string } | null>(null);
+  const [statusPicker, setStatusPicker] = useState<{
+    reqId: string;
+    current: string;
+    /** 「亲自控制」当前值（DSH-REQ-481）：弹窗里勾选框的初始值。 */
+    userDriven: boolean;
+  } | null>(null);
 
   /** 右侧栏视图：需求（会话绑定）/ 队列（cmdq 任务）/ 审批（待用户裁决的事项）。 */
   const [panelTab, setPanelTab] = useState<PanelTab>(readPanelTab);
@@ -647,7 +669,13 @@ export function RequirementPanel() {
                 req={req}
                 selected={selectedReq?.id === req.id}
                 onSelect={() => setSelectedId(req.id)}
-                onPickStatus={() => setStatusPicker({ reqId: req.id, current: req.status })}
+                onPickStatus={() =>
+                  setStatusPicker({
+                    reqId: req.id,
+                    current: req.status,
+                    userDriven: req.userDriven === true,
+                  })
+                }
               />
             ))}
             {requirements.length > PROJECT_RENDER_LIMIT && (
@@ -662,6 +690,7 @@ export function RequirementPanel() {
             <ReqStatusPicker
               reqId={statusPicker.reqId}
               current={statusPicker.current}
+              userDriven={statusPicker.userDriven}
               onClose={() => setStatusPicker(null)}
               onChanged={(next) => {
                 setStatusPicker(null);
@@ -669,6 +698,15 @@ export function RequirementPanel() {
                 useAgentStore
                   .getState()
                   .pushNotice(`${statusPicker.reqId} 状态已改为「${next}」`);
+              }}
+              onUserDrivenChanged={(next) => {
+                setStatusPicker((prev) => (prev ? { ...prev, userDriven: next } : prev));
+                void reload({ silent: true });
+                useAgentStore
+                  .getState()
+                  .pushNotice(
+                    `${statusPicker.reqId} ${next ? "已标记" : "已取消"}「亲自控制」`,
+                  );
               }}
             />
           )}
@@ -787,6 +825,7 @@ function RequirementCard({
         >
           {req.status}
         </button>
+        <UserDrivenBadge req={req} />
         <span className="shrink-0 text-ink-muted/30">·</span>
         <span className="min-w-0 truncate">{req.project || "未标注项目"}</span>
         <span className="shrink-0 text-ink-muted/30">·</span>

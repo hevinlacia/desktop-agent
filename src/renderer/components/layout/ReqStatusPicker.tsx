@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { RequirementStatusFlowState } from "@shared/protocol";
 import { agentClient } from "@/services/agentClient";
+import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 
 /**
@@ -19,14 +20,20 @@ import { cn } from "@/lib/utils";
 export function ReqStatusPicker({
   reqId,
   current,
+  userDriven = false,
   onClose,
   onChanged,
+  onUserDrivenChanged,
   zClass = "z-40",
 }: {
   reqId: string;
   current: string;
+  /** 需求当前的「亲自控制」标记（DSH-REQ-481）：勾选框初始值。 */
+  userDriven?: boolean;
   onClose: () => void;
   onChanged: (next: string) => void;
+  /** 勾选成功后的回调：调用方据此刷新需求数据（失败时不会调）。 */
+  onUserDrivenChanged?: (next: boolean) => void;
   /** 覆盖弹窗根的层级类；缺省 z-40 不影响右侧栏既有行为。 */
   zClass?: string;
 }) {
@@ -36,6 +43,12 @@ export function ReqStatusPicker({
   /** 状态流在 Panel 侧要算门禁（实测 6–15s）：没有加载态时用户只会看到一个「挂起」以为坏了。 */
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
+  /** 「亲自控制」勾选（DSH-REQ-481）：乐观切换，失败回滚并提示。 */
+  const [driven, setDriven] = useState(userDriven === true);
+  const [drivenBusy, setDrivenBusy] = useState(false);
+  useEffect(() => {
+    setDriven(userDriven === true);
+  }, [userDriven]);
 
   useEffect(() => {
     let alive = true;
@@ -69,6 +82,26 @@ export function ReqStatusPicker({
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
+    }
+  };
+
+  /**
+   * 「亲自控制」勾选（DSH-REQ-481）：勾上 = 我单独开了 session，编排者不要介入。
+   * 乐观切换：失败回滚勾选并提示（这句是用户点的，不能静默吞掉）。
+   */
+  const toggleDriven = async (next: boolean) => {
+    if (drivenBusy || next === driven) return;
+    setDrivenBusy(true);
+    setDriven(next);
+    try {
+      await agentClient.setUserDriven(reqId, next);
+      onUserDrivenChanged?.(next);
+    } catch (e) {
+      setDriven(!next);
+      const message = e instanceof Error ? e.message : String(e);
+      useAgentStore.getState().pushNotice(`「亲自控制」${next ? "勾选" : "取消"}失败：${message}`);
+    } finally {
+      setDrivenBusy(false);
     }
   };
 
@@ -179,6 +212,30 @@ export function ReqStatusPicker({
             {error}
           </div>
         )}
+        {/* 「亲自控制」（DSH-REQ-481）：与状态切换同一个弹窗，勾选即写 hub（source=manual）。 */}
+        <label
+          title="你单独开了 session 亲自推进这条需求，编排者不要介入。手动勾的只有你自己能取消；关掉会话只会解除系统自动打的标记。"
+          className={cn(
+            "mt-2 flex cursor-pointer items-start gap-1.5 rounded-md border px-2 py-1.5 text-[10.5px] leading-snug transition",
+            driven
+              ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-200"
+              : "border-border-subtle bg-surface text-ink-muted hover:border-indigo-500/30",
+            drivenBusy && "opacity-60",
+          )}
+        >
+          <input
+            type="checkbox"
+            data-role="req-user-driven"
+            checked={driven}
+            disabled={drivenBusy}
+            onChange={(e) => void toggleDriven(e.target.checked)}
+            className="mt-px size-3 shrink-0 accent-indigo-500"
+          />
+          <span className="min-w-0 flex-1">
+            亲自控制（我单独开了 session，编排者不要介入）
+            {drivenBusy && <Loader2 size={10} className="ml-1 inline animate-spin align-text-top" />}
+          </span>
+        </label>
         <div className="mt-2 flex justify-end">
           <button
             type="button"

@@ -540,6 +540,9 @@ export interface SessionGroup {
 /** state / 往前翻页的每页消息条数（REQ-346）：大会话全量过 IPC + 全量渲染是切换卡顿的另一半根因。 */
 export const SESSION_MESSAGES_PAGE = 200;
 
+/** 「亲自控制」标记的来源（DSH-REQ-481）：auto = 宿主自动判定，manual = 人在界面勾选。 */
+export type UserDrivenSource = "auto" | "manual";
+
 /** 右侧信息栏展示的一条需求摘要（来自 Agent Panel）。 */
 export interface PanelRequirement {
   id: string;
@@ -558,6 +561,14 @@ export interface PanelRequirement {
     numericId?: string | null;
     title?: string | null;
   } | null;
+  /**
+   * 「亲自控制」（DSH-REQ-481）：用户单独开了 session 亲自推进这条需求，编排者不要介入。
+   * 只有 auto 来源的标记会在所依据的会话关闭时自动解除。
+   */
+  userDriven?: boolean;
+  userDrivenSource?: UserDrivenSource;
+  /** 自动标记所依据的会话 id；该会话关闭时宿主自动解除标记。 */
+  userDrivenSessionId?: string;
 }
 
 /** 当前会话绑定的需求集合。 */

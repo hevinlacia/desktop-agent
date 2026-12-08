@@ -158,6 +158,14 @@ export const agentClient = {
   requirementBranchNames: (reqId: string) => call("panel_req_branch_names", { reqId }),
   setRequirementStatus: (reqId: string, status: string, note?: string) =>
     call("panel_req_set_status", { reqId, status, note }),
+  /**
+   * 需求「亲自控制」标记（DSH-REQ-481）：勾选 = 手动标记/取消（source=manual）。
+   * 失败抛错（调用方要回滚勾选）；成功回 `changed` 供界面判断要不要刷新数据。
+   */
+  setUserDriven: (reqId: string, userDriven: boolean) =>
+    call("agent_set_user_driven", { reqId, userDriven }),
+  /** 关闭会话后自动解除 auto 标记（DSH-REQ-481）：宿主内部只记日志，渲染层只做兜底 catch。 */
+  releaseUserDriven: (sessionId: string) => call("panel_release_user_driven", { sessionId }),
   /** 发版冻结（REQ-410）。 */
   deployFreezeGet: () => call("panel_deploy_freeze_get", null),
   deployFreezeSet: (enabled: boolean, reason?: string) =>

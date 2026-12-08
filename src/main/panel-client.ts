@@ -21,6 +21,7 @@ import type {
   ApprovalQueueItem,
   PanelRequirementBranchNames,
   PanelRequirementRepoRef,
+  UserDrivenSource,
 } from "../shared/protocol";
 import { matchProjectForPath } from "../shared/projectMatch";
 import {
@@ -114,6 +115,9 @@ interface RequirementPayload {
     project?: string;
     category?: string;
     updatedAt?: number;
+    userDriven?: unknown;
+    userDrivenSource?: unknown;
+    userDrivenSessionId?: unknown;
     ones?: string | null;
     onesRef?: {
       raw?: string;
@@ -131,6 +135,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * 「亲自控制」三字段（DSH-REQ-481）：两条需求数据路径（by-session 详情 / requirements 列表）共用。
+ * 布尔只认真值（hub 缺省 = 未标记），来源只认契约里的两个值，脏值不带。
+ */
+function userDrivenFields(req: {
+  userDriven?: unknown;
+  userDrivenSource?: unknown;
+  userDrivenSessionId?: unknown;
+}): Pick<PanelRequirement, "userDriven" | "userDrivenSource" | "userDrivenSessionId"> {
+  const source = req.userDrivenSource;
+  return {
+    ...(req.userDriven === true ? { userDriven: true } : {}),
+    ...(source === "auto" || source === "manual" ? { userDrivenSource: source } : {}),
+    ...(asString(req.userDrivenSessionId) ? { userDrivenSessionId: asString(req.userDrivenSessionId)! } : {}),
+  };
 }
 
 /**
@@ -171,6 +192,7 @@ export function summarize(
             },
           }
         : {}),
+      ...userDrivenFields(req),
     });
   }
   out.sort((a, b) => {
@@ -254,13 +276,21 @@ export interface DeployFreezeState {
   error?: string;
 }
 
-/** 需求的三个判定字段（REQ-425）：选状态机只需要它们，不值得为此拉整个需求详情。 */
+/** 需求的判定字段（REQ-425）：选状态机只需要它们，不值得为此拉整个需求详情。
+ *  另带「亲自控制」三字段（DSH-REQ-481）：关闭会话时据此判断要不要自动解除标记。 */
 export async function fetchRequirementBrief(opts: {
   reqId: string;
   configUrl: string;
   fetchJson?: FetchJson;
   timeoutMs?: number;
-}): Promise<{ category?: string | null; project?: string | null; isSubReq?: boolean }> {
+}): Promise<{
+  category?: string | null;
+  project?: string | null;
+  isSubReq?: boolean;
+  userDriven?: boolean;
+  userDrivenSource?: UserDrivenSource;
+  userDrivenSessionId?: string;
+}> {
   const fetchJson = opts.fetchJson ?? defaultFetchJson;
   const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
   for (const hubUrl of candidateHubUrls(opts.configUrl)) {
@@ -274,6 +304,7 @@ export async function fetchRequirementBrief(opts: {
         category: typeof req.category === "string" ? req.category : null,
         project: typeof req.project === "string" ? req.project : null,
         isSubReq: req.isSubReq === true,
+        ...userDrivenFields(req),
       };
     } catch {
       /* 换下一个候选 hub */
@@ -558,6 +589,9 @@ interface RequirementListItem {
   onesRef?: NonNullable<RequirementPayload["requirement"]>["onesRef"];
   isSubReq?: boolean;
   deleted?: boolean;
+  userDriven?: unknown;
+  userDrivenSource?: unknown;
+  userDrivenSessionId?: unknown;
 }
 
 /** 列表缓存：全量拉一次（~1.2MB / 1s）给所有项目共用，避免每次点分组都打 hub。 */
@@ -632,6 +666,7 @@ export function summarizeListItems(
             },
           }
         : {}),
+      ...userDrivenFields(req),
     });
   }
   // 最近活跃在前：需求池里"上次动过的"才是当下关心的。
@@ -1556,4 +1591,77 @@ export async function decideApprovalQueue(opts: {
   }
   const failure = approvalDecideFailure(posted.status, posted.payload);
   return { ok: false, hubUrl: posted.hubUrl, ...failure };
+}
+
+// ---- 需求「亲自控制」标记（DSH-REQ-481：hub `/api/requirement/user-driven`）----------
+//
+// 标记的 SSOT 在 hub；桌面端只做两件事：状态弹窗里人工勾选（source=manual）、
+// 关闭会话后自动解除宿主自己打的标记（source=auto，判定见 userDrivenRelease.ts）。
+
+/** hub 统一错误体 `{ok:false, errorCode, error}` 的可展示文案（非 2xx 用）。 */
+function hubErrorText(status: number, payload: unknown): string {
+  const raw = isRecord(payload) ? (asString(payload.error) ?? asString(payload.message)) : undefined;
+  return raw ? `HTTP ${status}：${raw}` : `HTTP ${status}`;
+}
+
+export interface UserDrivenSetResult {
+  ok: boolean;
+  changed: boolean;
+  userDriven: boolean;
+  /** 实际使用的 hub 地址。 */
+  hubUrl: string;
+  userDrivenSource?: UserDrivenSource;
+  userDrivenSessionId?: string | null;
+}
+
+/**
+ * 写需求的「亲自控制」标记（`POST /api/requirement/user-driven`）。
+ *
+ * 与审批写请求走同一条路径（`postHubJson`）：2xx / 4xx 都是 hub 的明确答复，不换入口重试；
+ * 网络错误 / 5xx / 429 才试下一个候选。**非 2xx 抛 Error**（文案取 hub 错误体的 error），
+ * 由 IPC 层包成 `{ok:false, error}` 带回渲染层——勾选失败要回滚，调用方必须能感知失败。
+ * 成功后让项目需求列表的派生缓存失效：否则大视图 45s 内拿到的还是旧标记。
+ */
+export async function setRequirementUserDriven(opts: {
+  reqId: string;
+  userDriven: boolean;
+  source?: UserDrivenSource;
+  sessionId?: string;
+  reason?: string;
+  configUrl: string;
+  postJson?: PostJson;
+  timeoutMs?: number;
+}): Promise<UserDrivenSetResult> {
+  const reqId = opts.reqId.trim();
+  if (!reqId) throw new Error("缺少需求 id，无法设置「亲自控制」");
+  const posted = await postHubJson({
+    candidates: candidateHubUrls(opts.configUrl),
+    path: "/api/requirement/user-driven",
+    body: {
+      reqId,
+      userDriven: opts.userDriven,
+      ...(opts.source ? { source: opts.source } : {}),
+      ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+      ...(opts.reason ? { reason: opts.reason } : {}),
+    },
+    postJson: opts.postJson ?? defaultPostJson,
+    timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
+  });
+  if ("error" in posted) throw new Error(posted.error);
+  const body = isRecord(posted.payload) ? posted.payload : {};
+  // 2xx 但 ok:false 也按失败：宁可让勾选回滚，也不把「hub 没认」显示成已标记。
+  if (posted.status < 200 || posted.status >= 300 || body.ok === false) {
+    throw new Error(hubErrorText(posted.status, posted.payload));
+  }
+  const source = body.userDrivenSource;
+  const result: UserDrivenSetResult = {
+    ok: true,
+    changed: body.changed === true,
+    userDriven: typeof body.userDriven === "boolean" ? body.userDriven : opts.userDriven,
+    hubUrl: posted.hubUrl,
+    ...(source === "auto" || source === "manual" ? { userDrivenSource: source } : {}),
+    ...(typeof body.userDrivenSessionId === "string" ? { userDrivenSessionId: body.userDrivenSessionId } : {}),
+  };
+  projectListCache = null;
+  return result;
 }

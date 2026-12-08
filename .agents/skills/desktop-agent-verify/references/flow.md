@@ -49,17 +49,26 @@ bun cdp-eval.ts --eval "localStorage.setItem('desktop-agent:session-names', JSON
 
 优先级链：扫描名 → localStorage 缓存（`cachedSessionName`）→ 绑定需求 → id 前缀。种子对已删除文件的会话行也生效（它们永远落不到扫描名）。
 
-## 杀实例的正确姿势（REQ-355 踩坑全记录）
+## 杀实例的正确姿势（REQ-355 + DSH-REQ-477 踩坑全记录）
 
 现象：`kill <bun pid>` 后 gpu/renderer 子进程变成孤儿继续活着，而且**杀一个被拉起一个**（PID 持续变化）——electron 主进程还活着并负责拉起子进程，而它的 cmdline **不含** `--user-data-dir`（userData 是 `app.setPath` 设的，不是命令行参数）。
 
-正确顺序（`stop-isolated.sh` 已固化）：
+**2026-12-08 追加教训（DSH-REQ-477）**：上面第 1 步的「`[-]` 防自杀」只解决自杀，**不解决误杀**——
+用户实例和隔离实例的命令行都是 `electron .`，任何按形状（cmdline）选进程的写法都可能选中用户实例。
+那次实测：agent 用 `ps|grep "electron ."|awk|kill` 清理隔离实例，顺手把用户 `just dev` 实例杀了
+（dev 实例重启、在跑会话被打断）。所以「按形状」这条路整体废弃。
 
-1. 用 `[-]` 首字符类 pgrep 找带 `--user-data-dir=...isolated-userdata` 的子进程（防 pkill 自杀红线）。
-2. 取任一子进程的 PPID = electron 主进程。
-3. 校验主进程 cmdline 含仓库路径（防误杀别的东西）+ 不含用户真实 userData（`~/.config/desktop-agent`，硬护栏）。
-4. `kill` 主进程 → 子进程随之退 → 残留补 kill → `kill -9` 兜底。
-5. 清理后 `pgrep -f "isolated[-]userdata" | wc -l` 必须为 0，并确认用户实例进程仍在。
+正确顺序（`lib-instances.sh` + `stop-isolated.sh` 已固化，身份 = userData 路径）：
+
+1. 身份锚点：找 cmdline 带 `--user-data-dir=<userData>` 的子进程，或环境含
+   `DESKTOP_AGENT_USERDATA=<userData>` 的启动器（bun/electron-vite）。
+   **electron 主进程两者都没有**（env 被 electron-vite 过滤、userData 是 `app.setPath` 设的），
+   只能由锚点沿 PPID 向上爬定位。
+2. 主进程 + 它的**全部后代**（一次 `ps -eo pid=,ppid=` 快照做闭包）+ 主进程的直接启动器 = 该实例的完整进程集。
+3. 硬护栏：userData 在 `~/.config/` 下一律拒绝（用户实例）。
+4. `kill` 整个集合 → 重算集合 → 残留 `kill -9` 兜底；不按形状补杀、不扩大范围。
+5. 验收：`list-instances.sh --json` 里只剩 `kind=user`，且用户主进程 PID 与清理前**相同**（没被重启）。
+6. 先看清单再动手：`list-instances.sh`（多实例并存时尤其必要）。
 
 ## 管道退码陷阱（REQ-352 两次事故，规则已升级）
 

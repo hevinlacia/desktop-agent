@@ -1,0 +1,29 @@
+src/renderer/components/layout/ReqBranchCard.tsx
+  c04f6749799fc2e8 17-18,51,136-148,177,182,190-191,216-223
+src/main/panel-client.ts
+  c04f6749799fc2e8 21,703-719,765,780,823
+src/shared/protocol.ts
+  c04f6749799fc2e8 731-737,745-746
+src/main/panel-client.test.ts
+  c04f6749799fc2e8 11,227-234,254-257,275,288
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "d7f9a643c5c3f8a5c194d436ee1360cc7d320771",
+  "prompts": {
+    "c04f6749799fc2e8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25470-4044-711b-969e-e5b2cd3f2f56",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 75,
+      "total_deletions": 5,
+      "accepted_lines": 73,
+      "overriden_lines": 0
+    }
+  }
+}

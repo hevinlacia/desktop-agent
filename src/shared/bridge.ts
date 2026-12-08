@@ -61,6 +61,7 @@ export interface EventPayloads {
 export const COMMANDS = [
   "agent_state",
   "agent_send",
+  "agent_send_super",
   "agent_abort",
   // fork 旁路会话（REQ-445）：创建 / 同步到最新 / 收起 / 取快照
   "agent_fork_create",
@@ -122,6 +123,11 @@ export interface CommandIO {
   agent_state: { args: null; result: SessionState };
   agent_send: {
     args: { text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[]; target?: "fork" };
+    result: PromptOutcome;
+  };
+  /** 把消息（含图片）转给本组编排者（DSH-REQ-479）：渲染层「发到编排者」目标切换用。 */
+  agent_send_super: {
+    args: { text: string; images?: WireImage[]; groupPath: string };
     result: PromptOutcome;
   };
   /** target=fork：中止 fork 旁路会话的运行（不影响主会话）。 */

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Clock3, GitFork, Loader2, X } from "lucide-react";
+import { ArrowUp, Bot, Clock3, GitFork, Loader2, X } from "lucide-react";
 import { useAgentStore, type QueuedMessage } from "@/stores/useAgentStore";
 import { cachedCommands } from "@/services/agentClient";
 import { MAX_IMAGES, addImages, imageFilesFromDataTransfer, wireToPendingImage, type PendingImage } from "@/lib/images";
@@ -41,6 +41,20 @@ export function InputBox() {
   /** 待发送的图片附件：粘贴/拖入后先挂在这儿（输入框上方缩略图），随文字一起发送。 */
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
   const send = useAgentStore((s) => s.send);
+  // 发送目标（DSH-REQ-479）：本会话（默认）/ 本组编排者。切会话自动复位为 session。
+  const sendTarget = useAgentStore((s) => s.sendTarget);
+  const setSendTarget = useAgentStore((s) => s.setSendTarget);
+  const sendToSuper = useAgentStore((s) => s.sendToSuper);
+  const superAgents = useAgentStore((s) => s.config?.superAgents);
+  const groups = useAgentStore((s) => s.config?.groups);
+  const activeGroupId = useAgentStore((s) => s.config?.activeGroupId);
+  const activeGroup = groups?.find((g) => g.id === activeGroupId) ?? null;
+  /** 本组编排者的会话文件；没有配置编排者时为 null（切换按钮禁用）。 */
+  const superFile = activeGroup ? superAgents?.[activeGroup.id] ?? null : null;
+  /** 当前会话本身就是编排者时没有「转发」概念，隐藏切换。 */
+  const sessionFile = useAgentStore((s) => s.sessionFile);
+  const isSuperSession = Boolean(sessionFile && superFile === sessionFile);
+  const canSendToSuper = Boolean(superFile) && !isSuperSession;
   const abort = useAgentStore((s) => s.abort);
   const running = useAgentStore((s) => s.running);
   // fork 提问（REQ-445）：从当前会话位置分叉一个旁路会话，不打断主会话任务。
@@ -130,6 +144,20 @@ export function InputBox() {
     const images: WireImage[] = pendingImages.map((p) => ({ data: p.data, mimeType: p.mimeType }));
     setText("");
     setPendingImages([]);
+    if (sendTarget === "super") {
+      try {
+        await sendToSuper(value, images);
+      } catch (err) {
+        useAgentStore.getState().pushNotice(err instanceof Error ? err.message : String(err));
+        // 发送失败把内容放回输入框（文字并进草稿、图片回附件区），用户改完可重发
+        setText(text ? `${text}\n${value}` : value);
+        setPendingImages((list) => [
+          ...images.map((im) => wireToPendingImage(im)),
+          ...list,
+        ]);
+      }
+      return;
+    }
     await send(value, images);
   };
 
@@ -302,7 +330,15 @@ export function InputBox() {
             }}
             rows={1}
             data-role="composer-input"
-            placeholder={running ? "运行中…回车排队，本轮结束后发送" : pendingImages.length > 0 ? "补充说明后回车发送…" : "问点什么，可粘贴图片，或 / 触发命令"}
+            placeholder={
+              sendTarget === "super"
+                ? "这条会发给编排者（Enter 发送）…"
+                : running
+                  ? "运行中…回车排队，本轮结束后发送"
+                  : pendingImages.length > 0
+                    ? "补充说明后回车发送…"
+                    : "问点什么，可粘贴图片，或 / 触发命令"
+            }
             className="selectable max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[13.5px] leading-relaxed outline-none placeholder:text-ink-muted/60"
             spellCheck={false}
           />
@@ -311,6 +347,28 @@ export function InputBox() {
           {/* 左侧胶囊插槽：会话模型 chip（REQ-356，只切当前会话）+ 运行状态胶囊；后续可挂更多胶囊能力 */}
           <div className="flex min-w-0 items-center gap-1.5">
             <ModelPicker mode="session" variant="chip" />
+            {canSendToSuper && (
+              <button
+                type="button"
+                data-role="send-target-toggle"
+                aria-pressed={sendTarget === "super"}
+                onClick={() => setSendTarget(sendTarget === "super" ? "session" : "super")}
+                title={
+                  sendTarget === "super"
+                    ? `发送目标：${activeGroup?.label ?? ""} 编排者（点击切回本会话）`
+                    : `发送目标：本会话（点击切到 ${activeGroup?.label ?? ""} 编排者）`
+                }
+                className={cn(
+                  "flex items-center gap-1 rounded-full border px-2 py-[3px] text-[10.5px] transition",
+                  sendTarget === "super"
+                    ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-300"
+                    : "border-border-subtle text-ink-muted hover:bg-surface-sunken hover:text-ink",
+                )}
+              >
+                <Bot size={10} />
+                {sendTarget === "super" ? "发给编排者" : "发编排者"}
+              </button>
+            )}
             {running && (
               <span className="flex items-center gap-1 rounded-full border border-border-subtle bg-surface-sunken px-2 py-[3px] text-[10.5px] text-ink-muted">
                 <Loader2 size={10} className="animate-spin" />

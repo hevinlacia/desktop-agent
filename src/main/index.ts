@@ -310,6 +310,7 @@ function createHandlers(): CommandHandlers {
   return {
     agent_state: () => agent.state(),
     agent_send: ({ text, streamingBehavior, images, target }) => agent.prompt(text, streamingBehavior, images, target),
+    agent_send_super: ({ text, images, groupPath }) => agent.promptSuper(text, images, groupPath),
     agent_abort: (args) => agent.abort(args?.target),
     // fork 旁路会话（REQ-445）
     agent_fork_create: () => agent.forkCreate(),

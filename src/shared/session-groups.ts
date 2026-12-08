@@ -136,6 +136,47 @@ export function rememberSessionGroup(
 }
 
 /**
+ * 分组上次激活的会话（DSH-REQ-475）：切分组时优先回到这条会话。
+ *
+ * 与 openSessions 的顺序解耦：那份顺序是「打开顺序」，还承担「关掉当前会话后切到哪个」的
+ * 兜底语义（REQ-459 注记），重排它会让回落行为变得不可预期——所以记忆单独存一份映射。
+ */
+
+/** 写记忆：groupId → 最近激活的会话路径（覆盖写；分组数量有限，不做 LRU）。 */
+export function rememberGroupLastSession(
+  map: Record<string, string> | undefined,
+  groupId: string,
+  sessionPath: string,
+): Record<string, string> {
+  return { ...(map ?? {}), [groupId]: sessionPath };
+}
+
+/** 清除某分组的记忆（删分组 / 记忆会话被关闭时用）；无该键返回原引用，调用方可据此跳过落盘。 */
+export function clearGroupLastSession(
+  map: Record<string, string> | undefined,
+  groupId: string,
+): Record<string, string> {
+  if (!map || !(groupId in map)) return map ?? {};
+  const next = { ...map };
+  delete next[groupId];
+  return next;
+}
+
+/**
+ * 读记忆：仅当记忆的会话仍在该分组的打开清单里才返回（用户口径：除非之前打开的会话被
+ * 关闭了，那就回落默认——返回 undefined 让调用方走清单第一条）。脏指向在这里被拦下。
+ */
+export function lastActiveSessionFor(
+  map: Record<string, string> | undefined,
+  groupId: string | null | undefined,
+  openPaths: readonly string[],
+): string | undefined {
+  if (!groupId || !map) return undefined;
+  const last = map[groupId];
+  return last && openPaths.includes(last) ? last : undefined;
+}
+
+/**
  * 决定一个会话应该归到哪个分组（REQ-408）。优先级：
  * 1. 它现在已经登记在某个分组的打开清单里 → 就在那儿；
  * 2. 归属记忆里记过分组且该分组仍存在 → 用它（用户关掉再恢复时回到原组）；

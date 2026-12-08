@@ -10,6 +10,15 @@ describe("resolveConfig", () => {
     expect(resolveConfig("oops", HOME)).toEqual(defaultConfig(HOME));
   });
 
+  it("groupLastSession（DSH-REQ-475）：合法映射保留，非法形状回空表，未知键仍丢弃", () => {
+    expect(resolveConfig({ groupLastSession: { wms: "/s/a.jsonl" } }, HOME).groupLastSession).toEqual({
+      wms: "/s/a.jsonl",
+    });
+    expect(resolveConfig({ groupLastSession: "junk" }, HOME).groupLastSession).toEqual({});
+    // 白名单登记的意义：不登记这个字段会被 resolveConfig 整个丢掉，写盘后读回即丢
+    expect(resolveConfig({ groupLastSession: { wms: 42 } }, HOME).groupLastSession).toEqual({});
+  });
+
   it("旧版 Tauri 配置里的 piBinary / piArgs 被丢弃，其余字段沿用", () => {
     const cfg = resolveConfig({ cwd: "/tmp", piBinary: "/x/pi", piArgs: ["--model", "a"], fullWidth: 900 }, HOME);
     expect(cfg).toMatchObject({ cwd: "/tmp", fullWidth: 900 });

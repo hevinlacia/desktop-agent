@@ -440,6 +440,15 @@ export interface AppConfig {
    */
   sessionGroupMemory?: Record<string, string>;
   /**
+   * 分组上次激活的会话（DSH-REQ-475）：groupId → 会话文件路径。
+   *
+   * 切分组时优先回到这条会话；指向已关闭（不在 openSessions 清单）的会话时回落清单第一条。
+   * 刻意与 openSessions 的顺序解耦：那份顺序是「打开顺序」，承担关会话后切哪个的兜底语义
+   * （REQ-459 注记），重排它会让回落行为变得不可预期。可选字段：老配置无此键 = 无记忆 =
+   * 行为与现状一致。
+   */
+  groupLastSession?: Record<string, string>;
+  /**
    * 会话常驻池大小（REQ-346）：最近用过的会话各持一个完整运行时驻留后台，池内切换瞬时。
    * 内存代价与池大小成正比，闲置挂起负责实际占用收敛。
    */

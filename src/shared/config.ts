@@ -33,6 +33,8 @@ export function defaultConfig(homeDir: string): AppConfig {
     superAgent: { ...DEFAULT_SUPER_AGENT_CONFIG },
     superSchedules: {},
     sessionGroupMemory: {},
+    // 分组上次激活会话（DSH-REQ-475）：groupId → 会话路径，切组时优先恢复
+    groupLastSession: {},
     sessionPoolSize: DEFAULT_SESSION_POOL_SIZE,
     sessionIdleSuspendMinutes: DEFAULT_SESSION_IDLE_SUSPEND_MINUTES,
     serve: { enabled: false, host: DEFAULT_SERVE_HOST, port: DEFAULT_SERVE_PORT, token: "" },
@@ -68,6 +70,9 @@ export function resolveConfig(raw: unknown, homeDir: string): AppConfig {
     superSchedules: rawSuperSchedules(raw.superSchedules),
     // 会话归属记忆（REQ-408）：路径 → 分组 id；脏数据整体丢弃即可（只是提示信息）。
     sessionGroupMemory: stringMap(raw.sessionGroupMemory),
+    // 分组上次激活会话（DSH-REQ-475）：groupId → 会话路径；白名单登记——漏了会被这里丢字段，
+    // 写盘后读回即丢，记忆永远不生效。
+    groupLastSession: stringMap(raw.groupLastSession),
     // 池大小夹到 [1, 50]；闲置分钟允许 0（= 不挂起），上限 24h 够用了
     sessionPoolSize: num(raw.sessionPoolSize, d.sessionPoolSize, 1, MAX_SESSION_POOL_SIZE),
     sessionIdleSuspendMinutes: num(raw.sessionIdleSuspendMinutes, d.sessionIdleSuspendMinutes, 0, 1440),

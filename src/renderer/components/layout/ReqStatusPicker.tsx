@@ -40,7 +40,8 @@ export function ReqStatusPicker({
   const [flow, setFlow] = useState<RequirementStatusFlowState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** 状态流在 Panel 侧要算门禁（实测 6–15s）：没有加载态时用户只会看到一个「挂起」以为坏了。 */
+  /** 状态流在 Panel 侧要算门禁（PANEL-REQ-477 并行化后实测 0.4~1.5s，多仓约 1~2s）：
+   * 没有加载态时用户只会看到一个「挂起」以为坏了。 */
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
   /** 「亲自控制」勾选（DSH-REQ-481）：乐观切换，失败回滚并提示。 */
@@ -140,7 +141,7 @@ export function ReqStatusPicker({
         {loading && (
           <div className="mt-1.5 flex items-center gap-1.5 rounded border border-border-subtle bg-surface px-2 py-1 text-[10.5px] text-ink-muted">
             <Loader2 size={11} className="animate-spin" />
-            读取状态流…（Panel 侧要算门禁，通常 5–15s）
+            读取状态流…（Panel 侧要算门禁，通常 1~2s）
           </div>
         )}
         {!loading && flow?.ok === false && (

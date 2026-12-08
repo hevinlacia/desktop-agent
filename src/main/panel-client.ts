@@ -8,6 +8,7 @@
  */
 import os from "node:os";
 import { noteHubResponse } from "./hubTraffic";
+import { hubFetch } from "./hubFetch";
 import type {
   PanelDiffBundle,
   PanelReviewBundle,
@@ -84,11 +85,11 @@ const defaultFetchJson: FetchJson = async (url, timeoutMs) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
+    const response = await hubFetch(url, {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
-    // hub 走 HTTP/2（Caddy），响应没有 content-length：只能读 body 计字节。
+    // hub 走 HTTP/2 或 HTTP/3（Caddy），响应都没有 content-length：只能读 body 计字节。
     // 无论状态码都计入（非 2xx 的响应体也是真实传输量）。
     const bodyText = await response.text();
     noteHubResponse({ kind: "panel", response, bodyBytes: Buffer.byteLength(bodyText) });
@@ -466,7 +467,7 @@ export async function setRequirementStatus(opts: {
         via: "ui",
       });
       try {
-        const res = await fetch(`${hubUrl}/api/requirement/status`, {
+        const res = await hubFetch(`${hubUrl}/api/requirement/status`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body,
@@ -551,7 +552,7 @@ export async function setDeployFreeze(opts: {
         deployFreeze: { enabled: opts.enabled, reason: opts.reason ?? "", since: "" },
       });
       try {
-        const res = await fetch(`${hubUrl}/api/config`, {
+        const res = await hubFetch(`${hubUrl}/api/config`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body,
@@ -736,7 +737,7 @@ const defaultPostJson: PostJson = async (url, body, timeoutMs) => {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const payload = JSON.stringify(body);
   try {
-    const response = await fetch(url, {
+    const response = await hubFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: payload,
@@ -1070,7 +1071,7 @@ export async function generateRequirementDiff(opts: {
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 120_000);
     try {
       const payload = body.toString();
-      const response = await fetch(`${hubUrl}/api/requirement/master-diff`, {
+      const response = await hubFetch(`${hubUrl}/api/requirement/master-diff`, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -1321,7 +1322,7 @@ export async function setPanelCmdqPool(opts: {
         cmdqSubagentConcurrency: opts.subagentConcurrency,
       });
       try {
-        const res = await fetch(`${hubUrl}/api/config`, {
+        const res = await hubFetch(`${hubUrl}/api/config`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body,

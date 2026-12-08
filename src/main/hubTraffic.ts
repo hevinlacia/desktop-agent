@@ -6,7 +6,7 @@
  * 测速本身每 5min 制造 ~130KB 假流量。已随本模块移除。
  *
  * 现在的口径：主进程所有 hub 出口在拿到响应时打点。
- * 注意：hub 走 HTTP/2（Caddy）时不发 content-length，所以实际几乎总走「读 body 计字节」分支——
+ * 注意：hub 走 HTTP/2 / HTTP/3（Caddy）时都不发 content-length，所以实际几乎总走「读 body 计字节」分支——
  * 那是自动解压后的载荷大小（比线上字节偏大，gzip 压缩率另计）；有 content-length 时优先用它（线速字节）。
  * 两者都没有就记 0（只计次数）。请求方向只统计显式 body（GET 头部开销不计入）。
  *
@@ -30,7 +30,7 @@ export interface HubTrafficEvent {
 
 /**
  * 响应字节数：content-length 优先（合法且 ≥0 才认，那是线速字节）；
- * HTTP/2 无此头时退化为已读 body 字节（解压后载荷，偏大但量级正确）；
+ * HTTP/2 / HTTP/3 无此头时退化为已读 body 字节（解压后载荷，偏大但量级正确）；
  * 两者都没有就是 0。
  */
 export function wireResponseBytes(contentLength: number | null, bodyBytes: number): number {

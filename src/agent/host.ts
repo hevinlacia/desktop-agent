@@ -6,8 +6,7 @@
  * - 扩展的 UI 请求（确认、选择、输入、通知）通过 `ExtensionUIContext` 转发给主进程，
  *   等渲染进程作答后再 resolve，扩展代码本身无感知。
  */
-/** 待答对话框归类（REQ-422）：confirm 优先算「要授权」，其余都算「要回答」。 */
-function pendingDialogsKind(
+/** 待答对话框归类（REQ-422）：confirm 优先算「要授权」，其余都算「要回答」。 */function pendingDialogsKind(
   pendings: Array<{ kind: string }>,
 ): "question" | "permission" | null {
   if (pendings.length === 0) return null;
@@ -20,6 +19,14 @@ function pendingDialogsKind(
  * 只匹配前缀，扩展后面可以写自己的措辞。
  */
 const CUSTOM_ANSWER_PATTERN = /^(?:✏️?\s*)?(?:其他|自定义)[（(].*[)）]$/;
+
+/**
+ * 跨会话待答提示（DSH-REQ-476）：延迟多久才告知编排者。
+ * 用户就在那个会话里点掉的话，这条提示根本不必发出（每次注入都是一轮模型调用）。
+ */
+const PENDING_DIALOG_NOTIFY_DELAY_MS = 8_000;
+/** 同一个编排者的两条待答提示最小间隔：批量任务会接连弹窗，逐条注入会刷屏。 */
+const PENDING_DIALOG_NOTIFY_COOLDOWN_MS = 90_000;
 
 import fs from "node:fs";
 import path from "node:path";
@@ -62,7 +69,21 @@ import {
   SCHEDULES_MAX,
   type SuperSchedule,
 } from "./super-schedule";
-import { createSuperAgentTools, type SiblingMessageView } from "./super-tools";
+import { createSuperAgentTools, type AnswerDialogResult, type PendingDialogView, type SiblingMessageView } from "./super-tools";
+import {
+  ALLOW_ONCE_LABEL,
+  autoAnswerChoice,
+  classifyAutoAnswer,
+  DENY_LABEL,
+  EMPTY_POLICY,
+  extractCommand,
+  isPermissionDialog,
+  parseApprovalPolicy,
+  summarizeDialogForAgent,
+  type ApprovalPolicy,
+  type DialogSummary,
+} from "./approval-policy";
+import { appendApprovalAudit } from "./approval-audit";
 import { scanGroupSessionDirs } from "./sessionScan";
 import { DEFAULT_SUPER_AGENT_CONFIG, SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
@@ -99,6 +120,15 @@ export class AgentHost {
   }
 
   private readonly pendingDialogs = new Map<string, PendingDialog>();
+
+  /** DSH-REQ-476：待答对话框的「通知编排者」定时器（按 dialogId；作答即撤销）。 */
+  private readonly dialogNotifyTimers = new Map<string, NodeJS.Timeout>();
+  /** 每个编排者会话上次收到待答提示的时间（节流，防弹窗风暴刷屏上下文）。 */
+  private readonly lastDialogNotifyAt = new Map<string, number>();
+  /** 会话文件 → 分组路径缓存（判断某个会话归属哪个编排者）。 */
+  private readonly cwdBySessionFile = new Map<string, string | null>();
+  /** 放权策略文件的 mtime 缓存（DSH-REQ-476；改动即时生效，无需重启）。 */
+  private approvalPolicyCache: { mtimeMs: number; policy: ApprovalPolicy } | null = null;
 
   private dialogSeq = 0;
   private runtime!: InstanceType<typeof Pi.AgentSessionRuntime>;
@@ -943,6 +973,12 @@ export class AgentHost {
       },
       readSibling: (row, limit, skipFromEnd) => this.siblingMessages(row.path, limit, skipFromEnd),
       askSibling: (row, text) => this.askSibling(row.path, text),
+      listSiblingDialogs: (row) => this.pendingDialogsOf(row.sessionId),
+      answerSiblingDialog: (row, dialogId, opts) => this.answerSiblingDialog(row, dialogId, opts),
+      approvalPolicySummary: () => {
+        const policy = this.currentApprovalPolicy();
+        return { path: this.approvalPolicyPath(), allowCount: policy.allow.length, denyCount: policy.deny.length };
+      },
       abortSibling: (row) => this.abortSibling(row.path),
       spawnSession: (opts) => this.siblingSpawn(target.cwd, opts),
       listSchedules: () => this.schedulesForTarget(target.cwd),
@@ -1902,6 +1938,7 @@ export class AgentHost {
         opts?.signal?.removeEventListener("abort", onAbort);
         if (timer) clearTimeout(timer);
         this.pendingDialogs.delete(id);
+        this.cancelDialogNotify(id);
         this.emitStatusValues(sessionId, sessionFile);
         resolve(pick(response === "timeout" ? undefined : response));
       };
@@ -1911,11 +1948,258 @@ export class AgentHost {
       this.emitStatusValues(sessionId, sessionFile);
       opts?.signal?.addEventListener("abort", onAbort, { once: true });
       this.emit({ type: "extensionUi", request: { ...request, id } }, sessionId);
+      // DSH-REQ-476：后台会话弹对话框时，延迟告知该分组的编排者（用户不必切会话也不丢请求）
+      this.scheduleDialogNotify(id, request, sessionFile);
     });
   }
 
   private resolveDialog(response: ExtensionUiResponse) {
     this.pendingDialogs.get(response.id)?.settle(response);
+  }
+
+  // ---- 跨会话代答（DSH-REQ-476 P0）----------------------------------------
+
+  /** 放权策略文件：默认 `~/.pi/agent/approval-policy.json`，环境变量可覆盖（隔离实例/测试用）。 */
+  private approvalPolicyPath(): string {
+    const override = (process.env.DESKTOP_AGENT_APPROVAL_POLICY ?? "").trim();
+    if (override) return override;
+    return path.join(process.env.HOME ?? process.env.USERPROFILE ?? ".", ".pi", "agent", "approval-policy.json");
+  }
+
+  /** 读策略（mtime 变化即重读）。文件缺失/损坏/形状不对 → 空策略（= 全上报，fail-closed）。 */
+  private currentApprovalPolicy(): ApprovalPolicy {
+    const target = this.approvalPolicyPath();
+    try {
+      const stat = fs.statSync(target);
+      if (this.approvalPolicyCache?.mtimeMs === stat.mtimeMs) return this.approvalPolicyCache.policy;
+      const parsed = parseApprovalPolicy(JSON.parse(fs.readFileSync(target, "utf8")));
+      this.approvalPolicyCache = { mtimeMs: stat.mtimeMs, policy: parsed };
+      return parsed;
+    } catch {
+      this.approvalPolicyCache = null;
+      return EMPTY_POLICY;
+    }
+  }
+
+  private dialogSummaryOf(request: ExtensionUiRequestBody): DialogSummary {
+    return {
+      kind: request.kind,
+      ...("title" in request && request.title ? { title: request.title } : {}),
+      ...("message" in request && request.message ? { message: request.message } : {}),
+      ...("options" in request && Array.isArray(request.options) ? { options: request.options } : {}),
+    };
+  }
+
+  /** 某个会话还没答的对话框（含权限确认的解析信息）。 */
+  private pendingDialogsOf(sessionId: string): PendingDialogView[] {
+    const out: PendingDialogView[] = [];
+    for (const dialog of this.pendingDialogs.values()) {
+      if (dialog.sessionId !== sessionId) continue;
+      const summary = this.dialogSummaryOf(dialog.request);
+      out.push({
+        dialogId: dialog.request.id,
+        kind: dialog.request.kind,
+        title: summary.title ?? "",
+        message: summary.message ?? null,
+        options: summary.options ?? [],
+        isPermission: isPermissionDialog(summary),
+        command: isPermissionDialog(summary) ? extractCommand(summary) : null,
+      });
+    }
+    return out;
+  }
+
+  /** 会话文件的 cwd（cap 一次；找不到就是 null，不当错误）。 */
+  private cwdOfSessionFile(sessionFile: string | null): string | null {
+    if (!sessionFile) return null;
+    if (this.cwdBySessionFile.has(sessionFile)) return this.cwdBySessionFile.get(sessionFile) ?? null;
+    let cwd: string | null = null;
+    try {
+      cwd = this.pi.SessionManager.open(sessionFile).getCwd() ?? null;
+    } catch {
+      cwd = null;
+    }
+    this.cwdBySessionFile.set(sessionFile, cwd);
+    return cwd;
+  }
+
+  /** 某个会话所属分组的编排者会话文件（取最长前缀匹配；超出所有分组返回 null）。 */
+  private superFileForSession(sessionFile: string | null): string | null {
+    const cwd = this.cwdOfSessionFile(sessionFile);
+    if (!cwd) return null;
+    const target = cwd.replace(/\/+$/, "");
+    let best: { file: string; len: number } | null = null;
+    for (const file of Object.values(this.superAgents)) {
+      if (!file) continue;
+      const superCwd = this.cwdOfSessionFile(file) ?? this.freshPoolEntry(file)?.runtime.cwd ?? null;
+      if (!superCwd) continue;
+      const root = superCwd.replace(/\/+$/, "");
+      if (!(target === root || target.startsWith(`${root}/`))) continue;
+      if (!best || root.length > best.len) best = { file, len: root.length };
+    }
+    return best?.file ?? null;
+  }
+
+  /**
+   * 有待答对话框出现时，延迟给该分组的编排者发一条提示（DSH-REQ-476）。
+   *
+   * 为什么延迟：用户很可能就在那个会话里，自己点了就完了；延迟几秒能把「用户自己答完」的
+   * 情况滤掉，避免每次弹窗都白唤醒一次编排者（每次唤醒都是一轮模型调用）。
+   * 为什么要节流：同一批任务会接连弹好几个确认，逐个注入会把编排者上下文刷满。
+   */
+  private scheduleDialogNotify(dialogId: string, request: ExtensionUiRequestBody, sessionFile: string | null) {
+    if (request.kind === "notify") return;
+    // 归属解析（读会话头拿 cwd）放到定时器里做：对话框是热路径，不能为了发通知阻塞应答。
+    const timer = setTimeout(() => {
+      this.dialogNotifyTimers.delete(dialogId);
+      const superFile = this.superFileForSession(sessionFile);
+      if (!superFile || superFile === sessionFile) return; // 编排者自己的对话框走常规 UI
+      void this.notifySuperOfPendingDialog(superFile, dialogId);
+    }, PENDING_DIALOG_NOTIFY_DELAY_MS);
+    timer.unref?.();
+    this.dialogNotifyTimers.set(dialogId, timer);
+  }
+
+  private cancelDialogNotify(dialogId: string) {
+    const timer = this.dialogNotifyTimers.get(dialogId);
+    if (timer) clearTimeout(timer);
+    this.dialogNotifyTimers.delete(dialogId);
+  }
+
+  private async notifySuperOfPendingDialog(superFile: string, dialogId: string) {
+    const dialog = this.pendingDialogs.get(dialogId);
+    if (!dialog) return; // 已被作答/超时，不用打扰
+    const now = Date.now();
+    const last = this.lastDialogNotifyAt.get(superFile) ?? 0;
+    if (now - last < PENDING_DIALOG_NOTIFY_COOLDOWN_MS) {
+      // 节流窗口内不再注入：编排者下次 group_sessions / 轮询也能看到（对话框一直挂着）
+      this.log("info", `待答提示节流：${dialogId} 未注入编排者（${Math.round((now - last) / 1000)}s < ${PENDING_DIALOG_NOTIFY_COOLDOWN_MS / 1000}s）`);
+      return;
+    }
+    const label = this.freshPoolEntry(dialog.sessionFile ?? "")?.runtime.session.sessionName ?? null;
+    const summary = this.dialogSummaryOf(dialog.request);
+    const policy = this.currentApprovalPolicy();
+    const verdict = classifyAutoAnswer(summary, policy);
+    const text = [
+      "[super-pending-dialog] 兄弟会话有对话框在等人处理（DSH-REQ-476）",
+      summarizeDialogForAgent({
+        sessionLabel: label ?? "(未命名)",
+        sessionId: dialog.sessionId,
+        dialogId,
+        summary,
+      }),
+      "",
+      "处置（不要自己拍板放行）：",
+      "1) 先向用户汇报并拿到明确结论（ask_user）；",
+      "2) 用户给了结论 → 用 session_answer(ref=<会话>, dialogId, choice=\"<选项原文>\", authorizedBy=\"user\") 转达；",
+      "3) 用户不管或要拒绝 → choice 传 Deny（拒绝）。",
+      `当前放权判定：${verdict.kind === "allow" ? "可自动放行" : `需人裁决（${verdict.reason}）`}。`,
+      `策略文件：${this.approvalPolicyPath()}（allow 为空 = 全上报）。`,
+    ].join("\n");
+    this.lastDialogNotifyAt.set(superFile, now);
+    try {
+      const hit = this.freshPoolEntry(superFile);
+      if (!hit && !fs.existsSync(superFile)) return;
+      const rt = hit?.runtime ?? (await this.ensureSiblingRuntime(superFile));
+      // 编排者在跑时用 followUp 排队（提示不该打断它正在做的判断），空闲就直接起一轮
+      const busy = rt.session.isStreaming || rt.session.isCompacting;
+      await this.enqueueSibling(superFile, () => this.promptOn(rt.session, text, busy ? "followUp" : undefined));
+    } catch (err) {
+      this.log("warn", `待答提示注入编排者失败：${errorMessage(err)}`);
+    }
+  }
+
+  /**
+   * 为一个待答对话框作答（super agent 的代答通道）。
+   *
+   * 两条合法来源：
+   *   - `authorizedBy: "user"`：用户已在编排者会话里经 ask_user 给出结论，编排者转达；
+   *   - 策略白名单自动放行（默认空 → 全部落回 needs-user）。
+   * 硬黑名单（sudo / git push / secrets / DB 写 …）即使命中白名单也不自动放，必须先问人。
+   */
+  private answerSiblingDialog(
+    row: SiblingRow,
+    dialogId: string,
+    opts: { choice?: string; authorizedByUser?: boolean },
+  ): AnswerDialogResult {
+    const dialog = this.pendingDialogs.get(dialogId);
+    if (!dialog) {
+      return { status: "error", reason: "这个对话框已经不在待答列表里（用户可能已作答、已取消或已超时）" };
+    }
+    if (dialog.sessionId !== row.sessionId) {
+      return { status: "error", reason: `对话框 ${dialogId} 不属于会话「${row.name ?? row.sessionId.slice(0, 8)}」` };
+    }
+    const summary = this.dialogSummaryOf(dialog.request);
+    const options = summary.options ?? [];
+    const policy = this.currentApprovalPolicy();
+
+    let authority: "user" | "policy";
+    let choice: string;
+    let rule: string | null = null;
+
+    if (opts.authorizedByUser) {
+      const wanted = (opts.choice ?? "").trim();
+      if (!wanted) return { status: "error", reason: "authorizedBy=user 时必须带 choice（用户选定的选项原文）" };
+      if (!options.includes(wanted)) {
+        return {
+          status: "error",
+          reason: `choice 必须是该对话框的选项原文之一：${options.join(" / ") || "(无选项)"}`,
+        };
+      }
+      authority = "user";
+      choice = wanted;
+    } else {
+      const verdict = classifyAutoAnswer(summary, policy);
+      if (verdict.kind !== "allow") {
+        return {
+          status: "needs-user",
+          reason: verdict.reason,
+          suggestedChoice: autoAnswerChoice(policy, summary),
+          options,
+        };
+      }
+      authority = "policy";
+      rule = verdict.reason;
+      choice = autoAnswerChoice(policy, summary);
+      if (!options.includes(choice)) choice = ALLOW_ONCE_LABEL;
+    }
+
+    this.resolveDialog(this.responseFor(dialog.request, choice));
+    const auditWritten = appendApprovalAudit({
+      ts: new Date().toISOString(),
+      sessionId: dialog.sessionId,
+      sessionFile: dialog.sessionFile,
+      sessionLabel: row.name ?? null,
+      dialogId,
+      dialogKind: dialog.request.kind,
+      title: summary.title ?? "",
+      command: summary.options ? extractCommand(summary) : null,
+      authority,
+      rule,
+      choice,
+      actorSessionFile: this.superFileForSession(dialog.sessionFile),
+    });
+    this.log(
+      "info",
+      `跨会话代答：${authority === "user" ? "用户授权" : "策略放行"} → ${dialog.sessionId.slice(0, 8)} ${choice}`,
+    );
+    return { status: "answered", choice, authority, rule, auditWritten };
+  }
+
+  /** 把「选项原文」翻译成该 kind 对应的原生应答帧（select/confirm/input/editor 形状不同）。 */
+  private responseFor(request: ExtensionUiRequestBody & { id: string }, choice: string): ExtensionUiResponse {
+    switch (request.kind) {
+      case "select":
+        return { kind: "select", id: request.id, value: choice };
+      case "confirm":
+        return { kind: "confirm", id: request.id, confirmed: choice !== DENY_LABEL && !/^(deny|拒绝|no)$/i.test(choice.trim()) };
+      case "input":
+        return { kind: "input", id: request.id, value: choice };
+      case "editor":
+        return { kind: "editor", id: request.id, value: choice };
+      default:
+        return { kind: "cancelled", id: request.id };
+    }
   }
 
   /**

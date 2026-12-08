@@ -36,6 +36,29 @@ export interface SiblingMessageView {
 }
 
 /** 宿主提供给工具的跨会话能力（活体实现在 host.ts，这里只依赖接口）。 */
+export interface PendingDialogView {
+  dialogId: string;
+  kind: string;
+  title: string;
+  message: string | null;
+  options: string[];
+  /** permission-gate 的权限确认（select + 三种固定选项）。 */
+  isPermission: boolean;
+  /** 权限确认时从标题还原的命令原文（可能被截断）。 */
+  command: string | null;
+}
+
+export type AnswerDialogResult =
+  | {
+      status: "answered";
+      choice: string;
+      authority: "user" | "policy";
+      rule: string | null;
+      auditWritten: boolean;
+    }
+  | { status: "needs-user"; reason: string; suggestedChoice: string; options: string[] }
+  | { status: "error"; reason: string };
+
 export interface SiblingApi {
   /** 当前 super agent 管辖的分组目录（= 它自己会话的 cwd）。 */
   groupPath: string;
@@ -52,6 +75,16 @@ export interface SiblingApi {
     running: boolean;
     pendingKind: "question" | "permission" | null;
   }>;
+  /** 该会话当前待答的对话框（含权限确认解析结果）。 */
+  listSiblingDialogs: (row: SiblingRow) => PendingDialogView[];
+  /** 代答一个对话框；宿主内部做策略判定与审计，不允许时返回 needs-user。 */
+  answerSiblingDialog: (
+    row: SiblingRow,
+    dialogId: string,
+    opts: { choice?: string; authorizedByUser?: boolean },
+  ) => AnswerDialogResult;
+  /** 放权策略概览（路径 + 规则数），用于告诉模型「为什么不能自动放行」。 */
+  approvalPolicySummary: () => { path: string; allowCount: number; denyCount: number };
   abortSibling: (row: SiblingRow) => Promise<{ ok: boolean; error?: string }>;
   /** 在分组目录里新建普通 agent 会话（可选立刻派活）。cwd 越界由宿主拒绝。 */
   spawnSession: (opts: { cwd?: string; name?: string; task?: string }) => Promise<{
@@ -354,5 +387,84 @@ export function createSuperAgentTools(api: SiblingApi): ToolDefinition[] {
     },
   };
 
-  return [groupSessions, sessionRead, sessionAsk, sessionSpawn, scheduleList, scheduleSet, scheduleRemove, sessionAbort];
+  const sessionAnswer: ToolDefinition = {
+    name: "session_answer",
+    label: "Answer a sibling session's pending dialog",
+    description:
+      "处理本分组内某个会话正在等你处理的对话框（授权确认 / 提问）。"
+      + "不传 dialogId 时先列出待答项；传了 dialogId 才作答。"
+      + "代答**必须**有用户明确结论（authorizedBy=user）；白名单为空时不能自行放行（默认全上报）。",
+    promptSnippet: "列出/转达兄弟会话的待答对话框",
+    promptGuidelines: [
+      "先不传 dialogId 调一次，拿到待答项与选项原文；多个待答时逐个向用户汇报。",
+      "只有用户明确说了「允许/拒绝」才能传 authorizedBy=user 代答；拿不准就继续问，不要自己拍板。",
+      "代答后告诉用户你代他们做了什么（哪个会话、哪条命令、选了什么）。",
+      "返回 needs-user 说明不能自动放行：把 reason 如实转达给用户，别重试。",
+    ],
+    parameters: Type.Object({
+      ref: Type.String({ description: "目标会话：sessionId（可前缀）/ 名字 / 路径" }),
+      dialogId: Type.Optional(Type.String({ description: "要作答的对话框 id（不传 = 只列出待答项）" })),
+      choice: Type.Optional(Type.String({ description: "回写的选项原文（逐字照拄选项列表）" })),
+      authorizedBy: Type.Optional(
+        Type.Unsafe<"user">(
+          Type.String({ description: "传 user = 用户已明确给出该结论（只允许这个值）" }),
+        ),
+      ),
+      reason: Type.Optional(Type.String({ description: "向用户转达的一句依据（审计用，不参与判定）" })),
+    }),
+    async execute(_id, params) {
+      const p = params as { ref?: string; dialogId?: string; choice?: string; authorizedBy?: string; reason?: string };
+      const hit = await resolve(p.ref ?? "");
+      if ("error" in hit) return textResult(hit.error);
+      const label = hit.row.name ?? "(未命名)";
+      const pendings = api.listSiblingDialogs(hit.row);
+      if (pendings.length === 0) {
+        return textResult(`「${label}」（id=${hit.row.sessionId.slice(0, 8)}）现在没有待答对话框。`);
+      }
+      if (!p.dialogId) {
+        const lines = pendings.map((d) =>
+          [
+            `- dialogId: ${d.dialogId}`,
+            `  类型: ${d.isPermission ? "permission（危险命令确认）" : `${d.kind}（提问/输入）`}`,
+            `  标题: ${d.title.replace(/\s+/g, " ").slice(0, 200)}`,
+            ...(d.command ? [`  命令: ${d.command.slice(0, 200)}`] : []),
+            ...(d.message ? [`  说明: ${d.message.replace(/\s+/g, " ").slice(0, 200)}`] : []),
+            `  选项: ${d.options.join(" / ") || "(无选项)"}`,
+          ].join("\n"),
+        );
+        return textResult(
+          `「${label}」有 ${pendings.length} 个待答对话框：\n${lines.join("\n")}\n\n`
+            + `先向用户汇报并拿到结论，再用 session_answer(ref=…, dialogId=…, choice=\"<选项原文>\", authorizedBy=user) 转达。`,
+        );
+      }
+      const target = pendings.find((d) => d.dialogId === p.dialogId);
+      if (!target) {
+        return textResult(
+          `没找到对话框 ${p.dialogId}（可能已作答/已超时）。当前待答：${pendings.map((d) => d.dialogId).join(" / ")}`,
+        );
+      }
+      const byUser = p.authorizedBy === "user";
+      const result = api.answerSiblingDialog(hit.row, p.dialogId, {
+        ...(p.choice ? { choice: p.choice } : {}),
+        ...(byUser ? { authorizedByUser: true } : {}),
+      });
+      if (result.status === "error") return textResult(`没作答：${result.reason}`);
+      if (result.status === "needs-user") {
+        const policy = api.approvalPolicySummary();
+        return textResult(
+          `不能自动放行：${result.reason}\n`
+            + `放权策略：${policy.path}（白名单 ${policy.allowCount} 条 / 黑名单 ${policy.denyCount} 条；为空 = 全上报）。\n`
+            + `把这句话如实转达给用户，并向用户要结论；拿到后带 authorizedBy=user 重试。可选：${result.options.join(" / ")}`,
+        );
+      }
+      return textResult(
+        `已代答「${label}」的 ${target.isPermission ? "授权确认" : "提问"}：${result.choice}\n`
+          + `授权来源：${result.authority === "user" ? "用户（你转达）" : `白名单自动放行（${result.rule ?? ""}）`}`
+          + `${result.auditWritten ? "" : "；⚠️ 审计写入失败"}\n`
+          + `在汇报里说明这次代答（哪个会话、什么命令/问题、选了什么）。`,
+      );
+    },
+  };
+
+  return [groupSessions, sessionRead, sessionAsk, sessionAnswer, sessionSpawn, scheduleList, scheduleSet, scheduleRemove, sessionAbort];
 }

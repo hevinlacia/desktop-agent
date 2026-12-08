@@ -35,8 +35,9 @@ import {
 const REQUEST_TIMEOUT_MS = 4000;
 /**
  * `/api/requirement/status-flow` 的独立超时（REQ-417 修复轮）。
- * 这个端点在 Panel 侧要遍历状态历史 + 逐个评估门禁，实测 6–15s（本机直连也一样），
- * 用通用 4s 超时会稳定 abort → 弹窗只显示「读不到状态流」+ 一个「挂起」。
+ * 这个端点要遍历状态历史 + 逐个评估门禁（含 worker 漂移实测）。PANEL-REQ-477 把漂移实测
+ * 从逐仓串行改为有界并发后，实测 0.4~1.5s（多仓约 1~2s）；4s 通用超时仍嫌紧（多仓 + 冷探针
+ * 可能超 4s），保留 30s 给慢网络/多仓留冗余。
  */
 const STATUS_FLOW_TIMEOUT_MS = 30_000;
 

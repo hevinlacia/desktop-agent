@@ -1310,38 +1310,6 @@ const APPROVAL_ASSESSMENT_MAX = 4_000;
 const APPROVAL_TTL_MAX_HOURS = 720;
 
 /**
- * 写请求的最小注入点（测试替身用；默认走全局 fetch）：发一个 JSON body，回状态码与解析后的响应体。
- * 响应体不是 JSON 时给 `{ error: 原文前 400 字 }`，调用方不必区分两种失败形态。
- */
-export type PostJson = (
-  url: string,
-  init: { body: string; timeoutMs: number },
-) => Promise<{ status: number; payload: unknown }>;
-
-const defaultPostJson: PostJson = async (url, init) => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), init.timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: init.body,
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    let payload: unknown;
-    try {
-      payload = text ? JSON.parse(text) : null;
-    } catch {
-      payload = { error: text.slice(0, 400) };
-    }
-    return { status: res.status, payload };
-  } finally {
-    clearTimeout(timer);
-  }
-};
-
-/**
  * 向 hub 发一个写请求，按候选地址依次尝试。
  *
  * 2xx 与 4xx（429 除外）都是 hub 的**明确答复**，直接返回、不换地址重试：几个候选地址指向同一个 hub，
@@ -1360,10 +1328,13 @@ async function postHubJson(opts: {
   for (const hubUrl of opts.candidates) {
     lastHub = hubUrl;
     try {
-      const { status, payload } = await opts.postJson(`${hubUrl}${opts.path}`, {
-        body: JSON.stringify(opts.body),
-        timeoutMs: opts.timeoutMs,
-      });
+      const { status, text } = await opts.postJson(`${hubUrl}${opts.path}`, opts.body, opts.timeoutMs);
+      let payload: unknown = null;
+      try {
+        payload = text ? JSON.parse(text) : null;
+      } catch {
+        payload = { error: text.slice(0, 400) };
+      }
       if ((status >= 200 && status < 300) || (status >= 400 && status < 500 && status !== 429)) {
         return { hubUrl, status, payload };
       }

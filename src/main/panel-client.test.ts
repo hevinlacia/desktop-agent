@@ -17,7 +17,6 @@ import {
   summarizeBranchRepos,
   summarizeBranchScope,
   summarizeComplianceBranch,
-  type PostJson,
 } from "./panel-client";
 import type { ApprovalQueueItem } from "../shared/protocol";
 
@@ -236,14 +235,18 @@ function mustFail<T extends { ok: boolean }>(res: T): Extract<T, { ok: false }> 
   return res as Extract<T, { ok: false }>;
 }
 
-/** 记录每次 POST 的替身：按顺序回预设答复。 */
+/**
+ * 记录每次 POST 的替身：按顺序回预设答复。
+ * 契约取 main 的 `PostJson`（`(url, body, timeoutMs) → {status, text}`），
+ * 预设答复仍用 payload 写、这里序列化成 text，调用点不必关心两种形态差异。
+ */
 function postStub(replies: Array<{ status: number; payload: unknown } | Error>) {
   const calls: Array<{ url: string; body: unknown }> = [];
-  const post: PostJson = async (url, init) => {
-    calls.push({ url, body: JSON.parse(init.body) });
+  const post = async (url: string, body: unknown) => {
+    calls.push({ url, body });
     const next = replies[calls.length - 1] ?? new Error("多余的请求");
     if (next instanceof Error) throw next;
-    return next;
+    return { status: next.status, text: JSON.stringify(next.payload) };
   };
   return { post, calls };
 }
@@ -411,6 +414,8 @@ describe("enqueueApprovalQueue", () => {
     const res = await enqueueApprovalQueue({ item: queued(), configUrl: HUB, postJson: post });
     expect(res.ok).toBe(false);
     expect(res.hubUrl).toBe(EDGE);
+  });
+});
 
 describe("summarizeBranchScope 需求分支提取（DSH-REQ-482）", () => {
   it("多仓分支去重升序；脏行丢弃；非登记结构返回空数组（= 未登记）", () => {

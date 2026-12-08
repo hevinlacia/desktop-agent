@@ -65,7 +65,18 @@ export function saveConfig(next: AppConfig): AppConfig {
   if (!isDirectory(next.cwd)) {
     throw new Error(`工作目录不存在：${next.cwd}。请在设置里改成一个有效路径`);
   }
+  const prev = current;
   current = resolveConfig(next, os.homedir());
+  // 分组记忆兜底（DSH-REQ-475）：陈旧的全量写（设置弹窗 draft 在挂载时捕获旧快照、
+  // 版本交界期的老 bundle 等）不带 groupLastSession 键，直接落盘会把已积累的记忆抹掉。
+  // 载荷没带这个键 → 保留现值；显式清空 = 载荷带空对象，不受影响。
+  if (
+    next.groupLastSession === undefined &&
+    prev.groupLastSession &&
+    Object.keys(prev.groupLastSession).length > 0
+  ) {
+    current = { ...current, groupLastSession: prev.groupLastSession };
+  }
   writeConfig(current);
   return current;
 }

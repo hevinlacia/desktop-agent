@@ -26,7 +26,7 @@ import type {
 } from "@shared/protocol";
 import { agentClient, cachedCommands, configClient } from "@/services/agentClient";
 import { matchDesktopBuiltin } from "@shared/desktopCommands";
-import { addGroup, ensureGroups, matchGroupForCwd, openSession, rememberSessionGroup, resolveGroupForSession } from "@shared/session-groups";
+import { addGroup, ensureGroups, lastActiveSessionFor, matchGroupForCwd, openSession, rememberGroupLastSession, rememberSessionGroup, resolveGroupForSession } from "@shared/session-groups";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
 export interface LiveBlock {
@@ -353,6 +353,35 @@ function resetLiveBuffer() {
   if (liveFlushTimer) {
     clearTimeout(liveFlushTimer);
     liveFlushTimer = null;
+  }
+}
+
+/**
+ * 记录「分组上次激活的会话」（DSH-REQ-475）：切分组时优先回到这条会话。
+ *
+ * 所有会话激活入口（点会话行 / 切组 / 关会话回落 / 重启恢复）都汇到 switchSession，
+ * 新建会话走 registerSessionFile——在这两处单点写入即可覆盖全部入口。
+ * 直写 config（不经 store.saveConfig）：切会话期间不该触发一次额外的 agent state 拉取
+ * （写法同 SessionGroups 里关会话写 sessionGroupMemory 的先例）；读取侧统一 configClient.get()
+ * 现读，不依赖 store.config 副本（它只被 saveConfig/reloadConfig 更新，会落后）。
+ */
+async function rememberGroupLastSessionForPath(path: string): Promise<void> {
+  try {
+    const cfg = await configClient.get();
+    const st = ensureGroups(
+      { groups: cfg.groups, activeGroupId: cfg.activeGroupId, openSessions: cfg.openSessions },
+      cfg.cwd,
+    );
+    const group =
+      st.groups.find((g) => (st.openSessions[g.id] ?? []).includes(path)) ??
+      resolveGroupForSession(st, path, undefined, cfg.sessionGroupMemory);
+    if (!group) return;
+    await configClient.set({
+      ...cfg,
+      groupLastSession: rememberGroupLastSession(cfg.groupLastSession, group.id, path),
+    });
+  } catch {
+    // 记忆失败不影响切换本身；下次激活会再写。
   }
 }
 
@@ -1047,6 +1076,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       await agentClient.switchSession(path);
       const state = await agentClient.state();
       set({ ...hydrate(state), pendingSessionFile: null, sessionBusy: null });
+      // 记「分组上次激活的会话」（DSH-REQ-475）：切换成功才算激活，失败路径不写。
+      await rememberGroupLastSessionForPath(path);
       // 指标按新会话取一次（REQ-453）：hydrate 只是清空，不清就永远是空的/旧的值。
       void get().refreshStats();
       // 切回有排队消息的会话且已不在运行：继续送入（REQ-364）。
@@ -1090,7 +1121,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
             { groups: cfg.groups, activeGroupId: cfg.activeGroupId, openSessions: cfg.openSessions },
             cfg.cwd,
           );
-          const first = (st.activeGroupId && st.openSessions[st.activeGroupId])?.[0];
+          // 上次激活的会话优先（DSH-REQ-475）：重启前在用哪条就回哪条；
+          // 记忆已关闭/无记忆时回落第一个打开会话（REQ-369 兕底语义不变）。
+          const openInActive = st.activeGroupId ? (st.openSessions[st.activeGroupId] ?? []) : [];
+          const first = lastActiveSessionFor(cfg.groupLastSession, st.activeGroupId, openInActive) ?? openInActive[0];
           if (first) {
             await get().switchSession(first);
           } else {
@@ -1474,6 +1508,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         openSessions: next.openSessions,
         // 归属记忆（REQ-408）：关掉再恢复要回到这个组，而不是按 cwd 猜
         sessionGroupMemory: rememberSessionGroup(cfg.sessionGroupMemory, file, group.id),
+        // 新建即激活（DSH-REQ-475）：新建的会话成为该分组「上次激活」，切走再切回能回到它
+        groupLastSession: rememberGroupLastSession(cfg.groupLastSession, group.id, file),
       });
     } catch {
       // 登记失败不影响当前对话；下次新建/切换会再登记。

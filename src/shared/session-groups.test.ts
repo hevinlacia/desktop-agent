@@ -12,6 +12,9 @@ import {
   openSession,
   pruneMissing,
   rememberSessionGroup,
+  rememberGroupLastSession,
+  clearGroupLastSession,
+  lastActiveSessionFor,
   removeGroup,
   clearSuperAgent,
   groupIdForSuperAgent,
@@ -365,5 +368,36 @@ describe("super agent 映射（REQ-443）", () => {
     const keep = { "wms-1": "/s/a.jsonl" };
     expect(pruneSuperAgents(keep, ["wms-1"], () => true)).toBe(keep);
     expect(pruneSuperAgents(undefined, [], () => true)).toEqual({});
+  });
+});
+
+describe("分组上次激活会话（DSH-REQ-475）", () => {
+  it("rememberGroupLastSession：覆盖写，undefined 入参当空表", () => {
+    expect(rememberGroupLastSession(undefined, "wms", "/s/a.jsonl")).toEqual({ wms: "/s/a.jsonl" });
+    const m = rememberGroupLastSession({ wms: "/s/a.jsonl" }, "wms", "/s/b.jsonl");
+    expect(m).toEqual({ wms: "/s/b.jsonl" });
+    // 其他组不受影响
+    expect(rememberGroupLastSession({ wms: "/s/a.jsonl", tools: "/s/c.jsonl" }, "wms", "/s/b.jsonl")).toEqual({
+      wms: "/s/b.jsonl",
+      tools: "/s/c.jsonl",
+    });
+  });
+
+  it("clearGroupLastSession：只清目标组，无键时引用不变", () => {
+    const m = { wms: "/s/a.jsonl", tools: "/s/b.jsonl" };
+    expect(clearGroupLastSession(m, "wms")).toEqual({ tools: "/s/b.jsonl" });
+    expect(clearGroupLastSession(m, "nope")).toBe(m);
+    expect(clearGroupLastSession(undefined, "wms")).toEqual({});
+  });
+
+  it("lastActiveSessionFor：记忆仍在打开清单里才返回", () => {
+    const m = { wms: "/s/a.jsonl" };
+    expect(lastActiveSessionFor(m, "wms", ["/s/b.jsonl", "/s/a.jsonl"])).toBe("/s/a.jsonl");
+    // 记忆的会话已被关闭（不在清单）→ undefined，调用方回落清单第一条
+    expect(lastActiveSessionFor(m, "wms", ["/s/b.jsonl"])).toBeUndefined();
+    // 无记忆 / 无组 / 脏 map
+    expect(lastActiveSessionFor(undefined, "wms", ["/s/a.jsonl"])).toBeUndefined();
+    expect(lastActiveSessionFor(m, null, ["/s/a.jsonl"])).toBeUndefined();
+    expect(lastActiveSessionFor(m, "tools", ["/s/a.jsonl"])).toBeUndefined();
   });
 });

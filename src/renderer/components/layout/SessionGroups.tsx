@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { AppConfig, SessionGroup } from "@shared/protocol";
-import { activeGroup, addGroup, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, openSession, pinSuperAgentFirst, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
+import { activeGroup, addGroup, clearGroupLastSession, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, lastActiveSessionFor, openSession, pinSuperAgentFirst, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
@@ -261,9 +261,15 @@ export function SessionGroups() {
       const next = closeSession(state, group.id, path);
       // 记忆也要落盘：persist 内部会重新读 base 再合并，所以先写进 config 再 persist 一次。
       const base = await configClient.get();
+      // 关掉的是「分组上次激活」的会话就顺手清记忆（DSH-REQ-475）：不清也安全（读取侧有
+      // 「仍打开」校验），清掉防脏键累积。仅在真清时带键，避免给配置无谓加空字段。
+      const clearingLast = base.groupLastSession?.[group.id] === path;
       await configClient.set({
         ...base,
         sessionGroupMemory: rememberSessionGroup(base.sessionGroupMemory, path, group.id),
+        ...(clearingLast
+          ? { groupLastSession: clearGroupLastSession(base.groupLastSession, group.id) }
+          : {}),
       });
       await persist(next);
       // 关掉的是当前会话：切到还开着的第一个；本组空了不自动新建（分组允许为空，
@@ -377,13 +383,20 @@ export function SessionGroups() {
       const target = state.groups.find((g) => g.id === groupId);
       if (!target || state.groups.length <= 1) return;
       const next = removeGroup(state, groupId);
-      // 分组没了，它的 super agent 映射也要跟着清（REQ-443）：留着就是指向不存在的分组。
+      // 分组没了，它的 super agent 映射与「上次激活」记忆也要跟着清（REQ-443 / DSH-REQ-475）：
+      // 留着就是指向不存在的分组。
       const base = await configClient.get();
       const superAgents = clearSuperAgent(base.superAgents, groupId);
       if (superAgents !== base.superAgents) {
         await agentClient.setSuperAgents(superAgents).catch(() => {});
       }
-      await persist(next, { patch: { superAgents } });
+      const lastMap = clearGroupLastSession(base.groupLastSession, groupId);
+      await persist(next, {
+        patch: {
+          superAgents,
+          ...(lastMap !== (base.groupLastSession ?? {}) ? { groupLastSession: lastMap } : {}),
+        },
+      });
       // 删的是激活分组：removeGroup 已把激活指到剩余第一个；那边有打开的会话就切过去
       // （pi 跟随会话自己的 cwd，不重启），没有就提示用户「新建会话会以该目录启动」。
       if (state.activeGroupId === groupId && next.activeGroupId) {
@@ -653,9 +666,12 @@ async function switchGroup(
 ): Promise<void> {
   if (group.id === state.activeGroupId) return;
   await persist(setActiveGroup(state, group.id));
-  const first = openPaths[0];
-  if (first) {
-    await switchSession(first);
+  // 上次激活的会话优先（DSH-REQ-475）：记忆已关闭/无记忆时回落清单第一条（旧行为）。
+  // 记忆必须现读：switchSession 的记忆写入直写 config，不经 store.config，props 副本会落后。
+  const fresh = await configClient.get().catch(() => null);
+  const target = lastActiveSessionFor(fresh?.groupLastSession, group.id, openPaths) ?? openPaths[0];
+  if (target) {
+    await switchSession(target);
     return;
   }
   notify(`已切到分组「${group.label}」：它还没有打开的会话，点「新建会话」时会以该目录启动（Agent 重启一次）`);

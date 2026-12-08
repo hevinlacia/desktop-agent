@@ -79,10 +79,12 @@ const defaultFetchJson: FetchJson = async (url, timeoutMs) => {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
-    // 无论状态码都计真实流量（非 2xx 的响应体也是传输量）。
-    noteHubResponse({ kind: "panel", response });
+    // hub 走 HTTP/2（Caddy），响应没有 content-length：只能读 body 计字节。
+    // 无论状态码都计入（非 2xx 的响应体也是真实传输量）。
+    const bodyText = await response.text();
+    noteHubResponse({ kind: "panel", response, bodyBytes: Buffer.byteLength(bodyText) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return (await response.json()) as unknown;
+    return (bodyText.trim() ? JSON.parse(bodyText) : null) as unknown;
   } finally {
     clearTimeout(timer);
   }
@@ -516,7 +518,13 @@ export async function setDeployFreeze(opts: {
           body,
           signal: controller.signal,
         });
-        noteHubResponse({ kind: "panel", response: res, upBytes: Buffer.byteLength(body) });
+        const resText = await res.text();
+        noteHubResponse({
+          kind: "panel",
+          response: res,
+          bodyBytes: Buffer.byteLength(resText),
+          upBytes: Buffer.byteLength(body),
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } finally {
         clearTimeout(timer);
@@ -1276,7 +1284,13 @@ export async function setPanelCmdqPool(opts: {
           body,
           signal: controller.signal,
         });
-        noteHubResponse({ kind: "panel", response: res, upBytes: Buffer.byteLength(body) });
+        const resText = await res.text();
+        noteHubResponse({
+          kind: "panel",
+          response: res,
+          bodyBytes: Buffer.byteLength(resText),
+          upBytes: Buffer.byteLength(body),
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } finally {
         clearTimeout(timer);

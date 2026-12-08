@@ -422,7 +422,8 @@ export function RequirementPanel() {
       )}/min`
     : "";
   const edgeTip =
-    "edge 节点轻量探测（主进程发起）：延迟每 30s（/health 约 90B）；真实流量每 30s 刷新（主进程 hub 出口打点，10min 滚动窗口折分钟）" +
+    "edge 节点轻量探测（主进程发起）：延迟每 30s（/health 约 90B）；真实流量每 30s 刷新" +
+    "（主进程 hub 出口打点，10min 滚动窗口折分钟；载荷口径，含 gzip 解压后大小，比线上字节偏大）" +
     (edgeMeters.history.length > 0
       ? `\n最近延迟：${edgeMeters.history.map((ms) => `${ms}ms`).join(" · ")}`
       : "") +

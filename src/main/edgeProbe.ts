@@ -75,9 +75,12 @@ export async function probeLatency(
   try {
     const r = await fetchWithTimeout(target, timeoutMs);
     if (!r) return { ok: false, error: `请求超时或失败（${timeoutMs}ms）：${target}` };
-    noteHubResponse({ kind: "probe", response: r.res });
-    // 90B 的响应，body 不用等：量的是首字节时间，剩下的直接丢掉。
-    void r.res.body?.cancel().catch(() => undefined);
+    // 读 body 计入流量（/health 约 90B；HTTP/2 无 content-length，只能读 body）。
+    // 延迟已在上面量完（首字节），这里 fire-and-forget：不阻塞结果、不影响 RTT。
+    void r.res
+      .text()
+      .then((body) => noteHubResponse({ kind: "probe", response: r.res, bodyBytes: Buffer.byteLength(body) }))
+      .catch(() => undefined);
     if (!r.res.ok) return { ok: false, error: `HTTP ${r.res.status}：${target}` };
     return { ok: true, latencyMs: Math.max(0, Math.round(r.ms)) };
   } catch (err) {

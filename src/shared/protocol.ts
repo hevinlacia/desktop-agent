@@ -742,3 +742,20 @@ export interface PanelRequirementBundle {
   /** 失败原因（网络/非 JSON/无绑定等）。 */
   error?: string;
 }
+
+/**
+ * edge 节点轻量探测（DSH-REQ-472）。
+ *
+ * 探测必须在主进程做：渲染进程直连 hub 会撞 CSP / CORS（上轮实测已被拦掉），
+ * 而主进程的 fetch 没有这两层限制。渲染层只提供 hub 地址与要测的指标。
+ */
+export interface PanelEdgeProbeArgs {
+  /** hub 入口地址（配置值 / 需求栏里拿到的实际地址）。 */
+  hubUrl: string;
+  /** latency：量 /health 的首字节时间；speed：下 SPA 入口的一个 asset 折算 KB/s。 */
+  kind: "latency" | "speed";
+}
+
+export type PanelEdgeProbeResult =
+  | { ok: true; latencyMs?: number; kbytesPerSec?: number; bytes?: number }
+  | { ok: false; error: string };

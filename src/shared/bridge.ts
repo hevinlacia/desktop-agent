@@ -12,6 +12,8 @@ import type {
   PanelReleaseBundle,
   PanelRequirementBundle,
   PanelProjectRequirementBundle,
+  PanelEdgeProbeArgs,
+  PanelEdgeProbeResult,
   SubagentViewBundle,
   PanelReviewBundle,
   PromptOutcome,
@@ -115,6 +117,8 @@ export const COMMANDS = [
   "panel_requirement_diff_generate",
   "panel_requirement_review",
   "panel_requirement_release",
+  // edge 节点轻量探测（REQ-472）：渲染层直连 hub 撞 CSP/CORS，探测下沉主进程
+  "panel_edge_probe",
 ] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
@@ -245,6 +249,11 @@ export interface CommandIO {
   panel_requirement_diff_generate: { args: { reqId: string; round: number }; result: PanelDiffBundle };
   panel_requirement_review: { args: { reqId: string }; result: PanelReviewBundle };
   panel_requirement_release: { args: { reqId: string }; result: PanelReleaseBundle };
+  /**
+   * edge 节点轻量探测（REQ-472）：延迟（/health 首字节）与下载速度（SPA asset）。
+   * 失败以 `{ok:false,error}` 作为**返回值**带回（不是抛错），渲染层据此保留上一次数值。
+   */
+  panel_edge_probe: { args: PanelEdgeProbeArgs; result: PanelEdgeProbeResult };
 }
 
 /** 命令的统一返回：成功带 data，失败带可直接展示给用户的 error。 */

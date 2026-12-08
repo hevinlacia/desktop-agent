@@ -19,6 +19,14 @@ import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { pollDue, reqPanelIntervalMs, requirementPageUrl } from "@/lib/reqPanel";
+import {
+  EDGE_HISTORY_LIMIT,
+  EDGE_LATENCY_POLL_MS,
+  EDGE_SPEED_POLL_MS,
+  formatSpeed,
+  latencyTone,
+  type LatencyTone,
+} from "@/lib/edgeProbe";
 import { CmdqPanel } from "./CmdqPanel";
 import { ReqStatusPicker } from "./ReqStatusPicker";
 
@@ -38,6 +46,133 @@ const REQ_PANEL_TAB_KEY = "desktop-agent:req-panel-tab";
 
 /** 项目模式一次最多渲染多少张卡（几百条全渲染会拖慢滚动）。 */
 const PROJECT_RENDER_LIMIT = 80;
+
+/** edge 探测结果的颜色（DSH-REQ-472）：正常绿、偏慢琥珀、慢/离线红。 */
+const LATENCY_TONE_CLASS: Record<LatencyTone, string> = {
+  ok: "text-emerald-400/80",
+  warn: "text-amber-400/80",
+  bad: "text-red-400/80",
+  offline: "text-red-400",
+};
+
+/** 探测结果：延迟（ms，null=本轮失败）+ 连续失败次数 + 速度（KB/s，null=没测到）。 */
+type EdgeMeters = {
+  latency: number | null;
+  failStreak: number;
+  speed: number | null;
+  history: number[];
+  /** 最后一轮失败的原因（主进程 fetch 原文），只用来说清「为什么离线」。 */
+  error: string | null;
+};
+
+const EDGE_METERS_EMPTY: EdgeMeters = {
+  latency: null,
+  failStreak: 0,
+  speed: null,
+  history: [],
+  error: null,
+};
+
+/**
+ * edge 节点轻量探测（DSH-REQ-472）。
+ *
+ * - 挂载且 hubUrl 可用时立刻各测一次；之后延迟每 30s、速度每 5min；
+ * - 页面隐藏时停掉两个 interval（隐藏着探测没意义，还占带宽），恢复可见时立刻各补一次再重启；
+ * - 单飞：上一轮还没回来就跳过本轮（慢链路不会堆请求）；
+ * - 卸载/换 hub 时全部清掉；延迟样本留最近 10 条给 tooltip 用。
+ *
+ * 探测走 `agentClient.edgeProbe`（主进程 fetch）：渲染进程直连 hub 会撞 CSP/CORS（REQ-472 实测）。
+ */
+function useEdgeMeters(hubUrl: string): EdgeMeters {
+  const [state, setState] = useState<EdgeMeters>(EDGE_METERS_EMPTY);
+
+  useEffect(() => {
+    if (!hubUrl) {
+      setState(EDGE_METERS_EMPTY);
+      return;
+    }
+    let disposed = false;
+    let running = false;
+    let latencyTimer = 0;
+    let speedTimer = 0;
+    const inflight = { latency: false, speed: false };
+    const history: number[] = [];
+
+    const sampleLatency = async () => {
+      if (disposed || inflight.latency) return;
+      inflight.latency = true;
+      try {
+        const r = await agentClient
+          .edgeProbe({ hubUrl, kind: "latency" })
+          .catch((err: unknown) => ({ ok: false as const, error: String(err) }));
+        if (disposed) return;
+        const ms = r.ok && typeof r.latencyMs === "number" ? r.latencyMs : null;
+        const error = r.ok ? null : r.error;
+        if (ms !== null) history.push(ms);
+        if (history.length > EDGE_HISTORY_LIMIT)
+          history.splice(0, history.length - EDGE_HISTORY_LIMIT);
+        setState((prev) => ({
+          ...prev,
+          latency: ms,
+          failStreak: ms === null ? prev.failStreak + 1 : 0,
+          history: [...history],
+          error,
+        }));
+      } finally {
+        inflight.latency = false;
+      }
+    };
+
+    const sampleSpeed = async () => {
+      if (disposed || inflight.speed) return;
+      inflight.speed = true;
+      try {
+        const r = await agentClient
+          .edgeProbe({ hubUrl, kind: "speed" })
+          .catch((err: unknown) => ({ ok: false as const, error: String(err) }));
+        if (disposed) return;
+        // 失败保留上一次成功的数值：一跳抖断不该把速度段闪没。
+        if (r.ok && typeof r.kbytesPerSec === "number")
+          setState((prev) => ({ ...prev, speed: r.kbytesPerSec as number }));
+      } finally {
+        inflight.speed = false;
+      }
+    };
+
+    const stop = () => {
+      if (!running) return;
+      running = false;
+      window.clearInterval(latencyTimer);
+      window.clearInterval(speedTimer);
+      latencyTimer = 0;
+      speedTimer = 0;
+    };
+
+    const start = () => {
+      if (disposed || running) return;
+      running = true;
+      void sampleLatency();
+      void sampleSpeed();
+      latencyTimer = window.setInterval(() => void sampleLatency(), EDGE_LATENCY_POLL_MS);
+      speedTimer = window.setInterval(() => void sampleSpeed(), EDGE_SPEED_POLL_MS);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") start();
+      else stop();
+    };
+
+    if (document.visibilityState === "visible") start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
+    };
+  }, [hubUrl]);
+
+  return state;
+}
 
 /** 状态筛选小胶囊（REQ-394）。 */
 function FilterChip({
@@ -274,6 +409,17 @@ export function RequirementPanel() {
     localStorage.setItem(REQ_PANEL_TAB_KEY, panelTab);
   }, [panelTab]);
 
+  // 右下角 hub 条的延迟/速度（DSH-REQ-472）：挂在 hub 条同一条里，折叠时不探测（窄轨不显示）。
+  const edgeMeters = useEdgeMeters(collapsed ? "" : hubUrl);
+  const edgeTone = latencyTone(edgeMeters.latency, edgeMeters.failStreak);
+  const edgeSpeedText = edgeMeters.speed === null ? "" : formatSpeed(edgeMeters.speed);
+  const edgeTip =
+    "edge 节点轻量探测（主进程发起）：延迟每 30s（/health 约 90B）；速度每 5min（SPA 入口 asset 下载测速）" +
+    (edgeMeters.history.length > 0
+      ? `\n最近延迟：${edgeMeters.history.map((ms) => `${ms}ms`).join(" · ")}`
+      : "") +
+    (edgeMeters.error ? `\n最近一次失败：${edgeMeters.error}` : "");
+
   if (collapsed) {
     return (
       <div className="flex w-7 shrink-0 flex-col items-center border-l border-border-subtle bg-surface-sunken/40 py-2">
@@ -502,8 +648,31 @@ export function RequirementPanel() {
         </>
       )}
       {hubUrl && (
-        <div className="truncate border-t border-border-subtle px-2 py-1 text-[10px] text-ink-muted/50">
-          {hubUrl.replace(/^https?:\/\//, "")}
+        <div
+          data-role="edge-meters"
+          title={edgeTip}
+          className="flex items-center gap-1.5 truncate border-t border-border-subtle px-2 py-1 text-[10px] text-ink-muted/50"
+        >
+          <span className="min-w-0 truncate">
+            {hubUrl.replace(/^https?:\/\//, "")}
+          </span>
+          <span
+            data-role="edge-latency"
+            className={cn(
+              "shrink-0 tabular-nums",
+              LATENCY_TONE_CLASS[edgeTone],
+            )}
+          >
+            · {edgeMeters.latency === null ? "离线" : `${edgeMeters.latency}ms`}
+          </span>
+          {edgeSpeedText && (
+            <span
+              data-role="edge-speed"
+              className="shrink-0 tabular-nums text-ink-muted/40"
+            >
+              · {edgeSpeedText}
+            </span>
+          )}
         </div>
       )}
       {sessionId && (

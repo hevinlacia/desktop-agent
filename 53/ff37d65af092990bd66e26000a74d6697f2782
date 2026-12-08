@@ -1,0 +1,35 @@
+src/agent/approval-audit.ts
+  d8dfd176564d64f5 1-59
+src/agent/approval-policy.ts
+  d8dfd176564d64f5 1-194
+src/agent/host.ts
+  d8dfd176564d64f5 9,23-30,72-86,124-132,976-981,1941,1951-1952,1960-2204
+src/agent/super-tools.ts
+  d8dfd176564d64f5 39-61,78-87,390-469
+src/agent/approval-audit.test.ts
+  d8dfd176564d64f5 1-61
+src/agent/approval-policy.test.ts
+  d8dfd176564d64f5 1-149
+src/agent/super-tools.test.ts
+  d8dfd176564d64f5 1-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "53ff37d65af092990bd66e26000a74d6697f2782",
+  "prompts": {
+    "d8dfd176564d64f5": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25360-0403-70d4-bc76-d9fa5be0b3e6",
+        "model": "medium-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 1001,
+      "total_deletions": 8,
+      "accepted_lines": 994,
+      "overriden_lines": 0
+    }
+  }
+}

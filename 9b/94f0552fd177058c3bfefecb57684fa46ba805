@@ -1,0 +1,27 @@
+src/shared/protocol.ts
+  c04f6749799fc2e8 726-739
+src/shared/bridge.ts
+  c04f6749799fc2e8 105,227-228
+src/main/index.ts
+  c04f6749799fc2e8 33,352-354
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "9b94f0552fd177058c3bfefecb57684fa46ba805",
+  "prompts": {
+    "c04f6749799fc2e8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25470-4044-711b-969e-e5b2cd3f2f56",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 21,
+      "total_deletions": 0,
+      "accepted_lines": 21,
+      "overriden_lines": 0
+    }
+  }
+}

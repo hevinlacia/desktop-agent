@@ -393,6 +393,62 @@ export const DEFAULT_SUPER_AGENT_CONFIG: SuperAgentConfig = {
   maxConcurrent: 3,
 };
 
+// ---- 审批队列（DSH-REQ-480）---------------------------------------------
+//
+// 「待用户裁决的事项」的结构化收件箱，SSOT 在 Agent Panel（`/api/approval/queue`）。
+// 生产者：宿主（后台会话的权限确认自动入队）/ pi 扩展（子 agent 申诉）/ 编排者（approval_push）。
+// 消费者：右栏「审批」视图。**裁决回写不在 hub 做**——调用方按 `source.kind` 自己路由回写。
+
+/** 审批项的来源：决定裁决后怎么回写（见 `shared/approval-queue.ts` 的 approvalDeliveryPlan）。 */
+export interface ApprovalQueueSource {
+  /**
+   * - `sibling-dialog`：宿主自动入队的权限确认（回写 = 让宿主代答那个对话框）；
+   * - `subagent-appeal`：pi 扩展入队的子 agent 申诉（回写 = 往 cmdq 任务的 stdin 写应答帧）；
+   * - `orchestrator-decision`：编排者 approval_push 的请示（回写 = 把裁决转告编排者）；
+   * - `status-advance`：编排者请示的状态推进（回写同上；hub 侧目前只认前三种，桌面端不产出这个值）。
+   */
+  kind: "sibling-dialog" | "subagent-appeal" | "orchestrator-decision" | "status-advance";
+  sessionFile?: string;
+  sessionId?: string;
+  dialogId?: string;
+  appealId?: string;
+  cmdqTaskId?: string;
+  /** 编排者所在分组目录（orchestrator-decision 回写时定位编排者用）。 */
+  groupPath?: string;
+}
+
+export type ApprovalQueueType = "permission" | "question" | "status-advance" | "acceptance";
+/** 风险档：`policy-allowed` = 命中放权白名单（裁决先到也可直接代答）；`needs-user` = 必须人裁决；`hard-deny` = 硬黑名单。 */
+export type ApprovalQueueRisk = "hard-deny" | "needs-user" | "policy-allowed";
+export type ApprovalQueueStatus = "pending" | "decided" | "withdrawn";
+
+/** 审批队列里的一条待决项（与 hub `/api/approval/queue` 的 item 逐字段对齐）。 */
+export interface ApprovalQueueItem {
+  /** hub 生成（`apq-…`）；宿主/扩展刚产出、还没入队时为空串。 */
+  id: string;
+  source: ApprovalQueueSource;
+  type: ApprovalQueueType;
+  title: string;
+  detail: string;
+  /** 选项原文；裁决时 choice 必须是其中之一（回写靠原文匹配）。 */
+  options: string[];
+  /** agent 侧的判断依据（给用户看的，不参与裁决）。 */
+  agentAssessment?: string;
+  risk?: ApprovalQueueRisk;
+  status: ApprovalQueueStatus;
+  choice?: string;
+  /** 裁决备注 / 撤回原因。 */
+  note?: string;
+  decidedBy?: string;
+  /** 毫秒时间戳。 */
+  createdAt: number;
+  decidedAt?: number;
+  /** 毫秒时间戳；只是陈旧提示，hub 不据此改 status。 */
+  expiresAt: number;
+  /** 乐观锁版本：decide 必须带上读到的 version，不一致 409。 */
+  version: number;
+}
+
 export interface AppConfig {
   /** Agent 工作目录：工具 cwd、项目资源发现、会话按此目录分组。 */
   cwd: string;

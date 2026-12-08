@@ -11,6 +11,7 @@ import { utilityProcess } from "electron";
 import net from "node:net";
 import type { AgentInitOptions, AgentRequest, AgentToMain, LogLevel } from "../shared/agentIpc";
 import { AUTH_TIMEOUT_MS, MAX_FRAME_BYTES, frame, parseFrame, verifyToken } from "./serveProtocol";
+import { agentChildEnv } from "./agentEnv";
 
 export interface RemoteEndpoint {
   host: string;
@@ -45,12 +46,15 @@ class UtilityProcessLink implements AgentLink {
   private closeHandler: ((error: Error) => void) | null = null;
   private stdioHandler: ((level: LogLevel, text: string) => void) | null = null;
 
-  constructor(private readonly entryPath: string) {}
+  constructor(
+    private readonly entryPath: string,
+    private readonly options: AgentInitOptions,
+  ) {}
 
   open(): Promise<void> {
     return new Promise((resolve) => {
       const child = utilityProcess.fork(this.entryPath, [], {
-        env: { ...process.env },
+        env: agentChildEnv(process.env, this.options.panelUrl),
         stdio: "pipe",
         serviceName: "pi-agent",
       });
@@ -216,7 +220,7 @@ class SocketLink implements AgentLink {
 
 /** 本地子进程传输工厂。 */
 export function localLink(entryPath: string): AgentLinkFactory {
-  return () => new UtilityProcessLink(entryPath);
+  return (options) => new UtilityProcessLink(entryPath, options);
 }
 
 /** 远程传输工厂。 */

@@ -45,6 +45,7 @@ function makeApi(over: Partial<SiblingApi> = {}): SiblingApi {
       auditWritten: true,
     }),
     approvalPolicySummary: () => ({ path: "/home/u/.pi/agent/approval-policy.json", allowCount: 0, denyCount: 0 }),
+    enqueueApproval: () => ({ ok: true }),
     ...over,
   };
 }
@@ -127,5 +128,79 @@ describe("session_answer", () => {
     const text = await run("session_answer", makeApi(), { ref: "01234567", dialogId: "ui-404" });
     expect(text).toContain("没找到对话框 ui-404");
     expect(text).toContain("ui-7");
+  });
+});
+
+describe("approval_push（DSH-REQ-480：把待裁决事项放进用户的审批队列）", () => {
+  it("工具集里注册在 session_answer 之后", () => {
+    const names = createSuperAgentTools(makeApi()).map((t) => t.name);
+    expect(names.indexOf("approval_push")).toBe(names.indexOf("session_answer") + 1);
+  });
+
+  it("type / title / detail 缺一不可，并给出可执行的提示", async () => {
+    let pushed = 0;
+    const api = makeApi({
+      enqueueApproval: () => {
+        pushed++;
+        return { ok: true };
+      },
+    });
+    expect(await run("approval_push", api, { type: "verdict", title: "t", detail: "d" })).toContain("type 不合法");
+    expect(await run("approval_push", api, { type: "question", title: "  ", detail: "d" })).toContain("title 为空");
+    expect(await run("approval_push", api, { type: "question", title: "t", detail: "" })).toContain("detail 为空");
+    expect(pushed).toBe(0);
+  });
+
+  it("status-advance 没带核验证据（agentAssessment）不许入队", async () => {
+    const api = makeApi({ enqueueApproval: () => ({ ok: true }) });
+    const text = await run("approval_push", api, { type: "status-advance", title: "推进到自测中", detail: "d" });
+    expect(text).toContain("status-advance 必须带 agentAssessment");
+    expect(text).toContain("假账防线");
+  });
+
+  it("入参原样交给宿主；没给选项时补「同意 / 拒绝」，非法 risk 丢掉", async () => {
+    const seen: unknown[] = [];
+    const api = makeApi({
+      enqueueApproval: (fields) => {
+        seen.push(fields);
+        return { ok: true };
+      },
+    });
+    const text = await run("approval_push", api, {
+      type: "status-advance",
+      title: "推进到自测中",
+      detail: "逐条核验见下",
+      agentAssessment: "核验：typecheck/test/build 全绿",
+      risk: "yolo",
+    });
+    expect(seen).toEqual([
+      {
+        type: "status-advance",
+        title: "推进到自测中",
+        detail: "逐条核验见下",
+        options: ["同意", "拒绝"],
+        agentAssessment: "核验：typecheck/test/build 全绿",
+      },
+    ]);
+    expect(text).toContain("已入队（状态推进）：推进到自测中");
+    expect(text).toContain("用户裁决后你会收到通知");
+
+    await run("approval_push", api, {
+      type: "permission",
+      title: "允许 git push？",
+      detail: "d",
+      options: [" 允许 ", "", "拒绝"],
+      risk: "hard-deny",
+    });
+    expect(seen[1]).toMatchObject({ options: ["允许", "拒绝"], risk: "hard-deny" });
+  });
+
+  it("宿主拒绝时如实转达，不说已入队", async () => {
+    const text = await run("approval_push", makeApi({ enqueueApproval: () => ({ ok: false, error: "队列不可用" }) }), {
+      type: "question",
+      title: "t",
+      detail: "d",
+    });
+    expect(text).toBe("没入队：队列不可用");
   });
 });

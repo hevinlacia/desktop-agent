@@ -17,7 +17,14 @@ import { registerToggleShortcut, unregisterShortcut, unregisterShortcuts } from 
 import { isShortcutOptIn, planShortcut } from "./shortcutPolicy";
 import { runSelfTest } from "./selftest";
 import { resolveStatusMachine } from "@shared/statusMachine";
-import { fetchDeployFreeze, setDeployFreeze, setPanelCmdqPool } from "./panel-client";
+import {
+  decideApprovalQueue,
+  enqueueApprovalQueue,
+  fetchApprovalQueue,
+  fetchDeployFreeze,
+  setDeployFreeze,
+  setPanelCmdqPool,
+} from "./panel-client";
 import { probeEdge } from "./edgeProbe";
 import { hubTrafficSummary } from "./hubTraffic";
 import {
@@ -26,7 +33,9 @@ import {
   listCmdqTasks,
   readCmdqOutput,
   saveCmdqPoolConfig,
+  steerCmdqTask,
 } from "./cmdqClient";
+import { decideApprovalItem } from "./approvalRouter";
 import { listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTranscript } from "./subagentLogs";
 import {
   fetchGitBlame,
@@ -185,6 +194,23 @@ function wireAgentStreams(): void {
       console.error(`[super] 定时任务持久化失败：${err instanceof Error ? err.message : String(err)}`);
     }
   });
+  // 审批队列入队（DSH-REQ-480）：宿主每产出一条待裁决项就 POST 到 hub。入队是旁路——失败只记日志，
+  // 不回压给发起方（对话框照常在会话里等人点，编排者照常被通知），下次有待决项时自然会再试。
+  agent.onApprovalQueueItem.add((item) => {
+    void enqueueApprovalQueue({ item, configUrl: getConfig().panelUrl })
+      .then((res) => {
+        if (!res.ok) {
+          console.warn(`[approval] 入队失败（${item.source.kind} / ${item.type}）：${res.error}`);
+          return;
+        }
+        console.log(
+          `[approval] 已入队 ${res.item?.id ?? "?"}（${item.source.kind} / ${item.type}${res.deduped ? "，已有同来源待决项" : ""}）`,
+        );
+      })
+      .catch((err: unknown) => {
+        console.warn(`[approval] 入队异常（${item.source.kind}）：${errorMessage(err)}`);
+      });
+  });
   agent.onEvent.add((event) => {
     sendToRenderer(AGENT_EVENT_CHANNEL, event);
     currentServe()?.broadcast({ kind: "event", event });
@@ -329,6 +355,23 @@ function createHandlers(): CommandHandlers {
     // 桌面端实现的 pi 内置命令（REQ-458）：/reload
     agent_reload: () => agent.reload(),
     agent_models: () => agent.models(),
+    // 审批队列（DSH-REQ-480）：列表读 hub；裁决 = hub 落裁决 + 按来源回写发起方（路由见 approvalRouter）。
+    agent_approval_list: async (args) => {
+      const res = await fetchApprovalQueue({ status: args?.status, configUrl: getConfig().panelUrl });
+      if (!res.ok) throw new Error(res.error);
+      return { items: res.items };
+    },
+    agent_approval_decide: (args) =>
+      decideApprovalItem(args, {
+        decide: (req) =>
+          decideApprovalQueue({ ...req, configUrl: getConfig().panelUrl }).then((res) => {
+            if (!res.ok) throw new Error(res.error);
+            return res.item;
+          }),
+        answerDialog: (sessionFile, dialogId, choice) => agent.answerDialog(sessionFile, dialogId, choice),
+        steer: (cmdqTaskId, input) => steerCmdqTask({ id: cmdqTaskId, input }),
+        notifySuper: (text, groupPath) => agent.promptSuper(text, undefined, groupPath),
+      }),
     window_minimize: () => minimizeWindow(),
     window_close: () => closeWindow(),
     window_toggle_maximize: () => toggleMaximize(),
@@ -674,6 +717,11 @@ function agentOptions(cfg: AppConfig): AgentInitOptions {
     superAgents: cfg.superAgents ?? {},
     superAgent: cfg.superAgent,
     superSchedules: sanitizeSuperSchedules(cfg.superSchedules),
+    // 用户在设置页显式配置的 Panel 地址，注入给 Agent 子进程（AGENT_PANEL_URL，DSH-REQ-480），
+    // 让 pi 扩展（子 agent 申诉入队等）与桌面端访问同一个 hub。没配就不注入：AGENT_PANEL_URL 在
+    // 扩展与脚本里是「最高优先级、不探测」的覆盖，拿内置候选去填会把它们自己的
+    // 「缓存 → 探活 → 域名兜底」解析链（panel_url.py）整个短路掉。
+    panelUrl: cfg.panelUrl.trim() || undefined,
   };
 }
 

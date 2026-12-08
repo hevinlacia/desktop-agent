@@ -30,6 +30,7 @@ import {
 } from "@/lib/edgeProbe";
 import { CmdqPanel } from "./CmdqPanel";
 import { ReqStatusPicker } from "./ReqStatusPicker";
+import { ApprovalPanel } from "./ApprovalPanel";
 
 /** 项目模式下的状态筛选（REQ-394）：需求池动辄几百条，默认只看进行中的。 */
 const ACTIVE_FILTER = "active";
@@ -42,8 +43,17 @@ const CLOSED_STATUSES = new Set([
   "发布就绪",
   "已修复",
 ]);
-/** 右侧栏视图记忆（需求 / 队列）：跨会话保留，用户选哪个就一直看哪个（REQ-402）。 */
+/** 右侧栏视图记忆（需求 / 队列 / 审批）：跨会话保留，用户选哪个就一直看哪个（REQ-402、DSH-REQ-480）。 */
 const REQ_PANEL_TAB_KEY = "desktop-agent:req-panel-tab";
+type PanelTab = "req" | "queue" | "approval";
+const PANEL_TABS: readonly PanelTab[] = ["req", "queue", "approval"];
+const PANEL_TAB_LABEL: Record<PanelTab, string> = { req: "需求", queue: "队列", approval: "审批" };
+
+/** 记住的视图（localStorage 里的旧值 / 脏值一律回「需求」）。 */
+function readPanelTab(): PanelTab {
+  const saved = localStorage.getItem(REQ_PANEL_TAB_KEY) as PanelTab | null;
+  return saved && PANEL_TABS.includes(saved) ? saved : "req";
+}
 
 /** 项目模式一次最多渲染多少张卡（几百条全渲染会拖慢滚动）。 */
 const PROJECT_RENDER_LIMIT = 80;
@@ -403,10 +413,8 @@ export function RequirementPanel() {
    */
   const [statusPicker, setStatusPicker] = useState<{ reqId: string; current: string } | null>(null);
 
-  /** 右侧栏视图：需求（会话绑定）/ 队列（cmdq 任务）（REQ-402）。 */
-  const [panelTab, setPanelTab] = useState<"req" | "queue">(() =>
-    localStorage.getItem(REQ_PANEL_TAB_KEY) === "queue" ? "queue" : "req",
-  );
+  /** 右侧栏视图：需求（会话绑定）/ 队列（cmdq 任务）/ 审批（待用户裁决的事项）。 */
+  const [panelTab, setPanelTab] = useState<PanelTab>(readPanelTab);
   useEffect(() => {
     localStorage.setItem(REQ_PANEL_TAB_KEY, panelTab);
   }, [panelTab]);
@@ -447,7 +455,7 @@ export function RequirementPanel() {
           />
         )}
         <span className="mt-2 select-none text-[10px] leading-tight text-ink-muted/60 [writing-mode:vertical-rl]">
-          {panelTab === "queue" ? "队列" : "需求"}
+          {PANEL_TAB_LABEL[panelTab]}
         </span>
       </div>
     );
@@ -489,6 +497,20 @@ export function RequirementPanel() {
             )}
           >
             队列
+          </button>
+          <button
+            type="button"
+            data-panel-tab="approval"
+            title="审批队列：待你裁决的事项（权限确认 / 请示 / 状态推进 / 验收）"
+            onClick={() => setPanelTab("approval")}
+            className={cn(
+              "rounded px-1.5 py-0.5 transition",
+              panelTab === "approval"
+                ? "bg-accent-soft text-accent"
+                : "text-ink-muted hover:text-ink",
+            )}
+          >
+            审批
           </button>
         </div>
         {stale && (
@@ -532,6 +554,8 @@ export function RequirementPanel() {
       */}
       {panelTab === "queue" ? (
         <CmdqPanel />
+      ) : panelTab === "approval" ? (
+        <ApprovalPanel />
       ) : (
         <>
           {projectMode && (

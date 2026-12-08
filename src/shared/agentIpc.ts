@@ -1,5 +1,6 @@
 import type {
   AgentEvent,
+  ApprovalQueueItem,
   SuperAgentConfig,
   SuperScheduleItem,
   EarlierMessagesResult,
@@ -41,6 +42,11 @@ export interface AgentInitOptions {
   superAgent?: SuperAgentConfig;
   /** 编排者的定时任务（REQ-443 P3）：groupId → 原始列表（宿主启动时清洗）。 */
   superSchedules?: Record<string, unknown[]>;
+  /**
+   * 用户在设置页配置的 Agent Panel 地址（DSH-REQ-480，没配则不带）。只在本机子进程启动时用来注入
+   * `AGENT_PANEL_URL`（环境里已有则不覆盖）——pi 扩展（子 agent 申诉入队）靠它找 hub。宿主不读。
+   */
+  panelUrl?: string;
 }
 
 export type LogLevel = "info" | "warn" | "error";
@@ -97,6 +103,11 @@ export type AgentRequest =
   | { id: number; cmd: "userMessages" }
   | { id: number; cmd: "navigateToMessage"; entryId: string }
   | { id: number; cmd: "extensionUiResponse"; response: ExtensionUiResponse }
+  /**
+   * 审批队列裁决回写（DSH-REQ-480）：替用户作答某个会话里还挂着的对话框。
+   * 与 extensionUiResponse 同类（对正在等的对话框作答），必须绕过串行队列立即处理。
+   */
+  | { id: number; cmd: "answerDialog"; sessionFile: string; dialogId: string; choice: string }
   | { id: number; cmd: "shutdown" };
 
 /** 各命令成功时的返回类型。 */
@@ -129,6 +140,8 @@ export interface AgentReplies {
   userMessages: { entryId: string; text: string }[];
   navigateToMessage: { editorText: string | null };
   extensionUiResponse: null;
+  /** 宿主代答对话框的结果：对话框不在了 / 会话不匹配 / 选项不合法时 ok:false + 可展示原因。 */
+  answerDialog: { ok: boolean; error?: string };
   shutdown: null;
 }
 
@@ -139,6 +152,11 @@ export type AgentToMain =
   | { kind: "event"; event: AgentEvent }
   | { kind: "log"; level: LogLevel; message: string }
   /** 编排者定时任务变化（REQ-443 P3）：宿主是调度者，主进程只负责持久化到 config。 */
-  | { kind: "superSchedulesChanged"; superSchedules: Record<string, SuperScheduleItem[]> };
+  | { kind: "superSchedulesChanged"; superSchedules: Record<string, SuperScheduleItem[]> }
+  /**
+   * 审批队列入队（DSH-REQ-480）：宿主把一件要用户裁决的事交给主进程，由主进程 POST 到 hub
+   * （id 为空串，由 hub 生成）。入队失败只记日志，不影响发起方。
+   */
+  | { kind: "approvalQueueItem"; item: ApprovalQueueItem };
 
 export type AgentStatus = "ready" | "restarting" | "crashed";

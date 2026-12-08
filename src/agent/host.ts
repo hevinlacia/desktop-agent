@@ -71,6 +71,12 @@ import {
 } from "./super-schedule";
 import { createSuperAgentTools, type AnswerDialogResult, type PendingDialogView, type SiblingMessageView } from "./super-tools";
 import {
+  claimPendingInjections,
+  type InjectionCandidate,
+  type InjectionKind,
+  type PendingInjection,
+} from "./injection";
+import {
   ALLOW_ONCE_LABEL,
   autoAnswerChoice,
   classifyAutoAnswer,
@@ -158,6 +164,13 @@ export class AgentHost {
    * 渲染层据此标「Super 派发」而不是冒充用户自己说的话。
    */
   private readonly injectedTexts = new Map<string, Map<string, "super" | "patrol" | "schedule">>();
+  /**
+   * 排队中（preflight=queued）的派发：还没落盘，等的消息一落地就认领（DSH-REQ-478）。
+   * key = 会话文件路径；数组按派发先后排列，认领时按先后一一对应。
+   */
+  private readonly pendingInjections = new Map<string, PendingInjection[]>();
+  /** 每个会话一条认领轮询（1s 一拍，最多 2min；不拖住进程）。 */
+  private readonly injectionClaimTimers = new Map<string, NodeJS.Timeout>();
   /** super agent 运行参数（REQ-443 P2）：巡检开关/间隔、派活并发上限。 */
   private superConfig: SuperAgentConfig = { ...DEFAULT_SUPER_AGENT_CONFIG };
   /** 编排者的定时任务（REQ-443 P3）：groupId → 列表；宿主 tick 到点注入，触发即写 lastRunAt。 */
@@ -1145,8 +1158,10 @@ export class AgentHost {
       const accepted = await this.enqueueSibling(path, () =>
         this.promptOn(rt.session, body, busy ? "followUp" : undefined),
       );
-      // 只有真的开跑了才去认领注入来源：排队中的那条还没落盘，认领会标错人。
+      // 开跑的就直接认领；排队的先登记 pending，等它落盘再认领（DSH-REQ-478：
+      // 目标会话正在跑是很常见的情况——不登记，那条消息上屏后就是「用户自己说的」）。
       if (accepted === "started") await this.recordInjection(path, rt, body);
+      else if (accepted === "queued") this.queueInjectionRecord(path, rt, body, "super");
       const state = this.siblingState(path);
       return { accepted, running: state.running, pendingKind: state.pendingKind };
     } finally {
@@ -1446,18 +1461,104 @@ export class AgentHost {
   private ensureInjectionIndex(path: string): void {
     if (this.injectedTexts.has(path)) return;
     const index = new Map<string, "super" | "patrol" | "schedule">();
+    const pendings: PendingInjection[] = [];
+    const candidates: InjectionCandidate[] = [];
     try {
       for (const entry of this.pi.SessionManager.open(path).getEntries()) {
-        if (entry.type !== "custom" || entry.customType !== SUPER_INJECTION_ENTRY) continue;
-        const data = entry.data as { text?: unknown; timestamp?: unknown; kind?: unknown } | undefined;
-        if (typeof data?.text === "string" && typeof data.timestamp === "number") {
-          index.set(injectionKey(data.text, data.timestamp), data.kind === "patrol" ? "patrol" : "super");
+        if (entry.type === "message") {
+          const mapped = toChatMessage(entry.message as never);
+          if (mapped?.role === "user") candidates.push({ text: mapped.text, timestamp: mapped.timestamp });
+          continue;
         }
+        if (entry.type !== "custom") continue;
+        const data = entry.data as { text?: unknown; timestamp?: unknown; kind?: unknown; at?: unknown } | undefined;
+        if (typeof data?.text !== "string") continue;
+        const kind =
+          data.kind === "patrol" || data.kind === "schedule" || data.kind === "super" ? data.kind : "super";
+        if (entry.customType === SUPER_INJECTION_ENTRY && typeof data.timestamp === "number") {
+          index.set(injectionKey(data.text, data.timestamp), kind);
+        } else if (entry.customType === SUPER_INJECTION_PENDING_ENTRY && typeof data.at === "number") {
+          // 重启/从未打开过：排队时写了 pending，消息已经在文件里 → 这里一次性认领（离线、无事件）
+          pendings.push({ text: data.text, kind, at: data.at });
+        }
+      }
+      for (const { claimed, pending } of claimPendingInjections(pendings, candidates)) {
+        index.set(injectionKey(claimed.text, claimed.timestamp), pending.kind);
       }
     } catch {
       // 文件还不存在（会话没发过消息）/读失败：当作没有注入记录，不阻断 hydrate。
     }
     this.injectedTexts.set(path, index);
+  }
+
+  /**
+   * 排队派发的来源登记（DSH-REQ-478）：消息还没落盘，先写一条 pending 进目标会话文件，
+   * 再起一个短命轮询等它落地后认领。为什么不能像「立即开跑」那样直接认领：
+   * followUp 要等目标本轮跑完，几秒到几十分钟都有可能。
+   */
+  private queueInjectionRecord(path: string, rt: AgentSessionRuntime, text: string, kind: InjectionKind): void {
+    const at = Date.now();
+    const list = this.pendingInjections.get(path) ?? [];
+    list.push({ text, kind, at });
+    this.pendingInjections.set(path, list);
+    try {
+      rt.session.sessionManager.appendCustomEntry(SUPER_INJECTION_PENDING_ENTRY, { text, kind, at, by: this.session.sessionId });
+    } catch (err) {
+      this.log("warn", `排队派发的来源标记落盘失败（仅内存认领）：${errorMessage(err)}`);
+    }
+    if (this.injectionClaimTimers.has(path)) return;
+    const deadline = at + INJECTION_CLAIM_MAX_MS;
+    const timer = setInterval(() => {
+      this.claimQueuedInjections(path);
+      const left = this.pendingInjections.get(path) ?? [];
+      if (left.length === 0 || Date.now() > deadline) {
+        clearInterval(timer);
+        this.injectionClaimTimers.delete(path);
+        if (left.length > 0) {
+          this.log("warn", `排队派发的来源标记 ${left.length} 条未认领（超时）：界面上会显示成普通用户消息`);
+        }
+      }
+    }, INJECTION_CLAIM_TICK_MS);
+    timer.unref?.();
+    this.injectionClaimTimers.set(path, timer);
+  }
+
+  /** 一拍认领：把已经落盘的排队派发消息标上来源（并立刻通知界面改标识）。 */
+  private claimQueuedInjections(path: string): void {
+    const pendings = this.pendingInjections.get(path);
+    if (!pendings || pendings.length === 0) return;
+    const rt = this.freshPoolEntry(path)?.runtime;
+    if (!rt) return;
+    const candidates: InjectionCandidate[] = [];
+    for (const entry of rt.session.sessionManager.getEntries()) {
+      if (entry.type !== "message") continue;
+      const mapped = toChatMessage(entry.message as never);
+      if (mapped?.role !== "user") continue;
+      candidates.push({ text: mapped.text, timestamp: mapped.timestamp });
+    }
+    const index = this.injectedTexts.get(path) ?? new Map<string, "super" | "patrol" | "schedule">();
+    const claimed = claimPendingInjections(pendings, candidates);
+    if (claimed.length === 0) return;
+    for (const { pending, claimed: hit } of claimed) {
+      index.set(injectionKey(hit.text, hit.timestamp), pending.kind);
+      try {
+        rt.session.sessionManager.appendCustomEntry(SUPER_INJECTION_ENTRY, {
+          text: hit.text,
+          timestamp: hit.timestamp,
+          kind: pending.kind,
+          by: this.session.sessionId,
+        });
+      } catch {
+        /* 落盘失败：内存标记仍然生效，下次打开退化为普通用户消息，不阻断 */
+      }
+      // 目标可能正是用户当前在看的会话：补一条事件让渲染层立刻换成「编排者派发」
+      this.emit({ type: "injectionMarked", text: hit.text, timestamp: hit.timestamp, source: pending.kind }, rt.session.sessionId);
+    }
+    this.injectedTexts.set(path, index);
+    this.pendingInjections.set(
+      path,
+      pendings.filter((p) => !claimed.some((c) => c.pending === p)),
+    );
   }
 
   private async recordInjection(
@@ -2287,6 +2388,11 @@ const PATROL_PROMPT =
 
 /** super agent 注入来源在会话文件里的自定义条目类型（REQ-443）。 */
 const SUPER_INJECTION_ENTRY = "desktop.superInjection";
+/** 排队派发的「待认领」标记（DSH-REQ-478）：落在目标会话文件里，重启也能继续认领。 */
+const SUPER_INJECTION_PENDING_ENTRY = "desktop.superInjectionPending";
+/** 排队派发的认领节拍/寿命：followUp 可能等很久，但超过 2min 就不该再猜了。 */
+const INJECTION_CLAIM_TICK_MS = 1_000;
+const INJECTION_CLAIM_MAX_MS = 120_000;
 
 function injectionKey(text: string, timestamp: number): string {
   return `${timestamp}:${text.trim()}`;

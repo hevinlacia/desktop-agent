@@ -11,6 +11,7 @@ import {
   Rocket,
 } from "lucide-react";
 import type {
+  HubTrafficSummary,
   PanelProjectRequirementBundle,
   PanelRequirement,
   PanelRequirementBundle,
@@ -22,9 +23,9 @@ import { pollDue, reqPanelIntervalMs, requirementPageUrl } from "@/lib/reqPanel"
 import {
   EDGE_HISTORY_LIMIT,
   EDGE_LATENCY_POLL_MS,
-  EDGE_SPEED_POLL_MS,
-  formatSpeed,
-  latencyTone,
+  EDGE_TRAFFIC_POLL_MS,
+  formatTraffic,
+  latencyDisplay,
   type LatencyTone,
 } from "@/lib/edgeProbe";
 import { CmdqPanel } from "./CmdqPanel";
@@ -47,38 +48,41 @@ const REQ_PANEL_TAB_KEY = "desktop-agent:req-panel-tab";
 /** 项目模式一次最多渲染多少张卡（几百条全渲染会拖慢滚动）。 */
 const PROJECT_RENDER_LIMIT = 80;
 
-/** edge 探测结果的颜色（DSH-REQ-472）：正常绿、偏慢琥珀、慢/离线红。 */
+/** edge 探测结果的颜色（DSH-REQ-472）：正常绿、偏慢琥珀、慢红；灰＝存疑（首次探测/单次抖动），亮红＝离线。 */
 const LATENCY_TONE_CLASS: Record<LatencyTone, string> = {
   ok: "text-emerald-400/80",
   warn: "text-amber-400/80",
   bad: "text-red-400/80",
+  dim: "text-ink-muted/40",
   offline: "text-red-400",
 };
 
-/** 探测结果：延迟（ms，null=本轮失败）+ 连续失败次数 + 速度（KB/s，null=没测到）。 */
+/** 探测结果：延迟（ms，null=本轮失败）+ 连续失败次数 + 真实流量（null=还没采到）。 */
 type EdgeMeters = {
   latency: number | null;
   failStreak: number;
-  speed: number | null;
   history: number[];
   /** 最后一轮失败的原因（主进程 fetch 原文），只用来说清「为什么离线」。 */
   error: string | null;
+  /** 主进程 hub 出口打点的滚动窗口汇总（panel_traffic）。 */
+  traffic: HubTrafficSummary | null;
 };
 
 const EDGE_METERS_EMPTY: EdgeMeters = {
   latency: null,
   failStreak: 0,
-  speed: null,
   history: [],
   error: null,
+  traffic: null,
 };
 
 /**
  * edge 节点轻量探测（DSH-REQ-472）。
  *
- * - 挂载且 hubUrl 可用时立刻各测一次；之后延迟每 30s、速度每 5min；
+ * - 挂载且 hubUrl 可用时立刻各测一次；之后延迟、真实流量同拍每 30s（流量读主进程内存汇总，几乎零开销）；
  * - 页面隐藏时停掉两个 interval（隐藏着探测没意义，还占带宽），恢复可见时立刻各补一次再重启；
  * - 单飞：上一轮还没回来就跳过本轮（慢链路不会堆请求）；
+ * - 失败保留上次成功延迟（灰色存疑），连续 ≥2 次失败（OFFLINE_AFTER_FAILS）才由 latencyDisplay 判「离线」；
  * - 卸载/换 hub 时全部清掉；延迟样本留最近 10 条给 tooltip 用。
  *
  * 探测走 `agentClient.edgeProbe`（主进程 fetch）：渲染进程直连 hub 会撞 CSP/CORS（REQ-472 实测）。
@@ -94,8 +98,8 @@ function useEdgeMeters(hubUrl: string): EdgeMeters {
     let disposed = false;
     let running = false;
     let latencyTimer = 0;
-    let speedTimer = 0;
-    const inflight = { latency: false, speed: false };
+    let trafficTimer = 0;
+    const inflight = { latency: false, traffic: false };
     const history: number[] = [];
 
     const sampleLatency = async () => {
@@ -113,7 +117,8 @@ function useEdgeMeters(hubUrl: string): EdgeMeters {
           history.splice(0, history.length - EDGE_HISTORY_LIMIT);
         setState((prev) => ({
           ...prev,
-          latency: ms,
+          // 失败保留上次成功值：单次失败先当抖动（灰色，见 latencyDisplay）。
+          latency: ms ?? prev.latency,
           failStreak: ms === null ? prev.failStreak + 1 : 0,
           history: [...history],
           error,
@@ -123,19 +128,16 @@ function useEdgeMeters(hubUrl: string): EdgeMeters {
       }
     };
 
-    const sampleSpeed = async () => {
-      if (disposed || inflight.speed) return;
-      inflight.speed = true;
+    const sampleTraffic = async () => {
+      if (disposed || inflight.traffic) return;
+      inflight.traffic = true;
       try {
-        const r = await agentClient
-          .edgeProbe({ hubUrl, kind: "speed" })
-          .catch((err: unknown) => ({ ok: false as const, error: String(err) }));
+        const r = await agentClient.panelTraffic().catch(() => null);
         if (disposed) return;
-        // 失败保留上一次成功的数值：一跳抖断不该把速度段闪没。
-        if (r.ok && typeof r.kbytesPerSec === "number")
-          setState((prev) => ({ ...prev, speed: r.kbytesPerSec as number }));
+        // 失败保留上一次成功的汇总：查询一跳失败不该把流量段闪没。
+        if (r) setState((prev) => ({ ...prev, traffic: r }));
       } finally {
-        inflight.speed = false;
+        inflight.traffic = false;
       }
     };
 
@@ -143,18 +145,18 @@ function useEdgeMeters(hubUrl: string): EdgeMeters {
       if (!running) return;
       running = false;
       window.clearInterval(latencyTimer);
-      window.clearInterval(speedTimer);
+      window.clearInterval(trafficTimer);
       latencyTimer = 0;
-      speedTimer = 0;
+      trafficTimer = 0;
     };
 
     const start = () => {
       if (disposed || running) return;
       running = true;
       void sampleLatency();
-      void sampleSpeed();
+      void sampleTraffic();
       latencyTimer = window.setInterval(() => void sampleLatency(), EDGE_LATENCY_POLL_MS);
-      speedTimer = window.setInterval(() => void sampleSpeed(), EDGE_SPEED_POLL_MS);
+      trafficTimer = window.setInterval(() => void sampleTraffic(), EDGE_TRAFFIC_POLL_MS);
     };
 
     const onVisibility = () => {
@@ -411,10 +413,16 @@ export function RequirementPanel() {
 
   // 右下角 hub 条的延迟/速度（DSH-REQ-472）：挂在 hub 条同一条里，折叠时不探测（窄轨不显示）。
   const edgeMeters = useEdgeMeters(collapsed ? "" : hubUrl);
-  const edgeTone = latencyTone(edgeMeters.latency, edgeMeters.failStreak);
-  const edgeSpeedText = edgeMeters.speed === null ? "" : formatSpeed(edgeMeters.speed);
+  const edgeLatency = latencyDisplay(edgeMeters.latency, edgeMeters.failStreak);
+  // 真实流量折每分钟（收发合计，窗口宽度由主进程口径给出）；还没采到就是空串不占位。
+  const edgeTrafficText = edgeMeters.traffic
+    ? `${formatTraffic(
+        (edgeMeters.traffic.downBytes + edgeMeters.traffic.upBytes) /
+          (edgeMeters.traffic.windowMs / 60_000),
+      )}/min`
+    : "";
   const edgeTip =
-    "edge 节点轻量探测（主进程发起）：延迟每 30s（/health 约 90B）；速度每 5min（SPA 入口 asset 下载测速）" +
+    "edge 节点轻量探测（主进程发起）：延迟每 30s（/health 约 90B）；真实流量每 30s 刷新（主进程 hub 出口打点，10min 滚动窗口折分钟）" +
     (edgeMeters.history.length > 0
       ? `\n最近延迟：${edgeMeters.history.map((ms) => `${ms}ms`).join(" · ")}`
       : "") +
@@ -660,17 +668,17 @@ export function RequirementPanel() {
             data-role="edge-latency"
             className={cn(
               "shrink-0 tabular-nums",
-              LATENCY_TONE_CLASS[edgeTone],
+              LATENCY_TONE_CLASS[edgeLatency.tone],
             )}
           >
-            · {edgeMeters.latency === null ? "离线" : `${edgeMeters.latency}ms`}
+            · {edgeLatency.text}
           </span>
-          {edgeSpeedText && (
+          {edgeTrafficText && (
             <span
-              data-role="edge-speed"
+              data-role="edge-traffic"
               className="shrink-0 tabular-nums text-ink-muted/40"
             >
-              · {edgeSpeedText}
+              · {edgeTrafficText}
             </span>
           )}
         </div>

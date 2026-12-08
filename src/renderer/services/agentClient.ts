@@ -11,6 +11,7 @@ import type {
   PanelDiffBundle,
   PanelEdgeProbeArgs,
   PanelEdgeProbeResult,
+  HubTrafficSummary,
   PromptOutcome,
   SessionSummary,
   SuperAgentConfig,
@@ -174,11 +175,13 @@ export const agentClient = {
   requirementReview: (reqId: string) => call("panel_requirement_review", { reqId }),
   requirementRelease: (reqId: string) => call("panel_requirement_release", { reqId }),
   /**
-   * edge 节点轻量探测（REQ-472）：延迟 / 下载速度都走主进程 fetch
+   * edge 节点轻量探测（REQ-472）：延迟走主进程 fetch
    * （渲染进程直连 hub 会被 CSP/CORS 拦掉）。失败以 `{ok:false,error}` 返回，不抛错。
    */
   edgeProbe: (args: PanelEdgeProbeArgs): Promise<PanelEdgeProbeResult> =>
     call("panel_edge_probe", args),
+  /** 右下角真实流量汇总（主进程 hub 出口打点，10min 滚动窗口）。 */
+  panelTraffic: (): Promise<HubTrafficSummary> => call("panel_traffic"),
 };
 
 export const windowClient = {

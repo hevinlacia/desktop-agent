@@ -2,66 +2,82 @@ import { describe, expect, it } from "vitest";
 import {
   EDGE_HISTORY_LIMIT,
   EDGE_LATENCY_POLL_MS,
-  EDGE_SPEED_POLL_MS,
-  formatSpeed,
-  latencyTone,
+  EDGE_TRAFFIC_POLL_MS,
+  OFFLINE_AFTER_FAILS,
+  formatTraffic,
+  latencyDisplay,
 } from "./edgeProbe";
 
-describe("latencyTone", () => {
+describe("latencyDisplay", () => {
   it("连通且够快 → ok（≤80ms）", () => {
-    expect(latencyTone(0, 0)).toBe("ok");
-    expect(latencyTone(80, 0)).toBe("ok");
+    expect(latencyDisplay(0, 0)).toEqual({ text: "0ms", tone: "ok" });
+    expect(latencyDisplay(80, 0)).toEqual({ text: "80ms", tone: "ok" });
   });
 
   it("中等延迟 → warn（81~200ms）", () => {
-    expect(latencyTone(81, 0)).toBe("warn");
-    expect(latencyTone(200, 0)).toBe("warn");
+    expect(latencyDisplay(81, 0)).toEqual({ text: "81ms", tone: "warn" });
+    expect(latencyDisplay(200, 0)).toEqual({ text: "200ms", tone: "warn" });
   });
 
   it("慢 → bad（>200ms）", () => {
-    expect(latencyTone(201, 0)).toBe("bad");
-    expect(latencyTone(2_000, 0)).toBe("bad");
+    expect(latencyDisplay(201, 0)).toEqual({ text: "201ms", tone: "bad" });
+    expect(latencyDisplay(2_000, 0)).toEqual({ text: "2000ms", tone: "bad" });
   });
 
-  it("刚失败过 1~2 次：同样的 RTT 降一档，别报喜", () => {
-    expect(latencyTone(30, 1)).toBe("warn");
-    expect(latencyTone(150, 2)).toBe("warn");
+  it("还没探到第一次 → 「…」灰，不算离线", () => {
+    expect(latencyDisplay(null, 0)).toEqual({ text: "…", tone: "dim" });
   });
 
-  it("连续失败 ≥3 次或没有数值 → offline", () => {
-    expect(latencyTone(null, 0)).toBe("offline");
-    expect(latencyTone(null, 3)).toBe("offline");
-    expect(latencyTone(20, 3)).toBe("offline");
-    expect(latencyTone(20, 9)).toBe("offline");
-  });
-});
-
-describe("formatSpeed", () => {
-  it("<1024KB/s 用 KB/s 取整", () => {
-    expect(formatSpeed(1)).toBe("1KB/s");
-    expect(formatSpeed(48.4)).toBe("48KB/s");
-    expect(formatSpeed(1_023.6)).toBe("1024KB/s");
+  it("刚失败 1 次 → 保留上次成功值，灰色存疑（不报喜也不报丧）", () => {
+    expect(latencyDisplay(30, 1)).toEqual({ text: "30ms", tone: "dim" });
+    expect(latencyDisplay(500, 1)).toEqual({ text: "500ms", tone: "dim" });
   });
 
-  it("≥1024KB/s 折 MB/s 保留一位小数", () => {
-    expect(formatSpeed(1024)).toBe("1.0MB/s");
-    expect(formatSpeed(2_560)).toBe("2.5MB/s");
-    expect(formatSpeed(10_240)).toBe("10.0MB/s");
+  it(`连续失败 ≥${OFFLINE_AFTER_FAILS} 次 → 「离线」红（即使还留着旧值）`, () => {
+    expect(latencyDisplay(30, OFFLINE_AFTER_FAILS)).toEqual({
+      text: "离线",
+      tone: "offline",
+    });
+    expect(latencyDisplay(null, OFFLINE_AFTER_FAILS)).toEqual({
+      text: "离线",
+      tone: "offline",
+    });
+    expect(latencyDisplay(30, 9)).toEqual({ text: "离线", tone: "offline" });
   });
 
-  it("非法/非正的数值返回空串（整段不渲染，不显示 0）", () => {
-    expect(formatSpeed(0)).toBe("");
-    expect(formatSpeed(-5)).toBe("");
-    expect(formatSpeed(Number.NaN)).toBe("");
-    expect(formatSpeed(Number.POSITIVE_INFINITY)).toBe("");
+  it("抖动阈值：连续失败满 2 次才算离线（单次失败是抖动，别立刻翻脸）", () => {
+    expect(OFFLINE_AFTER_FAILS).toBe(2);
   });
 });
 
+describe("formatTraffic", () => {
+  it("<1KB 用 B", () => {
+    expect(formatTraffic(0)).toBe("0B");
+    expect(formatTraffic(90)).toBe("90B");
+    expect(formatTraffic(1023)).toBe("1023B");
+  });
+
+  it("<1MB 用 KB 取整", () => {
+    expect(formatTraffic(1024)).toBe("1KB");
+    expect(formatTraffic(130_849)).toBe("128KB");
+    expect(formatTraffic(1023 * 1024)).toBe("1023KB");
+  });
+
+  it("≥1MB 一位小数", () => {
+    expect(formatTraffic(1024 * 1024)).toBe("1.0MB");
+    expect(formatTraffic(1.5 * 1024 * 1024)).toBe("1.5MB");
+  });
+
+  it("非法数值 → 0B（整段不炸）", () => {
+    expect(formatTraffic(-1)).toBe("0B");
+    expect(formatTraffic(Number.NaN)).toBe("0B");
+  });
+});
 
 describe("采样参数（与面板文案一致）", () => {
-  it("延迟 30s / 速度 5min / 历史 10 条", () => {
+  it("延迟 30s / 流量同拍 30s / 历史 10 条", () => {
     expect(EDGE_LATENCY_POLL_MS).toBe(30_000);
-    expect(EDGE_SPEED_POLL_MS).toBe(300_000);
+    expect(EDGE_TRAFFIC_POLL_MS).toBe(30_000);
     expect(EDGE_HISTORY_LIMIT).toBe(10);
   });
 });

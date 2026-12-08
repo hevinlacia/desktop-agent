@@ -7,6 +7,7 @@
  * 只做「读」：右侧信息栏展示当前会话绑定的需求，不写任何东西。
  */
 import os from "node:os";
+import { noteHubResponse } from "./hubTraffic";
 import type {
   PanelDiffBundle,
   PanelReviewBundle,
@@ -77,6 +78,8 @@ const defaultFetchJson: FetchJson = async (url, timeoutMs) => {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });
+    // 无论状态码都计真实流量（非 2xx 的响应体也是传输量）。
+    noteHubResponse({ kind: "panel", response });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return (await response.json()) as unknown;
   } finally {
@@ -414,19 +417,26 @@ export async function setRequirementStatus(opts: {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const body = JSON.stringify({
+        reqId: opts.reqId,
+        status: opts.status,
+        ...(opts.note ? { note: opts.note } : {}),
+        via: "ui",
+      });
       try {
         const res = await fetch(`${hubUrl}/api/requirement/status`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({
-            reqId: opts.reqId,
-            status: opts.status,
-            ...(opts.note ? { note: opts.note } : {}),
-            via: "ui",
-          }),
+          body,
           signal: controller.signal,
         });
         const text = await res.text();
+        noteHubResponse({
+          kind: "panel",
+          response: res,
+          bodyBytes: Buffer.byteLength(text),
+          upBytes: Buffer.byteLength(body),
+        });
         if (!res.ok) {
           let detail = text.slice(0, 400);
           try {
@@ -495,15 +505,17 @@ export async function setDeployFreeze(opts: {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const body = JSON.stringify({
+        deployFreeze: { enabled: opts.enabled, reason: opts.reason ?? "", since: "" },
+      });
       try {
         const res = await fetch(`${hubUrl}/api/config`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({
-            deployFreeze: { enabled: opts.enabled, reason: opts.reason ?? "", since: "" },
-          }),
+          body,
           signal: controller.signal,
         });
+        noteHubResponse({ kind: "panel", response: res, upBytes: Buffer.byteLength(body) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } finally {
         clearTimeout(timer);
@@ -670,14 +682,22 @@ type PostJson = (url: string, body: unknown, timeoutMs: number) => Promise<{ sta
 const defaultPostJson: PostJson = async (url, body, timeoutMs) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const payload = JSON.stringify(body);
   try {
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(body),
+      body: payload,
       signal: controller.signal,
     });
-    return { status: response.status, text: await response.text() };
+    const text = await response.text();
+    noteHubResponse({
+      kind: "panel",
+      response,
+      bodyBytes: Buffer.byteLength(text),
+      upBytes: Buffer.byteLength(payload),
+    });
+    return { status: response.status, text };
   } finally {
     clearTimeout(timer);
   }
@@ -977,16 +997,23 @@ export async function generateRequirementDiff(opts: {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 120_000);
     try {
+      const payload = body.toString();
       const response = await fetch(`${hubUrl}/api/requirement/master-diff`, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json",
         },
-        body: body.toString(),
+        body: payload,
         signal: controller.signal,
       });
       const text = await response.text();
+      noteHubResponse({
+        kind: "panel",
+        response,
+        bodyBytes: Buffer.byteLength(text),
+        upBytes: Buffer.byteLength(payload),
+      });
       if (!response.ok) throw new Error(`HTTP ${response.status}：${text.slice(0, 200)}`);
       return { ok: true, hubUrl, snapshots: JSON.parse(text) as unknown };
     } catch (err) {
@@ -1216,17 +1243,19 @@ export async function setPanelCmdqPool(opts: {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const body = JSON.stringify({
+        cmdqConcurrency: opts.concurrency,
+        cmdqQueueLimit: opts.queueLimit,
+        cmdqSubagentConcurrency: opts.subagentConcurrency,
+      });
       try {
         const res = await fetch(`${hubUrl}/api/config`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({
-            cmdqConcurrency: opts.concurrency,
-            cmdqQueueLimit: opts.queueLimit,
-            cmdqSubagentConcurrency: opts.subagentConcurrency,
-          }),
+          body,
           signal: controller.signal,
         });
+        noteHubResponse({ kind: "panel", response: res, upBytes: Buffer.byteLength(body) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } finally {
         clearTimeout(timer);

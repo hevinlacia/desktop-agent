@@ -766,15 +766,31 @@ export interface PanelRequirementBundle {
  * edge 节点轻量探测（DSH-REQ-472）。
  *
  * 探测必须在主进程做：渲染进程直连 hub 会撞 CSP / CORS（上轮实测已被拦掉），
- * 而主进程的 fetch 没有这两层限制。渲染层只提供 hub 地址与要测的指标。
+ * 而主进程的 fetch 没有这两层限制。渲染层只提供 hub 地址。
+ *
+ * 原有的合成测速（下载 asset 折算 KB/s）已移除：数值因自动解压虚高，
+ * 且测速本身是假流量源头；速度段改为主进程真实流量打点（panel_traffic）。
  */
 export interface PanelEdgeProbeArgs {
   /** hub 入口地址（配置值 / 需求栏里拿到的实际地址）。 */
   hubUrl: string;
-  /** latency：量 /health 的首字节时间；speed：下 SPA 入口的一个 asset 折算 KB/s。 */
-  kind: "latency" | "speed";
+  /** 目前只有延迟探测；保留字段以便后续加指标。 */
+  kind: "latency";
 }
 
 export type PanelEdgeProbeResult =
-  | { ok: true; latencyMs?: number; kbytesPerSec?: number; bytes?: number }
+  | { ok: true; latencyMs: number }
   | { ok: false; error: string };
+
+/** 流量类目：panel=面板 API 数据；probe=edge 探测（/health）。 */
+export type HubTrafficKind = "panel" | "probe";
+
+/** 右下角真实流量汇总（主进程 hub 出口打点，滚动窗口）。 */
+export interface HubTrafficSummary {
+  /** 汇总窗口宽度（毫秒），文案直接折分钟。 */
+  windowMs: number;
+  downBytes: number;
+  upBytes: number;
+  requests: number;
+  kinds: Record<HubTrafficKind, { downBytes: number; requests: number }>;
+}

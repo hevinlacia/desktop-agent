@@ -7,7 +7,7 @@
 改 renderer 侧栏组件 → 验证 → 热部署，全程约 15 分钟：
 
 1. **静态检查**：`verify-static.sh`（typecheck + vitest 170，显式退码）。
-2. **启动隔离实例**：`launch-isolated.sh --copy-config`——拷贝用户 config 让隔离实例长出同款分组和打开会话（复现「长标题行」场景的关键；config 里 openSessions 指向的会话文件在 `~/.pi/agent/sessions/<cwd-slug>/` 是全局共享的，只读扫描不会串数据）。
+2. **启动隔离实例**：`launch-isolated.sh`——默认即拷贝用户 config（显式关闭传 `--no-copy-config`）让隔离实例长出同款分组和打开会话（复现「长标题行」场景的关键；config 里 openSessions 指向的会话文件在 `~/.pi/agent/sessions/<cwd-slug>/` 是全局共享的，只读扫描不会串数据）。
 3. **等名字索引**：日志出现「会话名字索引已就绪：N 条」。没就绪前行名全是编号（id 前缀兜底），这不是 bug，是 15s 去抖 + `SessionManager.list()` 全量解析（~10s，WMS 977 文件）的正常延迟。
 4. **CDP 断言**：`cdp-eval.ts --eval` 查 `[data-session-row]`。
 5. **截图**：`desktop_shot.py --list` → 拿 UUID → `--uuid` 截隔离实例（1080x720）和用户实例（尺寸更大）各一张，`read` 回读。

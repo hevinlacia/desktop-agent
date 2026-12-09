@@ -115,6 +115,37 @@ export function closeSession(state: GroupState, groupId: string, sessionPath: st
   };
 }
 
+/**
+ * 手动拖动排序（DSK-REQ-493）：把 fromPath 移到 toPath 的前/后。
+ *
+ * 语义：直接重排 openSessions[groupId] 数组。这份顺序本来随 config 持久化
+ * （重启自动恢复），手动排序后「关掉当前会话切到清单第一条」的兜底也跟着
+ * 用户排的顺序走（排最前 = 最重要 = 兜底优先），与手动排序的意图一致。
+ * 展示层的 super agent 顶置（pinSuperAgentFirst）不受影响：数组里 super 的
+ * 位置可能被拖动改变，但展示永远把它 pin 到最前。
+ * 无变化（from/to 不在清单里、两者相同、分组不存在）返回原 state，
+ * 调用方据此跳过持久化（与 renameGroup 的判定约定一致）。
+ */
+export function reorderOpenSession(
+  state: GroupState,
+  groupId: string,
+  fromPath: string,
+  toPath: string,
+  place: "before" | "after" = "before",
+): GroupState {
+  const current = state.openSessions[groupId] ?? [];
+  if (fromPath === toPath) return state;
+  const from = current.indexOf(fromPath);
+  const to = current.indexOf(toPath);
+  if (from < 0 || to < 0) return state;
+  const next = [...current];
+  // 先移除再定位插入点：from 在 to 前面时移除会让 to 的下标前移，重新 indexOf 免去手工修正。
+  next.splice(from, 1);
+  const insertAt = next.indexOf(toPath) + (place === "after" ? 1 : 0);
+  next.splice(insertAt, 0, fromPath);
+  return { ...state, openSessions: { ...state.openSessions, [groupId]: next } };
+}
+
 /** 记忆上限：只记最近这么多个会话的归属（LRU 由写入顺序保证）。 */
 export const SESSION_GROUP_MEMORY_MAX = 200;
 

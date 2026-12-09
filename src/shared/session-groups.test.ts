@@ -11,6 +11,7 @@ import {
   labelForPath,
   openSession,
   pruneMissing,
+  reorderOpenSession,
   rememberSessionGroup,
   rememberGroupLastSession,
   clearGroupLastSession,
@@ -113,6 +114,59 @@ describe("openSession / closeSession", () => {
     expect(closeSession(state, "wms-1", "/s/zzz.jsonl").openSessions["wms-1"]).toEqual([
       "/s/a.jsonl",
       "/s/b.jsonl",
+    ]);
+  });
+});
+
+describe("reorderOpenSession（DSK-REQ-493 手动拖动排序）", () => {
+  it("before：把 A 移到 B 前面", () => {
+    const state = reorderOpenSession(base(), "wms-1", "/s/b.jsonl", "/s/a.jsonl", "before");
+    expect(state.openSessions["wms-1"]).toEqual(["/s/b.jsonl", "/s/a.jsonl"]);
+  });
+
+  it("after：从前往后移动时插入点自动修正（移除后重新定位）", () => {
+    const state = reorderOpenSession(base(), "wms-1", "/s/a.jsonl", "/s/b.jsonl", "after");
+    expect(state.openSessions["wms-1"]).toEqual(["/s/b.jsonl", "/s/a.jsonl"]);
+  });
+
+  it("长清单：中间移动不影响其他成员的相对顺序", () => {
+    const st: GroupState = {
+      ...base(),
+      openSessions: { "wms-1": ["/s/a.jsonl", "/s/b.jsonl", "/s/c.jsonl", "/s/d.jsonl"] },
+    };
+    const state = reorderOpenSession(st, "wms-1", "/s/a.jsonl", "/s/d.jsonl", "before");
+    expect(state.openSessions["wms-1"]).toEqual(["/s/b.jsonl", "/s/c.jsonl", "/s/a.jsonl", "/s/d.jsonl"]);
+  });
+
+  it("只动目标分组，其他分组清单不变", () => {
+    const st: GroupState = {
+      ...base(),
+      openSessions: { "wms-1": ["/s/a.jsonl", "/s/b.jsonl"], "tools-1": ["/t/x.jsonl"] },
+    };
+    const state = reorderOpenSession(st, "wms-1", "/s/a.jsonl", "/s/b.jsonl", "after");
+    expect(state.openSessions["tools-1"]).toEqual(["/t/x.jsonl"]);
+  });
+
+  it("from/to 相同、不在清单里：返回原引用（调用方靠它跳过 persist）", () => {
+    const state = base();
+    expect(reorderOpenSession(state, "wms-1", "/s/a.jsonl", "/s/a.jsonl", "before")).toBe(state);
+    expect(reorderOpenSession(state, "wms-1", "/s/zzz.jsonl", "/s/a.jsonl")).toBe(state);
+    expect(reorderOpenSession(state, "wms-1", "/s/a.jsonl", "/s/zzz.jsonl")).toBe(state);
+    expect(reorderOpenSession(state, "no-such-group", "/s/a.jsonl", "/s/b.jsonl")).toBe(state);
+  });
+
+  it("数组里 super agent 的位置可被拖动（展示层 pinSuperAgentFirst 顶置不受影响）", () => {
+    const st: GroupState = {
+      ...base(),
+      openSessions: { "wms-1": ["/s/super.jsonl", "/s/a.jsonl", "/s/b.jsonl"] },
+    };
+    // 用户把会话拖到 super 行下半沿：数组里排在 super 后面（= 普通会话第一），展示仍 super 在顶。
+    const state = reorderOpenSession(st, "wms-1", "/s/b.jsonl", "/s/super.jsonl", "after");
+    expect(state.openSessions["wms-1"]).toEqual(["/s/super.jsonl", "/s/b.jsonl", "/s/a.jsonl"]);
+    expect(pinSuperAgentFirst(state.openSessions["wms-1"]!, "/s/super.jsonl")).toEqual([
+      "/s/super.jsonl",
+      "/s/b.jsonl",
+      "/s/a.jsonl",
     ]);
   });
 });

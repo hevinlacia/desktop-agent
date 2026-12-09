@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import {
   Bot,
   Check,
@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { AppConfig, SessionGroup } from "@shared/protocol";
-import { activeGroup, addGroup, clearGroupLastSession, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, lastActiveSessionFor, openSession, pinSuperAgentFirst, rememberSessionGroup, removeGroup, renameGroup, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
+import { activeGroup, addGroup, clearGroupLastSession, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, lastActiveSessionFor, openSession, pinSuperAgentFirst, rememberSessionGroup, removeGroup, renameGroup, reorderOpenSession, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
@@ -72,6 +72,10 @@ export function SessionGroups() {
   /** 新建分组的输入行是否展开（路径值由 ref 直接读，避免受控输入的状态竞态）。 */
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const newGroupRef = useRef<HTMLInputElement>(null);
+  // 手动拖动排序（DSK-REQ-493）：dragFromRef 记拖拽源，dragHint 记目标行与插入沿，行上画 accent
+  // 指示线。排序直接重排 openSessions[groupId] 数组，随 config 持久化，重启后顺序自动恢复。
+  const dragFromRef = useRef<string | null>(null);
+  const [dragHint, setDragHint] = useState<{ path: string; edge: "top" | "bottom" } | null>(null);
 
   /** config 里的分组状态；老配置没有分组时用 cwd 兜底。 */
   const state: GroupState | null = useMemo(() => {
@@ -422,6 +426,47 @@ export function SessionGroups() {
     [state, persist, switchSession],
   );
 
+  // 拖动排序只在非搜索态开放：搜索时列表是过滤子集，插入位置的语义歧义（拖完顺序对不上看到的）。
+  // 注意：这些处理器必须在 `if (!state) return null` 之前定义（React #310：config 未加载时
+  // 早退 render 的 hooks 数不能比挂载后的 render 少，useCallback 挪到早退前面）。
+  const dragEnabled = !query.trim() && !busy;
+  /** 计算落到目标行的插入沿；不可落（无拖拽源 / 原地）返回 null。super 行只有「排在它后面」一个落点（展示顶置，REQ-459）。 */
+  const rowDropEdge = (e: ReactDragEvent, path: string): "top" | "bottom" | null => {
+    const from = dragFromRef.current;
+    if (!from || from === path) return null;
+    const superPath = superAgentFor(config?.superAgents, group?.id ?? null);
+    if (superPath && path === superPath) return "bottom";
+    const rect = e.currentTarget.getBoundingClientRect();
+    return e.clientY - rect.top < rect.height / 2 ? "top" : "bottom";
+  };
+  const onRowDragStart = (path: string) => (e: ReactDragEvent) => {
+    dragFromRef.current = path;
+    e.dataTransfer.setData("text/plain", path);
+    e.dataTransfer.effectAllowed = "move";
+  };
+  const onRowDragOver = (path: string) => (e: ReactDragEvent) => {
+    const edge = rowDropEdge(e, path);
+    if (!edge) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    setDragHint((prev) => (prev?.path === path && prev.edge === edge ? prev : { path, edge }));
+  };
+  const onRowDrop = (path: string) => (e: ReactDragEvent) => {
+    e.preventDefault();
+    const from = dragFromRef.current;
+    const edge = rowDropEdge(e, path);
+    dragFromRef.current = null;
+    setDragHint(null);
+    if (!from || !edge || !state || !group) return;
+    // edge 是视觉插入沿（top/bottom），映射成纯函数的语义位（before/after）。
+    const next = reorderOpenSession(state, group.id, from, path, edge === "top" ? "before" : "after");
+    if (next !== state) void persist(next);
+  };
+  const onRowDragEnd = useCallback(() => {
+    dragFromRef.current = null;
+    setDragHint(null);
+  }, []);
+
   if (!state) return null;
 
   // 历史会话与当前分组联动（REQ-368）：只展示激活分组目录（含子目录）下的会话，
@@ -606,33 +651,50 @@ export function SessionGroups() {
             </button>
           </span>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto scroll-thin px-1.5">
+        <div
+          className="min-h-0 flex-1 overflow-y-auto scroll-thin px-1.5"
+          onDragLeave={(e) => {
+            // 拖出列表就收指示线；行间移动不经过容器边缘，不会误清（行级 dragleave 不挂处理器，
+            // dragOver 会持续刷新位置）。
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragHint(null);
+          }}
+        >
           {filteredOpen.length === 0 && (
             <div className="px-2 py-2 text-[11px] leading-relaxed text-ink-muted/60">
               {searching ? "没有匹配的会话" : "还没有打开的会话"}
             </div>
           )}
-          {filteredOpen.map(({ path, name }) => (
-            <SessionRow
-              key={path}
-              label={name}
-              active={path === (pendingSessionFile ?? currentFile)}
-              status={
-                path === currentFile
-                  ? {
-                      // running/兜底只补「运行中」，不能覆盖 permission/pendingKind（REQ-422）
-                      running: running || (effectiveStatuses[path]?.running ?? false),
-                      permission:
-                        (effectiveStatuses[path]?.permission ?? false) || !!currentPendingUi,
-                      pendingKind: effectiveStatuses[path]?.pendingKind ?? currentPendingKind,
-                    }
-                  : effectiveStatuses[path]
-              }
-              onOpen={() => void openInApp(path)}
-              onClose={() => void closeInApp(path)}
-              superAgent={groupIdForSuperAgent(config?.superAgents, path) !== null}
-            />
-          ))}
+          {filteredOpen.map(({ path, name }) => {
+            const isSuperRow = groupIdForSuperAgent(config?.superAgents, path) !== null;
+            return (
+              <SessionRow
+                key={path}
+                path={path}
+                label={name}
+                active={path === (pendingSessionFile ?? currentFile)}
+                status={
+                  path === currentFile
+                    ? {
+                        // running/兜底只补「运行中」，不能覆盖 permission/pendingKind（REQ-422）
+                        running: running || (effectiveStatuses[path]?.running ?? false),
+                        permission:
+                          (effectiveStatuses[path]?.permission ?? false) || !!currentPendingUi,
+                        pendingKind: effectiveStatuses[path]?.pendingKind ?? currentPendingKind,
+                      }
+                    : effectiveStatuses[path]
+                }
+                onOpen={() => void openInApp(path)}
+                onClose={() => void closeInApp(path)}
+                superAgent={isSuperRow}
+                dragEnabled={dragEnabled && !isSuperRow}
+                hintEdge={dragHint?.path === path ? dragHint.edge : undefined}
+                onDragStart={onRowDragStart(path)}
+                onDragOverRow={onRowDragOver(path)}
+                onDropRow={onRowDrop(path)}
+                onDragEndRow={onRowDragEnd}
+              />
+            );
+          })}
         </div>
       </div>
 
@@ -909,14 +971,23 @@ function GroupRow({
 }
 
 function SessionRow({
+  path,
   label,
   subtitle,
   active,
   status,
   superAgent,
+  dragEnabled,
+  hintEdge,
+  onDragStart,
+  onDragOverRow,
+  onDropRow,
+  onDragEndRow,
   onOpen,
   onClose,
 }: {
+  /** 会话文件路径：拖动排序的标识 + DOM 断言锚点（data-session-path）。 */
+  path?: string;
   label: string;
   subtitle?: string;
   active?: boolean;
@@ -924,12 +995,26 @@ function SessionRow({
   status?: { running: boolean; permission: boolean; pendingKind?: "question" | "permission" | null };
   /** 这条是分组的 super agent 会话（REQ-443）：行上加个机器人标记，与普通会话区分。 */
   superAgent?: boolean;
+  /** 可拖拽排序（DSK-REQ-493）：搜索态/忙时/super 行（展示顶置）不可拖。 */
+  dragEnabled?: boolean;
+  /** 插入位置指示：目标行的上/下沿画 accent 线。 */
+  hintEdge?: "top" | "bottom";
+  onDragStart?: (e: ReactDragEvent) => void;
+  onDragOverRow?: (e: ReactDragEvent) => void;
+  onDropRow?: (e: ReactDragEvent) => void;
+  onDragEndRow?: () => void;
   onOpen: () => void;
   onClose?: () => void;
 }) {
   return (
     <div
       data-session-row
+      data-session-path={path}
+      draggable={dragEnabled}
+      onDragStart={onDragStart}
+      onDragOver={onDragOverRow}
+      onDrop={onDropRow}
+      onDragEnd={onDragEndRow}
       data-status={
         status?.pendingKind === "question"
           ? "question"
@@ -949,8 +1034,10 @@ function SessionRow({
               : undefined
       }
       className={cn(
-        "group mb-0.5 flex items-center gap-1 rounded-md px-2 py-1 transition",
+        "group mb-0.5 flex select-none items-center gap-1 rounded-md px-2 py-1 transition",
         active ? "bg-accent-soft" : "hover:bg-surface-raised",
+        hintEdge === "top" && "shadow-[inset_0_2px_0_0_var(--color-accent)]",
+        hintEdge === "bottom" && "shadow-[inset_0_-2px_0_0_var(--color-accent)]",
       )}
     >
       <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-1.5 text-left">

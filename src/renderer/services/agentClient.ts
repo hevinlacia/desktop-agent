@@ -180,6 +180,7 @@ export const agentClient = {
     call("cmdq_pool_set", cfg),
   /** 子 agent 运行列表（REQ-403）。 */
   subagentRuns: (opts?: { hours?: number; limit?: number }) => call("subagent_runs", opts ?? null),
+  subagentMetaForOutput: (outputFile: string) => call("subagent_meta_for_output", { outputFile }),
   /** 子 agent 对话（REQ-397）。 */
   subagentOpen: (opts: { agent?: string | null; startedAtMs?: number; logPath?: string | null }) =>
     call("subagent_open", opts),

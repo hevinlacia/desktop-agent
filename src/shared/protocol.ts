@@ -674,6 +674,9 @@ export interface SubagentRunInfo {
   startedAtMs: number;
   /** 由日志尾部是否出现 agent_end/agent_settled 推断。 */
   state: "running" | "done" | "stalled";
+  /** DSK-REQ-489：派发方身份（meta.json 还原）。非空 = 嵌套派发（subagent 再派发的 subagent）。 */
+  dispatchedBy?: string;
+  dispatchDepth?: number;
   stdoutPath: string;
   /** 日志文件大小，用来判断"还在写"。 */
   sizeBytes?: number;

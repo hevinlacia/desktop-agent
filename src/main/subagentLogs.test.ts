@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { findMetaForOutputFile } from "./subagentLogs";
+import { findMetaForOutputFile, listSubagentRuns } from "./subagentLogs";
 
 /**
  * findMetaForOutputFile（DSH-REQ-466）：cmdq 派发的运行只有 outputFile（.log），
@@ -44,6 +44,93 @@ beforeAll(async () => {
       startedAt: new Date(Date.now() - 600_000).toISOString(),
     }),
   );
+});
+
+describe("嵌套派发标注（DSK-REQ-489）", () => {
+  it("listSubagentRuns 透传 meta 里的 dispatchedBy/dispatchDepth（嵌套）并跳过 cmdq 派发", async () => {
+    const nestedRoot = await fs.mkdtemp(path.join(os.tmpdir(), "subagent-logs-nested-"));
+    try {
+      const day = path.join(nestedRoot, new Date().toISOString().slice(0, 10));
+      // 嵌套本地运行：dispatchedBy 非空
+      const nested = path.join(day, "stamp-111-worker-xxxxxx");
+      await fs.mkdir(day, { recursive: true });
+      await fs.writeFile(
+        `${nested}.meta.json`,
+        JSON.stringify({
+          agent: "explorer",
+          cwd: "/tmp/repo",
+          dispatchedBy: "worker",
+          dispatchDepth: 1,
+          rootSessionId: "root-session-1",
+          startedAt: new Date(Date.now() - 120_000).toISOString(),
+          task: "嵌套探索",
+        }),
+      );
+      await fs.writeFile(`${nested}.stdout.jsonl`, `{"type":"agent_settled"}\n`);
+      // 顶层派发：dispatchedBy 为 null 不带字段
+      const direct = path.join(day, "stamp-222-main-yyyyyy");
+      await fs.writeFile(
+        `${direct}.meta.json`,
+        JSON.stringify({
+          agent: "worker",
+          dispatchedBy: null,
+          dispatchDepth: 0,
+          startedAt: new Date(Date.now() - 60_000).toISOString(),
+          task: "顶层实现",
+        }),
+      );
+      await fs.writeFile(`${direct}.stdout.jsonl`, `{"type":"agent_settled"}\n`);
+      // cmdq 派发：即使嵌套也归队列视图，不进本地列表
+      const cmdqRun = path.join(day, "stamp-333-worker-zzzzzz");
+      await fs.writeFile(
+        `${cmdqRun}.meta.json`,
+        JSON.stringify({
+          agent: "explorer",
+          dispatchedBy: "worker",
+          dispatchDepth: 1,
+          dispatch: "cmdq",
+          startedAt: new Date(Date.now() - 30_000).toISOString(),
+          task: "嵌套队列运行",
+        }),
+      );
+
+      const res = await listSubagentRuns({ root: nestedRoot });
+      expect(res.ok).toBe(true);
+      const byId = new Map(res.runs.map((r) => [r.id, r]));
+      const nestedRun = byId.get("stamp-111-worker-xxxxxx");
+      expect(nestedRun?.dispatchedBy).toBe("worker");
+      expect(nestedRun?.dispatchDepth).toBe(1);
+      expect(nestedRun?.state).toBe("done");
+      // 顶层运行不带嵌套字段
+      const directRun = byId.get("stamp-222-main-yyyyyy");
+      expect(directRun?.dispatchedBy).toBeUndefined();
+      expect(directRun?.dispatchDepth).toBeUndefined();
+      // cmdq 派发不进本地列表
+      expect(byId.has("stamp-333-worker-zzzzzz")).toBe(false);
+    } finally {
+      await fs.rm(nestedRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("findMetaForOutputFile 返回派发者字段", async () => {
+    const base = path.join(dayDir(0), "stamp4-789-explorer-cccccc");
+    await fs.mkdir(path.dirname(base), { recursive: true });
+    await fs.writeFile(
+      `${base}.meta.json`,
+      JSON.stringify({
+        agent: "explorer",
+        cmdqTaskId: "cmdq-300-ccc",
+        dispatchedBy: "worker",
+        dispatchDepth: 1,
+        rootSessionId: "root-session-9",
+        startedAt: new Date(Date.now() - 30_000).toISOString(),
+      }),
+    );
+    const meta = await findMetaForOutputFile("/home/x/cmdq/output/cmdq-300-ccc.log", root);
+    expect(meta?.dispatchedBy).toBe("worker");
+    expect(meta?.dispatchDepth).toBe(1);
+    expect(meta?.rootSessionId).toBe("root-session-9");
+  });
 });
 
 afterAll(async () => {

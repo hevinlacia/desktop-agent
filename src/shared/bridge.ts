@@ -122,6 +122,7 @@ export const COMMANDS = [
   "cmdq_pool_get",
   "cmdq_pool_set",
   "subagent_runs",
+  "subagent_meta_for_output",
   "panel_requirement_diff",
   "panel_git_blame",
   "panel_requirement_diff_generate",
@@ -252,6 +253,16 @@ export interface CommandIO {
   subagent_runs: {
     args: { hours?: number; limit?: number } | null;
     result: { ok: boolean; runs: import("./protocol").SubagentRunInfo[]; error?: string };
+  };
+  /** 嵌套标注（DSK-REQ-489）：按 cmdq outputFile 反查 meta 的派发方身份（渲染层按行懒查+缓存）。 */
+  subagent_meta_for_output: {
+    args: { outputFile: string };
+    result: {
+      ok: boolean;
+      dispatchedBy?: string;
+      dispatchDepth?: number;
+      error?: string;
+    };
   };
   /** 并发池配置（REQ-435）：读本机 worker 的 cmdq 并发槽（含子 agent 独立槽）。 */
   cmdq_pool_get: { args: null; result: import("./protocol").CmdqPoolConfigState };

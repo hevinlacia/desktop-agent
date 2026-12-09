@@ -432,8 +432,9 @@ function createHandlers(): CommandHandlers {
     agent_sessions: () => agent.sessions(),
     agent_sessions_all: ({ cwds }) => agent.sessionsAll(cwds),
     agent_commands: () => agent.commands(),
-    // 桌面端实现的 pi 内置命令（REQ-458）：/reload
+    // 桌面端实现的 pi 内置命令（REQ-458）：/reload 与 /compact
     agent_reload: () => agent.reload(),
+    agent_compact: ({ customInstructions }) => agent.compact(customInstructions),
     agent_models: () => agent.models(),
     // 审批队列（DSH-REQ-480）：列表读 hub；裁决 = hub 落裁决 + 按来源回写发起方（路由见 approvalRouter）。
     agent_approval_list: async (args) => {

@@ -10,7 +10,8 @@ import type { SlashCommand } from "./protocol";
  *
  * 这里登记的命令由宿主（`agent/host.ts`）+ 渲染层配合实现：
  * - 渲染层在发送前认出来，不进对话、不跑模型（`stores/useAgentStore.ts` 的 `send`）；
- * - 宿主通过专门的 IPC 命令执行真正的动作（`agent_reload` → `session.reload()`）；
+ * - 宿主通过专门的 IPC 命令执行真正的动作（`agent_reload` → `session.reload()`、
+ *   `agent_compact` → `session.compact()`）；
  * - 联想列表里也带上，用户能搜到、能补全（`InputBox` 合并本清单）。
  *
  * 只登记桌面端**真的实现了**的命令：没实现的宁可不出现，也不要出现却点了没反应。
@@ -20,6 +21,12 @@ export const DESKTOP_BUILTIN_COMMANDS: readonly SlashCommand[] = [
     name: "reload",
     description: "重载扩展、skill、prompt 模板与上下文文件（不重启应用、不跑模型）",
     source: "builtin",
+  },
+  {
+    name: "compact",
+    description: "压缩当前会话上下文：生成摘要释放 token；会先中止正在进行的运行（与 pi 终端一致）",
+    source: "builtin",
+    argumentHint: "[摘要侧重指令]",
   },
 ];
 

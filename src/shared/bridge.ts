@@ -25,6 +25,7 @@ import type {
   LinkInfo,
   SessionSummary,
   SlashCommand,
+  CompactOutcome,
   WireImage,
 } from "./protocol";
 
@@ -91,8 +92,10 @@ export const COMMANDS = [
   "agent_sessions",
   "agent_sessions_all",
   "agent_commands",
-  // 桌面端实现的 pi 内置命令（REQ-458）：目前只有 /reload
+  // 桌面端实现的 pi 内置命令（REQ-458）：/reload 与 /compact
   "agent_reload",
+  /** 手动压缩当前会话上下文（pi 的 `/compact`，REQ-458 同族）。 */
+  "agent_compact",
   "agent_models",
   // 审批队列（DSH-REQ-480）：右栏「审批」视图读 hub 待决项 / 裁决并回写
   "agent_approval_list",
@@ -196,6 +199,12 @@ export interface CommandIO {
    * 返回重载后的命令表：联想列表与「是不是扩展命令」判断共用同一份缓存，必须跟着更新。
    */
   agent_reload: { args: null; result: SlashCommand[] };
+  /**
+   * 手动压缩当前会话上下文（pi 的 `/compact`，DSH-REQ-458 同族）。
+   * `customInstructions` 是命令后面的可选摘要侧重指令；不传 = pi 默认摘要格式。
+   * 压缩中/已压缩无新内容/会话太小时以 error 带回可读原因。
+   */
+  agent_compact: { args: { customInstructions?: string }; result: CompactOutcome };
   /** 切换模型用的可选列表：当前有可用凭据的模型。 */
   agent_models: { args: null; result: ModelInfo[] };
   /** 审批队列列表（DSH-REQ-480）：按状态拉 hub 的待决项（缺省 pending），createdAt 倒序。 */

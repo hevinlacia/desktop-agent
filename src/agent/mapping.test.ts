@@ -112,6 +112,17 @@ describe("mapSessionEvent", () => {
     expect(mapSessionEvent({ type: "compaction_start", reason: "threshold" }, SID)).toEqual([
       { type: "compaction", sessionId: SID, phase: "start", reason: "threshold" },
     ]);
+    // 压缩成功：result 里的摘要与压缩前 token 数带回（渲染层落摘要消息用，pi TUI 同款）
+    expect(
+      mapSessionEvent(
+        { type: "compaction_end", reason: "manual", result: { summary: "摘要", firstKeptEntryId: "e1", tokensBefore: 30741 }, aborted: false, willRetry: false },
+        SID,
+      ),
+    ).toEqual([{ type: "compaction", sessionId: SID, phase: "end", reason: "manual", summary: "摘要", tokensBefore: 30741 }]);
+    // 被取消 / 无结果：不带摘要字段
+    expect(
+      mapSessionEvent({ type: "compaction_end", reason: "manual", result: undefined, aborted: true, willRetry: false }, SID),
+    ).toEqual([{ type: "compaction", sessionId: SID, phase: "end", reason: "manual" }]);
     expect(mapSessionEvent({ type: "session_info_changed", name: "新名字" }, SID)).toEqual([
       { type: "sessionInfo", sessionId: SID, name: "新名字" },
     ]);

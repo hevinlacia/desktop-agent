@@ -62,11 +62,11 @@ bash <repo>/.agents/skills/desktop-agent-verify/scripts/verify-static.sh
 ### 2. 启动隔离实例
 
 ```bash
-bash <repo>/.agents/skills/desktop-agent-verify/scripts/launch-isolated.sh --copy-config
+bash <repo>/.agents/skills/desktop-agent-verify/scripts/launch-isolated.sh   # 默认拷贝用户 config；显式关闭传 --no-copy-config
 ```
 
 - 独立 userData（`tmp/isolated-userdata`）+ CDP 端口 9223，不动用户实例。
-- `--copy-config` 拷用户 config 复现同款分组/打开会话；会话文件在 `~/.pi/agent/sessions/` 是全局共享的（只读扫描安全）。
+- 默认即拷用户 config 复现同款分组/打开会话（无对应开关；传 `--no-copy-config` 则用全新空 userData）；会话文件在 `~/.pi/agent/sessions/` 是全局共享的（只读扫描安全）。
 - **冷启动耐心**：会话名字索引 15s 去抖 + 全量解析（~10s），断言前等日志「会话名字索引已就绪」。
 
 ### 3. CDP 断言（看 `references/cdp-assertions.md`）

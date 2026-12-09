@@ -15,6 +15,7 @@
  * 正是它的原生形态。
  */
 import type { ApprovalQueueItem, ApprovalQueueRisk } from "@shared/protocol";
+import { askBatchAnswersProblem } from "../shared/ask-batch";
 import {
   HARD_DENY_RULES,
   extractCommand,
@@ -205,8 +206,8 @@ export function pendingDialogNotifyText(input: {
 /** 宿主里一个待答对话框在判定时用得到的字段。 */
 export interface AnswerableDialog {
   sessionFile: string | null;
-  /** 扩展的原始请求：只有 select 带选项原文。 */
-  request: { kind: string; options?: unknown; customLabel?: unknown };
+  /** 扩展的原始请求：只有 select 带选项原文；batch（DSK-REQ-495）带 questions。 */
+  request: { kind: string; options?: unknown; customLabel?: unknown; questions?: unknown };
   /** 入队时的条目类型（DSK-REQ-491）：question 条目放行自由文本作答。 */
   queueType?: string;
 }
@@ -241,6 +242,19 @@ export function dialogAnswerProblem(
         return `choice 必须是该对话框的选项原文之一：${options.join(" / ")}`;
       }
     }
+  }
+  // 批量提问（DSK-REQ-495）：自由文本会被扩展当成坏 JSON 拒掉，必须整包 JSON 且逐题有答。
+  if (dialog.request.kind === "batch") {
+    const questions = Array.isArray(dialog.request.questions)
+      ? (dialog.request.questions as Array<{ question?: unknown }>)
+      : [];
+    return askBatchAnswersProblem(
+      req.choice,
+      questions.map((q) => ({
+        question: String(q?.question ?? ""),
+        options: [],
+      })),
+    );
   }
   return null;
 }

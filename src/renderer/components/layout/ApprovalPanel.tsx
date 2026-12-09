@@ -446,6 +446,11 @@ function ApprovalCard({
                       <span className="min-w-0 break-words">{option}</span>
                     </button>
                   ))
+                ) : item.type === "question" && item.title.startsWith("批量提问（") ? (
+                  <div className="text-[10.5px] text-ink-muted/60" data-role="approval-batch-hint">
+                    批量提问（DSK-REQ-495）：请在发起会话的弹窗里逐题作答后整包提交
+                    （队列自由文本会被拒收——答案必须是结构化 JSON）。
+                  </div>
                 ) : item.type === "question" ? (
                   <div className="text-[10.5px] text-ink-muted/60">
                     这条提问没有预设选项：直接在下面输入框作答，提交后回写给发起会话。
@@ -456,7 +461,7 @@ function ApprovalCard({
                   </div>
                 )}
               </div>
-              {item.type === "question" ? (
+              {item.type === "question" && !item.title.startsWith("批量提问（") ? (
                 <>
                   {/* 提问的自由文本作答（DSK-REQ-491）：对齐 ask_user 的自定义回答（REQ-412）——
                       答案本来就是用户的一句话，点选项或打字都一步作答；空着不误答空串。 */}

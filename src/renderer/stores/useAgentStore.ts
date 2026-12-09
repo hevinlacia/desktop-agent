@@ -1271,6 +1271,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
             value: value || req.options[0] || "",
           });
           break;
+        case "batch":
+          // 批量提问（DSK-REQ-495）：value = 整包答案 JSON 字符串，原样回给扩展解析。
+          await agentClient.respondExtensionUi({ kind: "batch", id: req.id, value: value ?? "" });
+          break;
         case "input":
         case "editor":
           await agentClient.respondExtensionUi({ kind: req.kind, id: req.id, value: value ?? "" });

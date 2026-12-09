@@ -1,0 +1,23 @@
+src/renderer/components/layout/CmdqPanel.tsx
+  6f691a659620a694 239
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "e0c57f2ace5a9335bd65219b60f1a64d2fa49129",
+  "prompts": {
+    "6f691a659620a694": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25898-84b1-7785-a8ae-b45afa1def3c",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 1,
+      "total_deletions": 2,
+      "accepted_lines": 1,
+      "overriden_lines": 0
+    }
+  }
+}

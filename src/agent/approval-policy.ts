@@ -183,6 +183,17 @@ export function autoAnswerChoice(policy: ApprovalPolicy, summary: DialogSummary)
   return ALLOW_ONCE_LABEL;
 }
 
+/**
+ * 这条 `notify` 是不是 permission-gate 的拦截说明（DSK-REQ-492）。
+ *
+ * permission-gate 的流程是「先 notify 出命中的规则原因 + 命令原文，再弹 select」，弹窗本身只带
+ * 120 字命令预览。入队时要把那条 notify 当 detail 带上，用户才看得到「为什么拦它」；别的扩展
+ * 也可能发 warning，所以只认这个前缀，不泛泛地拿「最近一条 warning」当命令原文。
+ */
+export function isGateWarningNotice(message: string): boolean {
+  return /^permission-gate[:：]/.test(message.trim());
+}
+
 /** 把待答对话框压成给 super agent 看的一行摘要（模型上下文预算）。 */
 export function summarizeDialogForAgent(input: {
   sessionLabel: string;

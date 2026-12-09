@@ -496,11 +496,17 @@ function ApprovalCard({
                     value={note}
                     disabled={disabled}
                     onChange={(e) => onNote(e.target.value)}
-                    placeholder="备注（可选，随裁决一起带给发起方）"
+                    placeholder={
+                      item.type === "permission" ? "备注（可选，只记在队列里作审计留痕）" : "备注（可选，随裁决一起带给发起方）"
+                    }
                     className="mt-1.5 w-full rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] outline-none focus:border-accent/60"
                   />
                   <div className="mt-1 text-[10px] leading-snug text-ink-muted/50">
-                    点选项即裁决（提交后不能改选）；备注会一起回写给发起方。
+                    {item.type === "permission"
+                      ? // DSK-REQ-492：权限确认只靠这三个选项传达结论。扩展把任何非选项文本都读成
+                        // 放行，一句「只许跑测试」的备注会被当成 Allow —— 所以输入框不算裁决。
+                        "点选项即裁决（提交后不能改选）；备注只留在队列记录里，不会改写选项、也不送达子会话。"
+                      : "点选项即裁决（提交后不能改选）；备注会一起回写给发起方。"}
                   </div>
                 </>
               ) : null}

@@ -8,6 +8,7 @@ import {
   EMPTY_POLICY,
   extractCommand,
   isPermissionDialog,
+  isQuestionDialog,
   parseApprovalPolicy,
   summarizeDialogForAgent,
   type ApprovalPolicy,
@@ -38,6 +39,26 @@ describe("isPermissionDialog", () => {
   it("ask_user 的 select / confirm 不算权限确认（代答它等于替用户表达意图）", () => {
     expect(isPermissionDialog({ kind: "select", title: "选哪个方案", options: ["A", "B"] })).toBe(false);
     expect(isPermissionDialog({ kind: "confirm", title: "继续吗", message: "" })).toBe(false);
+  });
+});
+
+describe("isQuestionDialog（DSK-REQ-491：哪些对话框进审批队列）", () => {
+  it("ask_user 的 select（带/不带 customLabel）/ input / editor 都算提问", () => {
+    expect(isQuestionDialog({ kind: "select", title: "选哪个方案", options: ["A", "B"] })).toBe(true);
+    expect(
+      isQuestionDialog({ kind: "select", title: "选哪个方案", options: ["A"], customLabel: "自定义回答" }),
+    ).toBe(true);
+    expect(isQuestionDialog({ kind: "input", title: "发布备注" })).toBe(true);
+    expect(isQuestionDialog({ kind: "editor", title: "写一段说明" })).toBe(true);
+  });
+
+  it("权限确认的 select 不是提问（它已走权限入队通道）", () => {
+    expect(isQuestionDialog(permDialog("rm -rf node_modules"))).toBe(false);
+  });
+
+  it("notify / confirm 不入队（通知无答案、confirm 不是提问形态）", () => {
+    expect(isQuestionDialog({ kind: "notify", message: "后台任务完成" })).toBe(false);
+    expect(isQuestionDialog({ kind: "confirm", title: "继续吗", message: "" })).toBe(false);
   });
 });
 

@@ -213,6 +213,36 @@ function wireAgentStreams(): void {
         console.warn(`[approval] 入队异常（${item.source.kind}）：${errorMessage(err)}`);
       });
   });
+  // 直答自动完结（DSK-REQ-491）：用户已在会话里亲手答了入过队的对话框，hub 上的对应 pending
+  // 项不该再等人裁决。查同来源的 pending 项落裁决（decidedBy=会话内直答），找不到就静默——
+  // 入队失败/被面板先裁决/条目过期都属正常，对话框本身已经答完，不需要回压。
+  agent.onApprovalAutoDecide.add(({ sessionFile, dialogId, choice }) => {
+    void (async () => {
+      const list = await fetchApprovalQueue({ status: "pending", configUrl: getConfig().panelUrl });
+      if (!list.ok) {
+        console.warn(`[approval] 直答完结查队列失败：${list.error}`);
+        return;
+      }
+      const matched = list.items.find(
+        (it) =>
+          it.source.kind === "sibling-dialog" &&
+          it.source.dialogId === dialogId &&
+          (it.source.sessionFile ?? "") === sessionFile,
+      );
+      if (!matched) return;
+      const res = await decideApprovalQueue({
+        id: matched.id,
+        choice,
+        version: matched.version,
+        decidedBy: "会话内直答",
+        configUrl: getConfig().panelUrl,
+      });
+      if (res.ok) console.log(`[approval] 直答自动完结 ${res.item.id} → ${choice.slice(0, 80)}`);
+      else console.warn(`[approval] 直答自动完结失败（${matched.id}）：${res.error}`);
+    })().catch((err: unknown) => {
+      console.warn(`[approval] 直答自动完结异常：${errorMessage(err)}`);
+    });
+  });
   agent.onEvent.add((event) => {
     sendToRenderer(AGENT_EVENT_CHANNEL, event);
     currentServe()?.broadcast({ kind: "event", event });

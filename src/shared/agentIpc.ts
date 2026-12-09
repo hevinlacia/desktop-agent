@@ -158,6 +158,12 @@ export type AgentToMain =
    * 审批队列入队（DSH-REQ-480）：宿主把一件要用户裁决的事交给主进程，由主进程 POST 到 hub
    * （id 为空串，由 hub 生成）。入队失败只记日志，不影响发起方。
    */
-  | { kind: "approvalQueueItem"; item: ApprovalQueueItem };
+  | { kind: "approvalQueueItem"; item: ApprovalQueueItem }
+  /**
+   * 直答自动完结（DSK-REQ-491）：用户已在会话里直接答了这个入过队的对话框，请主进程去
+   * hub 查同来源的 pending 项并落裁决（decidedBy=会话内直答）。找不到就静默跳过——
+   * 入队失败/不存在都没关系，对话框本身已经答完，不回压给宿主。
+   */
+  | { kind: "approvalAutoDecide"; sessionFile: string; dialogId: string; choice: string };
 
 export type AgentStatus = "ready" | "restarting" | "crashed";

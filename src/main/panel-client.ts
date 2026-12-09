@@ -1546,6 +1546,8 @@ export async function decideApprovalQueue(opts: {
   choice: string;
   note?: string;
   version: number;
+  /** 裁决人标注（DSK-REQ-491）：缺省 "user"；宿主直答自动完结传 "会话内直答"。 */
+  decidedBy?: string;
   configUrl: string;
   postJson?: PostJson;
   timeoutMs?: number;
@@ -1571,7 +1573,7 @@ export async function decideApprovalQueue(opts: {
     body: {
       choice,
       ...(opts.note?.trim() ? { note: opts.note.trim() } : {}),
-      decidedBy: "user",
+      decidedBy: opts.decidedBy?.trim() || "user",
       version: opts.version,
     },
     postJson: opts.postJson ?? defaultPostJson,

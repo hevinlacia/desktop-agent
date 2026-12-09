@@ -70,6 +70,8 @@ export interface DialogSummary {
   title?: string;
   message?: string;
   options?: string[];
+  /** REQ-412：宿主从 options 里搊出来的「自定义回答」项文案；有它 = 允许自由文本作答。 */
+  customLabel?: string;
 }
 
 /** 是否是 permission-gate 的权限确认（select + 含三种固定选项）。 */
@@ -79,6 +81,15 @@ export function isPermissionDialog(summary: DialogSummary): boolean {
     summary.kind === "select" &&
     (options.includes(ALLOW_ONCE_LABEL) || options.includes(DENY_LABEL))
   );
+}
+
+/**
+ * 是否是应该进审批队列的提问（DSK-REQ-491）：非权限确认的 select（ask_user）/ 输入 / 编辑。
+ * notify 是纯通知、confirm 不经 ask_user（没有回答文本），都不入队。
+ */
+export function isQuestionDialog(summary: DialogSummary): boolean {
+  if (isPermissionDialog(summary)) return false;
+  return summary.kind === "select" || summary.kind === "input" || summary.kind === "editor";
 }
 
 /**

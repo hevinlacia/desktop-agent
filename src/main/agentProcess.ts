@@ -73,6 +73,11 @@ export class AgentProcess {
   readonly onSuperSchedulesChanged = new Set<(superSchedules: Record<string, SuperScheduleItem[]>) => void>();
   /** 审批队列入队（DSH-REQ-480）：宿主把要用户裁决的事交给主进程，由主进程 POST 到 hub。 */
   readonly onApprovalQueueItem = new Set<(item: ApprovalQueueItem) => void>();
+  /**
+   * 直答自动完结（DSK-REQ-491）：用户在会话里已直接答了入过队的对话框，主进程去 hub
+   * 把同来源 pending 项落成 decided（decidedBy=会话内直答）。
+   */
+  readonly onApprovalAutoDecide = new Set<(req: { sessionFile: string; dialogId: string; choice: string }) => void>();
   readonly onStatus = new Set<(status: AgentStatus) => void>();
 
   /**
@@ -204,6 +209,9 @@ export class AgentProcess {
         for (const fn of this.onSuperSchedulesChanged) fn(message.superSchedules);
       } else if (message.kind === "approvalQueueItem") {
         for (const fn of this.onApprovalQueueItem) fn(message.item);
+      } else if (message.kind === "approvalAutoDecide") {
+        const { sessionFile, dialogId, choice } = message;
+        for (const fn of this.onApprovalAutoDecide) fn({ sessionFile, dialogId, choice });
       } else this.emitLog(message.level, message.message);
       return;
     }

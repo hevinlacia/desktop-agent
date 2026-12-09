@@ -96,6 +96,7 @@ import {
   EMPTY_POLICY,
   extractCommand,
   isPermissionDialog,
+  isQuestionDialog,
   parseApprovalPolicy,
   summarizeDialogForAgent,
   type ApprovalPolicy,
@@ -103,7 +104,7 @@ import {
   type DialogSummary,
 } from "./approval-policy";
 import { appendApprovalAudit } from "./approval-audit";
-import { dialogAnswerProblem, permissionQueueItem } from "./dialog-approval";
+import { dialogAnswerProblem, permissionQueueItem, questionQueueItem } from "./dialog-approval";
 import { scanGroupSessionDirs } from "./sessionScan";
 import { DEFAULT_SUPER_AGENT_CONFIG, SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
@@ -121,6 +122,10 @@ interface PendingDialog {
   /** 原始请求（含 id）：state() 带回 pendingUi，切回会话时不丢对话框。 */
   request: ExtensionUiRequestBody & { id: string };
 }
+
+/** 已替用户入审批队列的对话框（DSK-REQ-491）：dialogId → 队列条目类型。 */
+const QUEUED_DIALOG_TYPES = ["permission", "question"] as const;
+type QueuedDialogType = (typeof QUEUED_DIALOG_TYPES)[number];
 
 export class AgentHost {
   private constructor(
@@ -140,6 +145,12 @@ export class AgentHost {
   }
 
   private readonly pendingDialogs = new Map<string, PendingDialog>();
+  /**
+   * 已自动入审批队列的对话框（DSK-REQ-491）：用户在会话里直答了这些对话框时，宿主要请
+   * 主进程去 hub 把对应 pending 项落成 decided。主进程找不到就静默跳过，所以宿主侧
+   * 入队后乐观标记即可，不需要等 hub 确认。
+   */
+  private readonly queuedDialogs = new Map<string, QueuedDialogType>();
 
   /** DSH-REQ-476：待答对话框的「通知编排者」定时器（按 dialogId；作答即撤销）。 */
   private readonly dialogNotifyTimers = new Map<string, NodeJS.Timeout>();
@@ -928,7 +939,7 @@ export class AgentHost {
         // 以 pi 夹取后的生效值为准（模型不支持那么高的档位时会自动降档）。
         return { level: this.session.thinkingLevel, levels: this.session.getAvailableThinkingLevels() };
       case "extensionUiResponse":
-        this.resolveDialog(req.response);
+        this.resolveDialog(req.response, "direct");
         return null;
       case "answerDialog":
         // 审批队列裁决回写（DSH-REQ-480）：同步处理、不 await，所以也能安全地绕过串行队列。
@@ -2189,6 +2200,7 @@ export class AgentHost {
         opts?.signal?.removeEventListener("abort", onAbort);
         if (timer) clearTimeout(timer);
         this.pendingDialogs.delete(id);
+        this.queuedDialogs.delete(id);
         this.cancelDialogNotify(id);
         this.emitStatusValues(sessionId, sessionFile);
         resolve(pick(response === "timeout" ? undefined : response));
@@ -2204,8 +2216,35 @@ export class AgentHost {
     });
   }
 
-  private resolveDialog(response: ExtensionUiResponse) {
-    this.pendingDialogs.get(response.id)?.settle(response);
+  private resolveDialog(response: ExtensionUiResponse, origin: "direct" | "queued" | "sibling" = "direct") {
+    const dialog = this.pendingDialogs.get(response.id);
+    if (!dialog) return;
+    // 直答自动完结（DSK-REQ-491）：用户在会话里亲手答了这个入过队的对话框，队列里那条
+    // pending 不该再等裁决。编排者转达（sibling）也是用户已给结论，一并完结。
+    // 队列裁决自己的回写（queued）不走这里，避免对已 decided 的条目再 decide 一次 409。
+    const queuedType = this.queuedDialogs.get(response.id);
+    if (queuedType && origin !== "queued" && response.kind !== "cancelled") {
+      const choice = this.choiceTextOf(response);
+      if (choice && dialog.sessionFile) {
+        this.send({ kind: "approvalAutoDecide", sessionFile: dialog.sessionFile, dialogId: response.id, choice });
+        this.log("info", `直答自动完结：${dialog.sessionId.slice(0, 8)} ${response.id} → ${choice.slice(0, 80)}`);
+      }
+    }
+    dialog.settle(response);
+  }
+
+  /** 把一条应答翻回「选项原文/答案文本」，供队列自动裁决记账用。 */
+  private choiceTextOf(response: ExtensionUiResponse): string | null {
+    switch (response.kind) {
+      case "select":
+      case "input":
+      case "editor":
+        return response.value.trim() || null;
+      case "confirm":
+        return response.confirmed ? "确认" : "取消";
+      default:
+        return null;
+    }
   }
 
   /**
@@ -2219,10 +2258,12 @@ export class AgentHost {
     choice: string,
   ): { ok: boolean; error?: string } {
     const dialog = this.pendingDialogs.get(dialogId);
-    const problem = dialogAnswerProblem(dialog, { sessionFile, dialogId, choice });
+    // queueType（DSK-REQ-491）：question 条目放行自由文本作答；不在 Map 里就是权限类，维持严格校验。
+    const queuedType = dialog ? this.queuedDialogs.get(dialogId) : undefined;
+    const problem = dialogAnswerProblem(dialog ? { ...dialog, queueType: queuedType } : undefined, { sessionFile, dialogId, choice });
     if (problem || !dialog) return { ok: false, error: problem ?? "对话框不可作答" };
     const summary = this.dialogSummaryOf(dialog.request);
-    this.resolveDialog(this.responseFor(dialog.request, choice));
+    this.resolveDialog(this.responseFor(dialog.request, choice), "queued");
     appendApprovalAudit({
       ts: new Date().toISOString(),
       sessionId: dialog.sessionId,
@@ -2271,6 +2312,7 @@ export class AgentHost {
       ...("title" in request && request.title ? { title: request.title } : {}),
       ...("message" in request && request.message ? { message: request.message } : {}),
       ...("options" in request && Array.isArray(request.options) ? { options: request.options } : {}),
+      ...("customLabel" in request && typeof request.customLabel === "string" ? { customLabel: request.customLabel } : {}),
     };
   }
 
@@ -2358,8 +2400,14 @@ export class AgentHost {
     const verdict = classifyAutoAnswer(summary, policy);
     // 审批队列（DSH-REQ-480）：权限确认一律入队，**不受下面给编排者的节流影响**——节流防的是
     // 刷编排者的上下文，队列是给用户看的独立列表，少一条就是少一次裁决机会。
-    // 提问类不入队：答案是一句话，队列的「点选项」承接不了（代答提问 = 替用户表达意图）。
-    if (isPermissionDialog(summary)) this.enqueuePermissionDialog(dialog, summary, verdict, superFile);
+    // 提问类也入队（DSK-REQ-491）：兄弟会话的 ask_user 提问不再走「编排者弹窗转发」，直接进
+    // 队列（支持选项点选 + 自由文本作答）；编排者只收到「已入队」转告，不再重复追问。
+    const queued =
+      isPermissionDialog(summary)
+        ? this.enqueueDialogQueueItem(dialog, summary, verdict, superFile, "permission")
+        : isQuestionDialog(summary)
+          ? this.enqueueDialogQueueItem(dialog, summary, verdict, superFile, "question")
+          : null;
     const now = Date.now();
     const last = this.lastDialogNotifyAt.get(superFile) ?? 0;
     if (now - last < PENDING_DIALOG_NOTIFY_COOLDOWN_MS) {
@@ -2368,33 +2416,50 @@ export class AgentHost {
       return;
     }
     const label = this.freshPoolEntry(dialog.sessionFile ?? "")?.runtime.session.sessionName ?? null;
-    const text = [
-      "[super-pending-dialog] 兄弟会话有对话框在等人处理（DSH-REQ-476）",
-      summarizeDialogForAgent({
-        sessionLabel: label ?? "(未命名)",
-        sessionId: dialog.sessionId,
-        dialogId,
-        summary,
-      }),
-      "",
-      "处置（不要自己拍板放行）：",
-      "1) 先向用户汇报并拿到明确结论（ask_user）；",
-      "2) 用户给了结论 → 用 session_answer(ref=<会话>, dialogId, choice=\"<选项原文>\", authorizedBy=\"user\") 转达；",
-      "3) 用户不管或要拒绝 → choice 传 Deny（拒绝）。",
-      `当前放权判定：${verdict.kind === "allow" ? "可自动放行" : `需人裁决（${verdict.reason}）`}。`,
-      `策略文件：${this.approvalPolicyPath()}（allow 为空 = 全上报）。`,
-    ].join("\n");
+    const digest = summarizeDialogForAgent({
+      sessionLabel: label ?? "(未命名)",
+      sessionId: dialog.sessionId,
+      dialogId,
+      summary,
+    });
+    const text =
+      queued === "question"
+        ? [
+            "[super-pending-dialog] 兄弟会话有提问，已自动放进用户审批队列（DSK-REQ-491）",
+            digest,
+            "",
+            "处置（不要自己做任何动作）：",
+            "1) 不要用 ask_user 转发、不要追问同一件事、更不要 session_answer 代答（答案只能来自用户本人）；",
+            "2) 用户会在右栏「审批」里看到这条提问并作答（点选项或自由文本），作答后那个会话会自行继续；",
+            "3) 你只需要在汇报进度时提一句「该会话在等用户回答」；若用户主动问起，再把问题原文转述。",
+          ].join("\n")
+        : [
+            "[super-pending-dialog] 兄弟会话有对话框在等人处理（DSH-REQ-476）",
+            digest,
+            "",
+            "处置（不要自己拍板放行）：",
+            "1) 先向用户汇报并拿到明确结论（ask_user）；",
+            "2) 用户给了结论 → 用 session_answer(ref=<会话>, dialogId, choice=\"<选项原文>\", authorizedBy=\"user\") 转达；",
+            "3) 用户不管或要拒绝 → choice 传 Deny（拒绝）。",
+            `当前放权判定：${verdict.kind === "allow" ? "可自动放行" : `需人裁决（${verdict.reason}）`}。`,
+            `策略文件：${this.approvalPolicyPath()}（allow 为空 = 全上报）。`,
+          ].join("\n");
     this.lastDialogNotifyAt.set(superFile, now);
     try {
-      const hit = this.freshPoolEntry(superFile);
-      if (!hit && !fs.existsSync(superFile)) return;
-      const rt = hit?.runtime ?? (await this.ensureSiblingRuntime(superFile));
-      // 编排者在跑时用 followUp 排队（提示不该打断它正在做的判断），空闲就直接起一轮
-      const busy = rt.session.isStreaming || rt.session.isCompacting;
-      await this.enqueueSibling(superFile, () => this.promptOn(rt.session, text, busy ? "followUp" : undefined));
+      await this.notifySuper(superFile, text);
     } catch (err) {
       this.log("warn", `待答提示注入编排者失败：${errorMessage(err)}`);
     }
+  }
+
+  /** 给编排者会话注入一条提示（followUp 排队不打断正在跑的判断，空闲就直接起一轮）。 */
+  private async notifySuper(superFile: string, text: string): Promise<void> {
+    const hit = this.freshPoolEntry(superFile);
+    if (!hit && !fs.existsSync(superFile)) return;
+    const rt = hit?.runtime ?? (await this.ensureSiblingRuntime(superFile));
+    // 编排者在跑时用 followUp 排队（提示不该打断它正在做的判断），空闲就直接起一轮
+    const busy = rt.session.isStreaming || rt.session.isCompacting;
+    await this.enqueueSibling(superFile, () => this.promptOn(rt.session, text, busy ? "followUp" : undefined));
   }
 
   /**
@@ -2403,26 +2468,44 @@ export class AgentHost {
    * 只有落盘会话入队：内存会话没有 sessionFile，队列裁决回来也定位不到对话框，入队就是一条
    * 点了必然「回写未送达」的死项。入队结果由主进程记日志，这里发完即走、不等待。
    */
-  private enqueuePermissionDialog(
+  /**
+   * 把一个还挂着的对话框（权限确认 / 提问）交给主进程入队到 hub 审批队列（DSH-REQ-480 / DSK-REQ-491）。
+   *
+   * 只有落盘会话入队：内存会话没有 sessionFile，队列裁决回来也定位不到对话框，入队就是一条
+   * 点了必然「回写未送达」的死项。入队结果由主进程记日志，这里发完即走、不等待；同时乐观
+   * 记入 queuedDialogs（用户直答时宿主据此请主进程自动完结队列项）。
+   * 返回入队的条目类型；返回 null = 没入队（内存会话）。
+   */
+  private enqueueDialogQueueItem(
     dialog: PendingDialog,
     summary: DialogSummary,
     verdict: ApprovalVerdict,
     superFile: string,
-  ): void {
-    if (!dialog.sessionFile) return;
+    type: QueuedDialogType,
+  ): QueuedDialogType | null {
+    if (!dialog.sessionFile) return null;
     const groupPath =
       (this.cwdOfSessionFile(superFile) ?? this.freshPoolEntry(superFile)?.runtime.cwd ?? "").replace(/\/+$/, "") || null;
-    this.send({
-      kind: "approvalQueueItem",
-      item: permissionQueueItem({
-        dialogId: dialog.request.id,
-        sessionId: dialog.sessionId,
-        sessionFile: dialog.sessionFile,
-        groupPath,
-        summary,
-        verdict,
-      }),
-    });
+    const item =
+      type === "permission"
+        ? permissionQueueItem({
+            dialogId: dialog.request.id,
+            sessionId: dialog.sessionId,
+            sessionFile: dialog.sessionFile,
+            groupPath,
+            summary,
+            verdict,
+          })
+        : questionQueueItem({
+            dialogId: dialog.request.id,
+            sessionId: dialog.sessionId,
+            sessionFile: dialog.sessionFile,
+            groupPath,
+            summary,
+          });
+    this.queuedDialogs.set(dialog.request.id, type);
+    this.send({ kind: "approvalQueueItem", item });
+    return type;
   }
 
   /**
@@ -2553,7 +2636,9 @@ type AgentToMainLike =
   | { kind: "event"; event: AgentEvent }
   | { kind: "log"; level: LogLevel; message: string }
   | { kind: "superSchedulesChanged"; superSchedules: Record<string, SuperScheduleItem[]> }
-  | { kind: "approvalQueueItem"; item: ApprovalQueueItem };
+  | { kind: "approvalQueueItem"; item: ApprovalQueueItem }
+  /** 直答自动完结（DSK-REQ-491）：与 shared/agentIpc.ts 的 AgentToMain 同形。 */
+  | { kind: "approvalAutoDecide"; sessionFile: string; dialogId: string; choice: string };
 
 function diagnosticLevel(type: "info" | "warning" | "error"): LogLevel {
   return type === "warning" ? "warn" : type;

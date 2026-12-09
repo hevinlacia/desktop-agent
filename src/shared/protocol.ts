@@ -42,7 +42,15 @@ export type AgentEvent =
    * 这条事件必须在 sessionId 过滤之前处理。
    */
   | { type: "sessionReplaced"; sessionId: string; previousSessionId: string | null }
-  | { type: "compaction"; sessionId: string; phase: "start" | "end"; reason?: string }
+  | {
+      type: "compaction";
+      sessionId: string;
+      phase: "start" | "end";
+      reason?: string;
+      /** 压缩成功时带回（pi TUI 同款）：摘要文本与压缩前 token 数，end 且无摘要时不带。 */
+      summary?: string;
+      tokensBefore?: number;
+    }
   | { type: "error"; sessionId: string; message: string }
   /** 需要用户在 UI 上作答的扩展对话框（权限确认等）。 */
   | { type: "extensionUi"; sessionId: string; request: ExtensionUiRequest }
@@ -299,6 +307,19 @@ export interface SessionSummary {
 
 /** `agent_send` 的受理结果：立即开跑 / 排队（steer、followUp）/ 被扩展命令直接处理。 */
 export type PromptOutcome = "started" | "queued" | "handled";
+
+/**
+ * 手动压缩（`/compact`）的结果摘要（pi 的 `CompactionResult` 的子集）。
+ * 完整摘要文本已作为 compactionSummary 消息进会话流（mapping 转提示样式），这里只带回展示用的数字。
+ */
+export interface CompactOutcome {
+  /** 压缩前的上下文 token 数（pi 重建投影后重算，反映真实被替换的上下文）。 */
+  tokensBefore: number;
+  /** 压缩后重建消息上下文的启发式估算；pi 不保证有。 */
+  estimatedTokensAfter?: number;
+  /** 摘要文本（会话流里已呈现，供通知等处引用）。 */
+  summary: string;
+}
 
 /**
  * 斜杠命令联想的一项，与 pi 自带 RPC 模式的 get_commands 同源：

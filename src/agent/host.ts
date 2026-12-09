@@ -54,6 +54,7 @@ import type {
   SessionSummary,
   SlashCommand,
   WireImage,
+  CompactOutcome,
 } from "@shared/protocol";
 import type { AgentInitOptions, AgentRequest, LogLevel } from "@shared/agentIpc";
 import type { EarlierMessagesResult } from "@shared/protocol";
@@ -920,6 +921,8 @@ export class AgentHost {
         return this.commands();
       case "reload":
         return this.reloadSession();
+      case "compact":
+        return this.compactSession(req.customInstructions);
       case "models":
         return this.models();
       case "stats":
@@ -1966,6 +1969,32 @@ export class AgentHost {
     await s.reload();
     this.log("info", `已重载扩展 / skill / 模板 / 上下文文件（${Date.now() - t0}ms）`);
     return this.commands();
+  }
+
+  /**
+   * 手动压缩当前会话上下文（pi 的 `/compact`，REQ-458 同族）。
+   *
+   * pi 同样只把这条命令做在 TUI 里，SDK 的入口是 `session.compact(customInstructions)`：
+   * 它会先中止当前 agent 运行（与 pi 终端一致，用户已确认采用该语义），走扩展
+   * `session_before_compact` 钩子后生成摘要并追加 CompactionEntry；压缩期间的事件
+   * （compaction_start/end）经 mapping 进渲染层展示「压缩中」状态。
+   *
+   * 错误交由 pi 抛出（会话太小 / 已压缩无新内容 / 没选模型），这里只拦压缩中的重入，
+   * 返回展示用的数字摘要（完整摘要已作为 compactionSummary 消息进会话流）。
+   */
+  private async compactSession(customInstructions?: string): Promise<CompactOutcome> {
+    const s = this.session;
+    if (s.isCompacting) throw new Error("正在压缩上下文，等结束再 /compact");
+    const result = await s.compact(customInstructions);
+    this.log(
+      "info",
+      `已压缩上下文：${result.tokensBefore} → ${result.estimatedTokensAfter ?? "?"} tokens`,
+    );
+    return {
+      tokensBefore: result.tokensBefore,
+      ...(result.estimatedTokensAfter !== undefined ? { estimatedTokensAfter: result.estimatedTokensAfter } : {}),
+      summary: result.summary,
+    };
   }
 
   private stats(): SessionStats {

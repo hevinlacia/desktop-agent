@@ -20,6 +20,7 @@ import type {
   SessionStats,
   SessionSummary,
   SlashCommand,
+  CompactOutcome,
   SuperAgentConfig,
   SuperGroupStatus,
   SuperScheduleItem,
@@ -375,6 +376,14 @@ export class AgentProcess {
    */
   reload() {
     return this.send<SlashCommand[]>((id) => ({ id, cmd: "reload" }));
+  }
+
+  /**
+   * 手动压缩当前会话上下文（pi 的 `/compact`，REQ-458 同族）。
+   * pi 同样只把这条命令做在 TUI 里，桌面端落到 `session.compact()`。
+   */
+  compact(customInstructions?: string) {
+    return this.send<CompactOutcome>((id) => ({ id, cmd: "compact", customInstructions }));
   }
 
   /** 切换模型用的可选列表。 */

@@ -13,6 +13,7 @@ import type {
   SessionStats,
   SessionSummary,
   WireImage,
+  CompactOutcome,
   SlashCommand,
 } from "./protocol";
 
@@ -81,6 +82,11 @@ export type AgentRequest =
    * pi 只把这条命令做在 TUI 里，SDK 的 prompt() 不认识，所以桌面端单开一条通道。
    */
   | { id: number; cmd: "reload" }
+  /**
+   * pi 内置命令 `/compact` 的桌面实现（REQ-458 同族）：手动压缩当前会话上下文。
+   * 同样只做在 TUI 里；SDK 的 `session.compact()` 是它的官方入口（会先中止当前运行）。
+   */
+  | { id: number; cmd: "compact"; customInstructions?: string }
   | { id: number; cmd: "models" }
   | { id: number; cmd: "stats" }
   | { id: number; cmd: "setModel"; provider: string; modelId: string; persist?: boolean }
@@ -126,6 +132,8 @@ export interface AgentReplies {
   commands: SlashCommand[];
   /** 重载后刷新过的命令表（扩展/skill/模板可能变了）。 */
   reload: SlashCommand[];
+  /** 手动压缩的结果摘要（完整摘要已进会话流）。 */
+  compact: CompactOutcome;
   models: ModelInfo[];
   stats: SessionStats;
   setModel: null;

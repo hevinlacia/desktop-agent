@@ -167,7 +167,7 @@ interface AgentStore {
    * 执行桌面端自己实现的 pi 内置命令（REQ-458，目前只有 `reload`）：
    * 不产生对话消息，结果用界面提示汇报。
    */
-  runDesktopCommand: (name: string) => Promise<void>;
+  runDesktopCommand: (name: string, argsText?: string) => Promise<void>;
   /** 直发（绕过排队分流）：drain 在运行中以 steer 提交排队消息、非运行逐条直发（REQ-364）。 */
   sendCore: (text: string, images: WireImage[] | undefined, steerWhileRunning?: boolean) => Promise<void>;
   abort: () => Promise<void>;
@@ -761,15 +761,30 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         }));
         break;
 
-      case "compaction":
+      case "compaction": {
+        // 压缩完成后把 pi 带回的摘要落成一条消息（与恢复会话时 compactionSummary 的
+        // mapping 文案一致）：运行中的 session.messages 不含 compactionSummary，
+        // 不主动落的话摘要要切走再切回（重建投影）才能看到。
+        const summaryMessage =
+          event.phase === "end" && event.summary
+            ? notice(
+                `上下文已压缩（压缩前 ${event.tokensBefore ?? "?"} tokens）：${event.summary.slice(0, 200)}`,
+                "info",
+              )
+            : null;
         set((s) => ({
           compacting: event.phase === "start",
           messages:
             event.phase === "end"
-              ? [...s.messages, notice(`上下文压缩完成（${event.reason ?? "threshold"}）`)]
+              ? [
+                  ...s.messages,
+                  notice(`上下文压缩完成（${event.reason ?? "threshold"}）`),
+                  ...(summaryMessage ? [summaryMessage] : []),
+                ]
               : s.messages,
         }));
         break;
+      }
 
       case "extensionUi": {
         const incoming = event.request;
@@ -897,7 +912,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // 直接发下去会变成一条普通用户消息交给模型。所以在这里就分流，不进对话、不跑模型。
     const builtin = matchDesktopBuiltin(trimmed);
     if (builtin) {
-      await get().runDesktopCommand(builtin.name);
+      // 整条文本传过去：/compact 这类命令后面可以带参数（摘要侧重指令）。
+      await get().runDesktopCommand(builtin.name, trimmed);
       return;
     }
     const queueKey = get().sessionFile ?? get().sessionId ?? "";
@@ -911,33 +927,68 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   /**
    * 执行桌面端自己实现的 pi 内置命令（REQ-458）。
    *
-   * 现在只有 `/reload`：重载扩展 / skill / prompt 模板 / 上下文文件。它不产生对话消息，
+   * `/reload`：重载扩展 / skill / prompt 模板 / 上下文文件。不产生对话消息，
    * 用一条界面提示汇报结果，并顺手刷新命令缓存（扩展可能增删了命令）。
+   *
+   * `/compact`：手动压缩当前会话上下文（pi 同名命令）。运行中也允许——对齐 pi 终端
+   * 语义，压缩会先中止当前运行；压缩期间界面显示「压缩中」，完成后 compactionSummary
+   * 消息（摘要）进会话流，这里再补一条数字汇报。`argsText` 是整条输入，命令名后面
+   * 的剩余部分作为摘要侧重指令传给 pi。
    */
-  async runDesktopCommand(name) {
-    if (name !== "reload") return;
-    // 宿主侧也会拦（pi 的 reload 在流式/压缩中会抛错），这里提前给个可读提示，不发请求。
-    if (get().running) {
-      get().pushNotice("本轮还在运行，等结束再 /reload");
+  async runDesktopCommand(name, argsText) {
+    if (name === "reload") {
+      // 宿主侧也会拦（pi 的 reload 在流式/压缩中会抛错），这里提前给个可读提示，不发请求。
+      if (get().running) {
+        get().pushNotice("本轮还在运行，等结束再 /reload");
+        return;
+      }
+      if (get().compacting) {
+        get().pushNotice("正在压缩上下文，等结束再 /reload");
+        return;
+      }
+      // fork 视图看的是旁路会话，reload 只会作用在主会话上，容易让人以为「没反应」。
+      if (get().fork?.open) {
+        get().pushNotice("fork 视图里不支持 /reload，回主会话再试");
+        return;
+      }
+      set({ commandRunning: true });
+      try {
+        const commands = await agentClient.reload();
+        get().pushNotice(`已重载扩展、skill 与 prompt 模板（可用命令 ${commands.length} 个）`);
+      } catch (e) {
+        set((s) => ({ messages: [...s.messages, notice(errText(e), "error")] }));
+      } finally {
+        set({ commandRunning: false });
+      }
       return;
     }
-    if (get().compacting) {
-      get().pushNotice("正在压缩上下文，等结束再 /reload");
+    if (name === "compact") {
+      if (get().compacting) {
+        get().pushNotice("正在压缩上下文，等结束再 /compact");
+        return;
+      }
+      // fork 视图看的是旁路会话，compact 只会作用在主会话上（与 /reload 同理）。
+      if (get().fork?.open) {
+        get().pushNotice("fork 视图里不支持 /compact，回主会话再试");
+        return;
+      }
+      // running 不拦：对齐 pi 终端语义，压缩会先中止当前运行（用户已确认）。
+      const customInstructions = argsText?.slice(1 + name.length).trim() || undefined;
+      set({ commandRunning: true });
+      try {
+        const result = await agentClient.compact(customInstructions);
+        const after = result.estimatedTokensAfter;
+        get().pushNotice(
+          after !== undefined
+            ? `已压缩上下文：${result.tokensBefore} → ${after} tokens`
+            : `已压缩上下文（压缩前 ${result.tokensBefore} tokens）`,
+        );
+      } catch (e) {
+        set((s) => ({ messages: [...s.messages, notice(errText(e), "error")] }));
+      } finally {
+        set({ commandRunning: false });
+      }
       return;
-    }
-    // fork 视图看的是旁路会话，reload 只会作用在主会话上，容易让人以为「没反应」。
-    if (get().fork?.open) {
-      get().pushNotice("fork 视图里不支持 /reload，回主会话再试");
-      return;
-    }
-    set({ commandRunning: true });
-    try {
-      const commands = await agentClient.reload();
-      get().pushNotice(`已重载扩展、skill 与 prompt 模板（可用命令 ${commands.length} 个）`);
-    } catch (e) {
-      set((s) => ({ messages: [...s.messages, notice(errText(e), "error")] }));
-    } finally {
-      set({ commandRunning: false });
     }
   },
 

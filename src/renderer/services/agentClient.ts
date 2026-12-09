@@ -130,6 +130,11 @@ export const agentClient = {
     setCommandsCache(list);
     return list;
   },
+  /**
+   * 手动压缩当前会话上下文（pi 的 `/compact`，REQ-458 同族）。
+   * `customInstructions` 是命令后面的可选摘要侧重指令；不传 = pi 默认摘要格式。
+   */
+  compact: (customInstructions?: string) => call("agent_compact", { customInstructions }),
   /** 切换模型用的可选列表（当前有可用凭据的模型）。 */
   models: () => call("agent_models"),
   /** 审批队列列表（DSH-REQ-480）：按状态拉 hub 待决项（缺省 pending）。 */

@@ -8,6 +8,14 @@ describe("桌面端内置命令识别（REQ-458）", () => {
     expect(matchDesktopBuiltin("/reload now")?.name).toBe("reload");
   });
 
+  it("/compact 命中，带参数/尾随空格也命中", () => {
+    expect(matchDesktopBuiltin("/compact")?.name).toBe("compact");
+    expect(matchDesktopBuiltin("  /compact  ")?.name).toBe("compact");
+    const withArgs = matchDesktopBuiltin("/compact 保留关键决策");
+    expect(withArgs?.name).toBe("compact");
+    expect(withArgs?.argumentHint).toBeTruthy();
+  });
+
   it("普通消息、其它斜杠输入、空串都不命中", () => {
     expect(matchDesktopBuiltin("帮我重载一下")).toBeNull();
     expect(matchDesktopBuiltin("/panel-req-list")).toBeNull();

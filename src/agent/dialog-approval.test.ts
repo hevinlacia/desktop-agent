@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { dialogAnswerProblem, permissionQueueItem, questionQueueItem } from "./dialog-approval";
+import {
+  dialogAnswerProblem,
+  dialogQueueKind,
+  pendingDialogNotifyText,
+  permissionQueueItem,
+  questionQueueItem,
+} from "./dialog-approval";
+import { approvalDeliveryPlan } from "@shared/approval-queue";
 import {
   ALLOW_ONCE_LABEL,
   ALLOW_SESSION_LABEL,
@@ -92,6 +99,140 @@ describe("permissionQueueItem（权限确认 → 审批队列待决项）", () =
     expect(item.title).toHaveLength(200);
     expect(item.detail).toHaveLength(200);
     expect("groupPath" in item.source).toBe(false);
+  });
+});
+
+describe("dialogQueueKind（DSK-REQ-492：该以哪种类型入队）", () => {
+  it("权限确认 → permission（含子 agent 申诉前缀那种弹窗）", () => {
+    expect(dialogQueueKind(PERMISSION)).toBe("permission");
+    expect(
+      dialogQueueKind({
+        ...PERMISSION,
+        title: `[perm-appeal:1a2b] ${PERMISSION.title}`,
+      }),
+    ).toBe("permission");
+  });
+
+  it("ask_user 的 select / input / editor → question", () => {
+    expect(dialogQueueKind({ kind: "select", title: "选哪个方案", options: ["A", "B"] })).toBe("question");
+    expect(dialogQueueKind({ kind: "input", title: "发布备注" })).toBe("question");
+    expect(dialogQueueKind({ kind: "editor", title: "写段说明" })).toBe("question");
+  });
+
+  it("confirm / notify 不入队（没有可回写的选项形状）", () => {
+    expect(dialogQueueKind({ kind: "confirm", title: "继续吗", message: "" })).toBeNull();
+    expect(dialogQueueKind({ kind: "notify", message: "后台任务完成" })).toBeNull();
+  });
+});
+
+describe("permissionQueueItem + warning 正文（DSK-REQ-492：命令原文与规则原因要进队列）", () => {
+  const WARNING = [
+    "permission-gate: 命令命中高危规则：",
+    "- delete-recursive: uses recursive force deletion",
+    "命令：rm -rf node_modules && rm -rf dist",
+  ].join("\n");
+
+  it("warning 在前、对话框 message 在后；标题仍只放命令预览", () => {
+    const summary = {
+      ...PERMISSION,
+      title: "⚠️ 高危命令确认（详见上方 warning）：rm -rf node_modules && rm -rf dist",
+      message: "rm -rf 会删掉构建产物（不可恢复）",
+    };
+    const item = permissionQueueItem({
+      ...base,
+      summary,
+      verdict: classifyAutoAnswer(summary, EMPTY_POLICY),
+      warningText: WARNING,
+    });
+    expect(item.detail).toBe(`${WARNING}\nrm -rf 会删掉构建产物（不可恢复）`);
+    expect(item.title).toBe(summary.title);
+    // 选项原文逐字带进队列（回写靠原文匹配，差一个字就无法代答）
+    expect(item.options).toEqual([ALLOW_ONCE_LABEL, ALLOW_SESSION_LABEL, DENY_LABEL]);
+    expect(item.source).toMatchObject({ kind: "sibling-dialog", sessionId: base.sessionId, dialogId: base.dialogId });
+  });
+
+  it("没有 warning 时 detail 就是对话框 message（旧行为不变）", () => {
+    const summary = { ...PERMISSION };
+    const item = permissionQueueItem({ ...base, summary, verdict: classifyAutoAnswer(summary, EMPTY_POLICY) });
+    expect(item.detail).toBe(PERMISSION.message);
+    const noWarning = permissionQueueItem({
+      ...base,
+      summary,
+      verdict: classifyAutoAnswer(summary, EMPTY_POLICY),
+      warningText: null,
+    });
+    expect(noWarning.detail).toBe(PERMISSION.message);
+  });
+});
+
+describe("权限确认整条链（纯函数层）：入队 → 回写路由 → 选项可代答", () => {
+  const summary = {
+    ...PERMISSION,
+    title: "⚠️ 高危命令确认（详见上方 warning）：git push origin main",
+    message: "",
+  };
+  const queueType = dialogQueueKind(summary);
+  const item = permissionQueueItem({
+    ...base,
+    summary,
+    verdict: classifyAutoAnswer(summary, EMPTY_POLICY),
+    warningText: "permission-gate: 命令命中高危规则：\n命令：git push origin main",
+  });
+
+  it("入队类型 = permission，来源 = sibling-dialog，回写计划 = 代答那个对话框", () => {
+    expect(queueType).toBe("permission");
+    expect(item.type).toBe("permission");
+    expect(item.risk).toBe("hard-deny");
+    expect(approvalDeliveryPlan(item)).toEqual({
+      kind: "answer-dialog",
+      sessionFile: base.sessionFile,
+      dialogId: base.dialogId,
+    });
+  });
+
+  it("队列里点 Allow once / Deny 能代答；自由文本被挡（扩展会把未知文本当放行）", () => {
+    // 宿主里那个对话框的样子（select + 三个固定选项，没有 customLabel）
+    const dialog = { sessionFile: base.sessionFile, request: { kind: "select", options: item.options }, queueType: item.type };
+    const req = { sessionFile: base.sessionFile, dialogId: base.dialogId, choice: ALLOW_ONCE_LABEL };
+    expect(dialogAnswerProblem(dialog, req)).toBeNull();
+    expect(dialogAnswerProblem(dialog, { ...req, choice: ALLOW_SESSION_LABEL })).toBeNull();
+    expect(dialogAnswerProblem(dialog, { ...req, choice: DENY_LABEL })).toBeNull();
+    expect(dialogAnswerProblem(dialog, { ...req, choice: "只许跑测试，不要 push" })).toBe(
+      `choice 必须是该对话框的选项原文之一：${item.options.join(" / ")}`,
+    );
+  });
+});
+
+describe("pendingDialogNotifyText（给编排者的转告：已入队 ≠ 请转发）", () => {
+  const verdict = { kind: "escalate", reason: "放权白名单为空（默认全上报）" } as const;
+  const digest = "- 会话：分页改造（01a2b3c4）\n- 对话框：ui-7-ab12cd34";
+
+  it("权限确认：明确不让编排者 ask_user 转发 / 代答，并指到右栏三个选项", () => {
+    const text = pendingDialogNotifyText({ queueType: "permission", digest, verdict, policyPath: "/p.json" });
+    expect(text).toContain("已自动放进用户审批队列（DSK-REQ-492）");
+    expect(text).toContain("不要自己拍板、也不要代为转达");
+    expect(text).toContain("Allow once / Allow this shape / Deny");
+    expect(text).toContain(`需人裁决（${verdict.reason}）`);
+    expect(text).toContain("策略文件：/p.json");
+    // 旧链路的动作指令必须消失：这两句会把用户已经在右栏做完的裁决再问一遍
+    expect(text).not.toContain("先向用户汇报并拿到明确结论");
+    expect(text).not.toContain("session_answer");
+    expect(digest).toContain("ui-7");
+    expect(text).toContain(digest);
+  });
+
+  it("提问：保持 DSK-REQ-491 的口径（不让代答、回答只能来自用户）", () => {
+    const text = pendingDialogNotifyText({ queueType: "question", digest, verdict, policyPath: "/p.json" });
+    expect(text).toContain("DSK-REQ-491");
+    expect(text).toContain("不要追问同一件事");
+    expect(text).not.toContain("先向用户汇报并拿到明确结论");
+  });
+
+  it("没入队（内存会话）：退回旧代答流程，session_answer 指令保留", () => {
+    const text = pendingDialogNotifyText({ queueType: null, digest, verdict, policyPath: "/p.json" });
+    expect(text).toContain("DSH-REQ-476");
+    expect(text).toContain("先向用户汇报并拿到明确结论（ask_user）");
+    expect(text).toContain("session_answer");
   });
 });
 

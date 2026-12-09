@@ -72,6 +72,28 @@ describe("decideApprovalItem：先在 hub 落裁决，再按 source.kind 回写"
     expect(log.notifySuper).toHaveLength(0);
   });
 
+  it("权限类（DSK-REQ-492）：点 Allow once → 选项原文逐字送达子会话，备注只留在 hub 记录", async () => {
+    const PERM = stored(SIBLING.source, {
+      type: "permission",
+      title: "⚠️ 高危命令确认（详见上方 warning）：git push origin main",
+      detail: "permission-gate: 命令命中高危规则：\n命令：git push origin main",
+      options: ["Allow once（仅本次允许）", "Allow this shape for this session（本会话放行同类命令）", "Deny（拒绝）"],
+      risk: "hard-deny",
+      choice: "Allow once（仅本次允许）",
+    });
+    const { deps, log } = rig(PERM);
+    const res = await decideApprovalItem(
+      { id: PERM.id, choice: "Allow once（仅本次允许）", note: "只推这一条", version: 1 },
+      deps,
+    );
+    expect(res.delivered).toBe(true);
+    // 逐字送达：差一个字 permission-gate 就不认（未知文本会被读成放行）
+    expect(log.answerDialog).toEqual([["/s/a.jsonl", "ui-7-ab12cd34", "Allow once（仅本次允许）"]]);
+    expect(log.steer).toHaveLength(0);
+    // 备注只记在 hub 裁决里：回写只有 choice，不让备注混进应答帧
+    expect(log.decide[0]).toMatchObject({ note: "只推这一条" });
+  });
+
   it("subagent-appeal → 往 cmdq 任务 stdin 写 extension_ui_response 应答帧", async () => {
     const { deps, log } = rig(APPEAL);
     const res = await decideApprovalItem({ id: APPEAL.id, choice: "Allow once（仅本次允许）", version: 1 }, deps);

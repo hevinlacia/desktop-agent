@@ -96,8 +96,8 @@ import {
   DENY_LABEL,
   EMPTY_POLICY,
   extractCommand,
+  isGateWarningNotice,
   isPermissionDialog,
-  isQuestionDialog,
   parseApprovalPolicy,
   summarizeDialogForAgent,
   type ApprovalPolicy,
@@ -105,7 +105,14 @@ import {
   type DialogSummary,
 } from "./approval-policy";
 import { appendApprovalAudit } from "./approval-audit";
-import { dialogAnswerProblem, permissionQueueItem, questionQueueItem } from "./dialog-approval";
+import {
+  dialogAnswerProblem,
+  dialogQueueKind,
+  pendingDialogNotifyText,
+  permissionQueueItem,
+  questionQueueItem,
+  type DialogQueueType,
+} from "./dialog-approval";
 import { scanGroupSessionDirs } from "./sessionScan";
 import { DEFAULT_SUPER_AGENT_CONFIG, SESSION_MESSAGES_PAGE } from "@shared/protocol";
 
@@ -124,9 +131,12 @@ interface PendingDialog {
   request: ExtensionUiRequestBody & { id: string };
 }
 
-/** 已替用户入审批队列的对话框（DSK-REQ-491）：dialogId → 队列条目类型。 */
-const QUEUED_DIALOG_TYPES = ["permission", "question"] as const;
-type QueuedDialogType = (typeof QUEUED_DIALOG_TYPES)[number];
+/**
+ * 权限确认前那条 warning 通知的留存时间（DSK-REQ-492）。
+ * permission-gate 先 `notify` 出规则原因与命令原文、再弹 select；两者之间只有几毫秒，但中间
+ * 可能隔着用户随手切会话，所以不按「紧邻一次调用」配对，而是按会话记最近一条、限时取用。
+ */
+const GATE_WARNING_TTL_MS = 5 * 60_000;
 
 export class AgentHost {
   private constructor(
@@ -147,11 +157,18 @@ export class AgentHost {
 
   private readonly pendingDialogs = new Map<string, PendingDialog>();
   /**
-   * 已自动入审批队列的对话框（DSK-REQ-491）：用户在会话里直答了这些对话框时，宿主要请
-   * 主进程去 hub 把对应 pending 项落成 decided。主进程找不到就静默跳过，所以宿主侧
-   * 入队后乐观标记即可，不需要等 hub 确认。
+   * 已自动入审批队列的对话框（DSK-REQ-491/492）：dialogId → 队列条目类型（`dialogQueueKind`）。
+   *
+   * 用户在会话里直答了这些对话框时，宿主要请主进程去 hub 把对应 pending 项落成 decided
+   * （置权确认也一样：亲手点了 Allow/Deny，队列里那条就不该再等人）。主进程找不到就静默跳过，
+   * 所以宿主侧入队后乐观标记即可，不需要等 hub 确认。
    */
-  private readonly queuedDialogs = new Map<string, QueuedDialogType>();
+  private readonly queuedDialogs = new Map<string, DialogQueueType>();
+  /**
+   * 每个会话最近一条 permission-gate 的 warning 通知（DSK-REQ-492）：进审批队列时当作命令原文
+   * 与规则原因写进 detail。只留最新一条，取走即删。
+   */
+  private readonly gateWarnings = new Map<string, { text: string; ts: number }>();
 
   /** DSH-REQ-476：待答对话框的「通知编排者」定时器（按 dialogId；作答即撤销）。 */
   private readonly dialogNotifyTimers = new Map<string, NodeJS.Timeout>();
@@ -2162,7 +2179,14 @@ export class AgentHost {
       // 归属必须打到发起方会话（REQ-396）：池里的**后台会话**也会产生扩展提示
       // （最典型是 auto-title 在 agent_end 里异步出标题），不打 origin 就会被标成
       // 当前会话 → 渲染层当成自己的一条通知插进对话（「已自动命名：别的话题」串台）。
-      this.emit({ type: "extensionUi", request: { kind: "notify", id: "", message, level } }, origin().id);
+      const who = origin();
+      // 权限确认的 warning（规则原因 + 命令原文）是入队条目 detail 的唯一来源（DSK-REQ-492）：
+      // 弹窗本身只带 120 字命令预览，用户要看到「为什么拦它」，靠的就是这一条。
+      const warning = message.trim();
+      if (level === "warning" && isGateWarningNotice(warning)) {
+        this.gateWarnings.set(who.id, { text: warning, ts: Date.now() });
+      }
+      this.emit({ type: "extensionUi", request: { kind: "notify", id: "", message, level } }, who.id);
     };
 
     const base = {
@@ -2427,16 +2451,11 @@ export class AgentHost {
     const summary = this.dialogSummaryOf(dialog.request);
     const policy = this.currentApprovalPolicy();
     const verdict = classifyAutoAnswer(summary, policy);
-    // 审批队列（DSH-REQ-480）：权限确认一律入队，**不受下面给编排者的节流影响**——节流防的是
-    // 刷编排者的上下文，队列是给用户看的独立列表，少一条就是少一次裁决机会。
-    // 提问类也入队（DSK-REQ-491）：兄弟会话的 ask_user 提问不再走「编排者弹窗转发」，直接进
-    // 队列（支持选项点选 + 自由文本作答）；编排者只收到「已入队」转告，不再重复追问。
-    const queued =
-      isPermissionDialog(summary)
-        ? this.enqueueDialogQueueItem(dialog, summary, verdict, superFile, "permission")
-        : isQuestionDialog(summary)
-          ? this.enqueueDialogQueueItem(dialog, summary, verdict, superFile, "question")
-          : null;
+    // 审批队列：权限确认与提问**都入队**（DSH-REQ-480 / DSK-REQ-491），且**不受下面给编排者的
+    // 节流影响**——节流防的是刷编排者的上下文，队列是给用户看的独立列表，少一条就是少一次裁决机会。
+    // 入队的对话框，编排者只收到「已入队」转告（DSK-REQ-492：权限确认不再经编排者 ask_user 转发）。
+    const queueType = dialogQueueKind(summary);
+    const queued = queueType ? this.enqueueDialogQueueItem(dialog, summary, verdict, superFile, queueType) : null;
     const now = Date.now();
     const last = this.lastDialogNotifyAt.get(superFile) ?? 0;
     if (now - last < PENDING_DIALOG_NOTIFY_COOLDOWN_MS) {
@@ -2445,34 +2464,17 @@ export class AgentHost {
       return;
     }
     const label = this.freshPoolEntry(dialog.sessionFile ?? "")?.runtime.session.sessionName ?? null;
-    const digest = summarizeDialogForAgent({
-      sessionLabel: label ?? "(未命名)",
-      sessionId: dialog.sessionId,
-      dialogId,
-      summary,
+    const text = pendingDialogNotifyText({
+      queueType: queued,
+      digest: summarizeDialogForAgent({
+        sessionLabel: label ?? "(未命名)",
+        sessionId: dialog.sessionId,
+        dialogId,
+        summary,
+      }),
+      verdict,
+      policyPath: this.approvalPolicyPath(),
     });
-    const text =
-      queued === "question"
-        ? [
-            "[super-pending-dialog] 兄弟会话有提问，已自动放进用户审批队列（DSK-REQ-491）",
-            digest,
-            "",
-            "处置（不要自己做任何动作）：",
-            "1) 不要用 ask_user 转发、不要追问同一件事、更不要 session_answer 代答（答案只能来自用户本人）；",
-            "2) 用户会在右栏「审批」里看到这条提问并作答（点选项或自由文本），作答后那个会话会自行继续；",
-            "3) 你只需要在汇报进度时提一句「该会话在等用户回答」；若用户主动问起，再把问题原文转述。",
-          ].join("\n")
-        : [
-            "[super-pending-dialog] 兄弟会话有对话框在等人处理（DSH-REQ-476）",
-            digest,
-            "",
-            "处置（不要自己拍板放行）：",
-            "1) 先向用户汇报并拿到明确结论（ask_user）；",
-            "2) 用户给了结论 → 用 session_answer(ref=<会话>, dialogId, choice=\"<选项原文>\", authorizedBy=\"user\") 转达；",
-            "3) 用户不管或要拒绝 → choice 传 Deny（拒绝）。",
-            `当前放权判定：${verdict.kind === "allow" ? "可自动放行" : `需人裁决（${verdict.reason}）`}。`,
-            `策略文件：${this.approvalPolicyPath()}（allow 为空 = 全上报）。`,
-          ].join("\n");
     this.lastDialogNotifyAt.set(superFile, now);
     try {
       await this.notifySuper(superFile, text);
@@ -2491,12 +2493,15 @@ export class AgentHost {
     await this.enqueueSibling(superFile, () => this.promptOn(rt.session, text, busy ? "followUp" : undefined));
   }
 
-  /**
-   * 把一个还挂着的权限确认交给主进程入队到 hub 审批队列（DSH-REQ-480）。
-   *
-   * 只有落盘会话入队：内存会话没有 sessionFile，队列裁决回来也定位不到对话框，入队就是一条
-   * 点了必然「回写未送达」的死项。入队结果由主进程记日志，这里发完即走、不等待。
-   */
+  /** 取走某会话最近一条 permission-gate warning（DSK-REQ-492）；取后删除，过期当没有。 */
+  private takeGateWarning(sessionId: string): string | null {
+    const hit = this.gateWarnings.get(sessionId);
+    this.gateWarnings.delete(sessionId);
+    if (!hit) return null;
+    if (Date.now() - hit.ts > GATE_WARNING_TTL_MS) return null;
+    return hit.text;
+  }
+
   /**
    * 把一个还挂着的对话框（权限确认 / 提问）交给主进程入队到 hub 审批队列（DSH-REQ-480 / DSK-REQ-491）。
    *
@@ -2510,8 +2515,8 @@ export class AgentHost {
     summary: DialogSummary,
     verdict: ApprovalVerdict,
     superFile: string,
-    type: QueuedDialogType,
-  ): QueuedDialogType | null {
+    type: DialogQueueType,
+  ): DialogQueueType | null {
     if (!dialog.sessionFile) return null;
     const groupPath =
       (this.cwdOfSessionFile(superFile) ?? this.freshPoolEntry(superFile)?.runtime.cwd ?? "").replace(/\/+$/, "") || null;
@@ -2524,6 +2529,8 @@ export class AgentHost {
             groupPath,
             summary,
             verdict,
+            // 权限确认的 warning 正文（规则原因 + 命令原文）：取走即删，避免下一条弹窗复用旧命令。
+            warningText: this.takeGateWarning(dialog.sessionId),
           })
         : questionQueueItem({
             dialogId: dialog.request.id,

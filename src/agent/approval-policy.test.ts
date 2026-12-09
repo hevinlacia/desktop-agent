@@ -7,6 +7,7 @@ import {
   DENY_LABEL,
   EMPTY_POLICY,
   extractCommand,
+  isGateWarningNotice,
   isPermissionDialog,
   isQuestionDialog,
   parseApprovalPolicy,
@@ -88,6 +89,19 @@ describe("parseApprovalPolicy", () => {
     });
     expect(policy.allow).toEqual([{ note: "(无说明)", commandPattern: "rm -rf dist" }]);
     expect(policy.deny).toEqual([{ note: "别清镜像", commandPattern: "docker prune" }]);
+  });
+});
+
+describe("isGateWarningNotice（DSK-REQ-492：哪条 notify 是权限确认的拦截说明）", () => {
+  it("permission-gate 前缀（中英文冒号、前后空白）都算", () => {
+    expect(isGateWarningNotice("permission-gate: 命令命中高危规则：\n命令：rm -rf dist")).toBe(true);
+    expect(isGateWarningNotice("  permission-gate：命令命中高危规则：")).toBe(true);
+  });
+
+  it("其它 warning / 提到 permission-gate 但不在开头——都不算（不拿别家 warning 当命令原文）", () => {
+    expect(isGateWarningNotice("auto-title 失败：模型不可用")).toBe(false);
+    expect(isGateWarningNotice("已由 permission-gate: 放行")).toBe(false);
+    expect(isGateWarningNotice("")).toBe(false);
   });
 });
 

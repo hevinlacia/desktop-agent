@@ -36,7 +36,7 @@ import {
   steerCmdqTask,
 } from "./cmdqClient";
 import { decideApprovalItem } from "./approvalRouter";
-import { listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTranscript } from "./subagentLogs";
+import { findMetaForOutputFile, listSubagentRuns, locateSubagentLog, readSubagentRun, readSubagentTranscript } from "./subagentLogs";
 import {
   fetchGitBlame,
   fetchProjectRequirements,
@@ -555,6 +555,15 @@ function createHandlers(): CommandHandlers {
       setDeployFreeze({ enabled, reason, configUrl: getConfig().panelUrl }),
     // 子 agent 运行列表（REQ-403）：队列视图里与 cmdq 任务并列。
     subagent_runs: (args) => listSubagentRuns(args ?? undefined),
+    // 嵌套标注（DSK-REQ-489）：cmdq 队列行只有 outputFile，按它精确反查 meta 的派发方。
+    subagent_meta_for_output: async ({ outputFile }) => {
+      const meta = await findMetaForOutputFile(outputFile);
+      return {
+        ok: true,
+        ...(meta?.dispatchedBy ? { dispatchedBy: meta.dispatchedBy } : {}),
+        ...(typeof meta?.dispatchDepth === "number" ? { dispatchDepth: meta.dispatchDepth } : {}),
+      };
+    },
     // 子 agent 对话（REQ-397/403）：subagent 子进程没有 session 文件，只能读它的 stdout JSONL。
     subagent_open: async ({ agent, startedAtMs, logPath }) => {
       if (logPath) {

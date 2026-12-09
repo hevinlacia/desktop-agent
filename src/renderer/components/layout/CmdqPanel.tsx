@@ -236,7 +236,7 @@ function SubagentRow({ run }: { run: SubagentRunInfo }) {
       data-subagent-run={run.state}
       data-subagent-log={run.stdoutPath}
       data-subagent-cwd={run.cwd ?? ""}
-      title={`${run.agent}\n${run.task.slice(0, 400)}`}
+      title={`${run.agent}${run.dispatchedBy ? ` nested←${run.dispatchedBy}` : ""}\n${run.task.slice(0, 400)}${run.dispatchedBy ? "\n（嵌套派发：句柄在派发方子 agent 进程里，只能看不能操作）" : ""}`}
       onClick={() =>
         void openSubagentView({
           toolCallId: run.id,
@@ -261,6 +261,7 @@ function SubagentRow({ run }: { run: SubagentRunInfo }) {
     >
       <span className={cn("size-1.5 shrink-0 rounded-full", style.dot)} />
       <span className="shrink-0 text-accent">{run.agent}</span>
+      {run.dispatchedBy && <NestedBadge dispatcher={run.dispatchedBy} depth={run.dispatchDepth} />}
       {run.model && (
         <span
           className="shrink-0 text-[9.5px] text-ink-muted/50"
@@ -274,6 +275,55 @@ function SubagentRow({ run }: { run: SubagentRunInfo }) {
       <span className="shrink-0 text-[9.5px] tabular-nums text-ink-muted/60">{elapsed}</span>
     </div>
   );
+}
+
+/**
+ * 嵌套派发徽标（DSK-REQ-489）：这条运行是某个 subagent 再派出来的（如 worker → explorer）。
+ * 嵌套本地运行的 steer/collect 句柄在派发方子 agent 进程里，主 agent 只能看不能操作，
+ * 徽标就是要把这一点显性化，避免误以为能在队列里直接干预。
+ */
+function NestedBadge({ dispatcher, depth }: { dispatcher: string; depth?: number }) {
+  return (
+    <span
+      data-subagent-nested={dispatcher}
+      title={`嵌套派发：由 ${dispatcher} 再派出的 subagent${depth != null ? `（第 ${depth + 1} 层）` : ""}；steer/collect 句柄在派发方子 agent 进程里，只能看不能操作`}
+      className="shrink-0 rounded border border-amber-400/30 bg-amber-400/10 px-1 text-[9px] leading-4 text-amber-300"
+    >
+      nested←{dispatcher}
+    </span>
+  );
+}
+
+/** cmdq 队列行的嵌套徽标：任务体只有 outputFile，按它反查 meta（懒查 + 模块级缓存）。 */
+const nestedMetaCache = new Map<string, { dispatcher: string; depth?: number } | null>();
+
+function CmdqNestedBadge({ outputFile }: { outputFile: string }) {
+  const [info, setInfo] = useState<{ dispatcher: string; depth?: number } | null | undefined>(
+    () => nestedMetaCache.get(outputFile),
+  );
+  useEffect(() => {
+    const cached = nestedMetaCache.get(outputFile);
+    if (cached !== undefined) {
+      setInfo(cached);
+      return;
+    }
+    let alive = true;
+    void agentClient
+      .subagentMetaForOutput(outputFile)
+      .then((res) => {
+        const value = res.dispatchedBy ? { dispatcher: res.dispatchedBy, depth: res.dispatchDepth } : null;
+        nestedMetaCache.set(outputFile, value);
+        if (alive) setInfo(value);
+      })
+      .catch(() => {
+        /* 查不到就不显示徽标 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [outputFile]);
+  if (!info) return null;
+  return <NestedBadge dispatcher={info.dispatcher} depth={info.depth} />;
 }
 
 function Section({ label, children }: { label: string; children: React.ReactNode }) {
@@ -358,6 +408,7 @@ function TaskRow({
               <Bot size={10} className="mr-1 inline shrink-0 text-accent" />
               <span className="text-ink">{subagentAgent}</span>
               <span className="ml-1 text-ink-muted/70">{firstLine(task.command).includes("rpc-start") ? "子 agent 任务" : ""}</span>
+              {task.outputFile && <CmdqNestedBadge outputFile={task.outputFile} />}
             </>
           ) : (
             title

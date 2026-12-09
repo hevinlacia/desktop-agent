@@ -35,6 +35,10 @@ export interface SubagentLogMeta {
   dispatch?: string;
   cmdqTaskId?: string;
   outputFile?: string;
+  /** DSK-REQ-489：派发方身份。非空 = 嵌套派发（subagent 进程再派发的运行）。 */
+  dispatchedBy?: string;
+  dispatchDepth?: number;
+  rootSessionId?: string;
 }
 
 export interface SubagentLogMatch {
@@ -195,11 +199,13 @@ async function readTail(file: string, bytes: number): Promise<{ text: string; si
 export async function listSubagentRuns(opts?: {
   hours?: number;
   limit?: number;
+  /** 测试注入：日志根目录（缺省 = 真实 subagent-logs）。 */
+  root?: string;
 }): Promise<{ ok: boolean; runs: SubagentRunInfo[]; error?: string }> {
   const hours = Math.min(Math.max(opts?.hours ?? 24, 1), 24 * 14);
   const limit = Math.min(Math.max(opts?.limit ?? 20, 1), 100);
   const now = Date.now();
-  const root = subagentLogRoot();
+  const root = opts?.root ?? subagentLogRoot();
   const runs: SubagentRunInfo[] = [];
   for (const day of dayDirs(now)) {
     for (const metaPath of await metaFilesIn(path.join(root, day))) {
@@ -223,6 +229,10 @@ export async function listSubagentRuns(opts?: {
         ...(meta.model ? { model: meta.model } : {}),
         task: meta.task ?? "",
         ...(meta.cwd ? { cwd: meta.cwd } : {}),
+        // 嵌套标注只在嵌套派发时带（dispatchedBy 非空）；顶层运行保持无字段
+        ...(meta.dispatchedBy
+          ? { dispatchedBy: meta.dispatchedBy, ...(typeof meta.dispatchDepth === "number" ? { dispatchDepth: meta.dispatchDepth } : {}) }
+          : {}),
         startedAtMs,
         state,
         stdoutPath,

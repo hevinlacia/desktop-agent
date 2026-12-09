@@ -89,7 +89,10 @@ export function isPermissionDialog(summary: DialogSummary): boolean {
  */
 export function isQuestionDialog(summary: DialogSummary): boolean {
   if (isPermissionDialog(summary)) return false;
-  return summary.kind === "select" || summary.kind === "input" || summary.kind === "editor";
+  // batch（DSK-REQ-495）：批量提问与单问同走审批队列（收起/稍后答的持久层）。
+  return (
+    summary.kind === "select" || summary.kind === "input" || summary.kind === "editor" || summary.kind === "batch"
+  );
 }
 
 /**

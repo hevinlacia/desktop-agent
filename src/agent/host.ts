@@ -19,6 +19,8 @@
  * 只匹配前缀，扩展后面可以写自己的措辞。
  */
 const CUSTOM_ANSWER_PATTERN = /^(?:✏️?\s*)?(?:其他|自定义)[（(].*[)）]$/;
+// 批量提问（DSK-REQ-495）：ask_user 扩展的 marker 式 select，解包见 ask-batch.ts。
+import { parseAskBatch } from "../shared/ask-batch";
 
 /**
  * 跨会话待答提示（DSH-REQ-476）：延迟多久才告知编排者。
@@ -2138,6 +2140,26 @@ export class AgentHost {
     // 「自定义回答」入口（REQ-412）：扩展按约定把这一项追加到 options 末尾。
     // TUI 里它就是普通可点项；桌面端由宿主摘出来交给渲染层的**内联输入框**，一步作答。
     const select = (title: string, options: string[], opts?: DialogOptions) => {
+      // 批量提问（DSK-REQ-495）：marker 式 select 解包成分页弹窗（上背景 / 下逐题作答，
+      // 整包提交）；解析失败回落普通 select，不因 payload 问题炸掉提问链路。
+      const batch = parseAskBatch(title);
+      if (batch) {
+        const message = [batch.background, ...batch.questions.map((q, i) => `${i + 1}. ${q.question}`)]
+          .filter(Boolean)
+          .join("\n");
+        return this.ask(
+          {
+            kind: "batch",
+            title: batch.title,
+            message,
+            ...(batch.background ? { background: batch.background } : {}),
+            questions: batch.questions,
+          },
+          opts,
+          (r) => (r?.kind === "batch" ? r.value : undefined),
+          origin(),
+        );
+      }
       const customIndex = options.findIndex((o) => CUSTOM_ANSWER_PATTERN.test(o));
       const customLabel = customIndex >= 0 ? options[customIndex] : undefined;
       const preset = customIndex >= 0 ? options.filter((_, i) => i !== customIndex) : options;
@@ -2292,6 +2314,8 @@ export class AgentHost {
       case "select":
       case "input":
       case "editor":
+        return response.value.trim() || null;
+      case "batch":
         return response.value.trim() || null;
       case "confirm":
         return response.confirmed ? "确认" : "取消";
@@ -2626,6 +2650,8 @@ export class AgentHost {
     switch (request.kind) {
       case "select":
         return { kind: "select", id: request.id, value: choice };
+      case "batch":
+        return { kind: "batch", id: request.id, value: choice };
       case "confirm":
         return { kind: "confirm", id: request.id, confirmed: choice !== DENY_LABEL && !/^(deny|拒绝|no)$/i.test(choice.trim()) };
       case "input":

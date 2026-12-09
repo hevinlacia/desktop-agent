@@ -175,6 +175,24 @@ export type ExtensionUiRequest =
       timeout?: number;
       customLabel?: string;
     }
+  /**
+   * 批量提问（DSK-REQ-495）：ask_user 扩展把 background+questions 打包进 select 的 title
+   * （marker JSON），宿主解包成 batch 对话框交给渲染层分页弹窗（上背景 / 下逐题作答）。
+   * `message` = background + 逐题清单的纯文本（审批队列/审计展示用）。
+   */
+  | {
+      kind: "batch";
+      id: string;
+      title: string;
+      message: string;
+      background?: string;
+      questions: Array<{
+        question: string;
+        options: string[];
+        allowCustom?: boolean;
+        allowSkip?: boolean;
+      }>;
+    }
   | { kind: "confirm"; id: string; title: string; message: string; timeout?: number }
   | { kind: "input"; id: string; title: string; placeholder?: string }
   | { kind: "editor"; id: string; title: string; prefill?: string }
@@ -182,6 +200,8 @@ export type ExtensionUiRequest =
 
 export type ExtensionUiResponse =
   | { kind: "select"; id: string; value: string }
+  /** batch 的 value = JSON 字符串 {answers:[{question,answer}]}（渲染层弹窗整包提交）。 */
+  | { kind: "batch"; id: string; value: string }
   | { kind: "confirm"; id: string; confirmed: boolean }
   | { kind: "input"; id: string; value: string }
   | { kind: "editor"; id: string; value: string }

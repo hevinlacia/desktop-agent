@@ -161,6 +161,18 @@ export const agentClient = {
   requirementStatusFlow: (reqId: string) => call("panel_req_status_flow", { reqId }),
   /** 需求分支名（DSH-REQ-482）：round1 登记分支 + hub 计算的公司规范分支，纯读。 */
   requirementBranchNames: (reqId: string) => call("panel_req_branch_names", { reqId }),
+  /** 需求关联名单（DSK-REQ-494）：产品/测试下拉选项（hub config；未配置 = 空数组）。 */
+  panelReqRoster: () => call("panel_req_roster", null),
+  /**
+   * 写选中需求的关联产品/测试（DSK-REQ-494）：product/tester 传空串 = 清空（「无」）。
+   * 失败抛错，调用方回滚下拉并提示。
+   */
+  setRequirementProductTester: (args: {
+    reqId: string;
+    project?: string | null;
+    product?: string;
+    tester?: string;
+  }) => call("panel_req_set_product_tester", args),
   setRequirementStatus: (reqId: string, status: string, note?: string) =>
     call("panel_req_set_status", { reqId, status, note }),
   /**

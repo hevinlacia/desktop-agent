@@ -588,6 +588,12 @@ export interface PanelRequirement {
     title?: string | null;
   } | null;
   /**
+   * 关联产品 / 关联测试（REQ-292 meta 字段，邮箱可逗号分隔多个）：
+   * 右侧需求栏「产品/测试」下拉的当前值（DSK-REQ-494）；未设置为缺省。
+   */
+  product?: string;
+  tester?: string;
+  /**
    * 「亲自控制」（DSH-REQ-481）：用户单独开了 session 亲自推进这条需求，编排者不要介入。
    * 只有 auto 来源的标记会在所依据的会话关闭时自动解除。
    */
@@ -595,6 +601,23 @@ export interface PanelRequirement {
   userDrivenSource?: UserDrivenSource;
   /** 自动标记所依据的会话 id；该会话关闭时宿主自动解除标记。 */
   userDrivenSessionId?: string;
+}
+
+/** 需求关联名单条目（DSK-REQ-494）：hub config productRoster/testerRoster 的元素。 */
+export interface PanelRosterEntry {
+  /** 展示名（后端归一化时空名回落邮箱）。 */
+  name: string;
+  /** 邮箱（写入需求 meta 的值）。 */
+  email: string;
+}
+
+/** 需求关联名单（DSK-REQ-494）：GET /api/config 的 productRoster/testerRoster。 */
+export interface PanelRoster {
+  ok: boolean;
+  hubUrl: string;
+  productRoster: PanelRosterEntry[];
+  testerRoster: PanelRosterEntry[];
+  error?: string;
 }
 
 /** 当前会话绑定的需求集合。 */

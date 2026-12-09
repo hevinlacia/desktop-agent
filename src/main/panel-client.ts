@@ -22,6 +22,8 @@ import type {
   ApprovalQueueItem,
   PanelRequirementBranchNames,
   PanelRequirementRepoRef,
+  PanelRoster,
+  PanelRosterEntry,
   UserDrivenSource,
 } from "../shared/protocol";
 import { matchProjectForPath } from "../shared/projectMatch";
@@ -121,6 +123,9 @@ interface RequirementPayload {
     userDrivenSource?: unknown;
     userDrivenSessionId?: unknown;
     ones?: string | null;
+    /** 关联产品/测试（DSK-REQ-494）：hub 需求详情 JSON 自带，meta 邮箱可逗号分隔。 */
+    product?: string | null;
+    tester?: string | null;
     onesRef?: {
       raw?: string;
       url?: string | null;
@@ -183,6 +188,9 @@ export function summarize(
       ...(asString(req.category) ? { category: asString(req.category)! } : {}),
       ...(typeof req.updatedAt === "number" ? { updatedAt: req.updatedAt } : {}),
       ...(asString(req.ones) ? { ones: asString(req.ones)! } : {}),
+      // 关联产品/测试（DSK-REQ-494）：右侧需求栏「产品/测试」下拉的当前值。
+      ...(asString(req.product) ? { product: asString(req.product)! } : {}),
+      ...(asString(req.tester) ? { tester: asString(req.tester)! } : {}),
       ...(onesRaw
         ? {
             onesRef: {
@@ -264,6 +272,96 @@ export async function fetchSessionRequirements(opts: {
     }
   }
   return { ok: false, hubUrl: lastUrl, requirements: [], error: `Agent Panel 不可达（${lastError}）` };
+}
+
+// ---- 需求关联产品/测试（DSK-REQ-494）：名单读 + meta 写 ----------------
+
+/**
+ * 读需求关联名单（hub config 的 productRoster/testerRoster，设置页维护）。
+ * 未配置 = 空数组（下拉只剩「无」），不视为错误。
+ */
+export async function fetchRequirementRoster(opts: {
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<PanelRoster> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const payload = await fetchJson(`${hubUrl}/api/config`, timeoutMs);
+      const cfg = isRecord(payload) ? payload : {};
+      const readRoster = (key: string): PanelRosterEntry[] => {
+        const raw = Array.isArray(cfg[key]) ? cfg[key] : [];
+        return raw
+          .filter((e): e is Record<string, unknown> => isRecord(e))
+          .map((e) => ({ name: (asString(e.name) ?? "").trim(), email: (asString(e.email) ?? "").trim() }))
+          .filter((e) => e.email);
+      };
+      return {
+        ok: true,
+        hubUrl,
+        productRoster: readRoster("productRoster"),
+        testerRoster: readRoster("testerRoster"),
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return {
+    ok: false,
+    hubUrl: candidates[0] ?? "",
+    productRoster: [],
+    testerRoster: [],
+    error: lastError,
+  };
+}
+
+/**
+ * 写选中需求的关联产品/测试（PATCH /api/requirement，REQ-385 meta 标量字段；
+ * 空串 = 清空，即「无」）。失败抛错原样透传给渲染层提示。
+ */
+export async function setRequirementProductTester(opts: {
+  reqId: string;
+  /** 期望项目归属（可选消歧声明，同号跨项目重复时不误伤他条）。 */
+  project?: string | null;
+  /** undefined = 不动该字段；空串 = 清空。 */
+  product?: string;
+  tester?: string;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; hubUrl: string; error?: string }> {
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  const body: Record<string, unknown> = { reqId: opts.reqId };
+  if (opts.project) body.expectProject = opts.project;
+  if (opts.product !== undefined) body.product = opts.product;
+  if (opts.tester !== undefined) body.tester = opts.tester;
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const res = await hubFetch(`${hubUrl}/api/requirement`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        return { ok: false, hubUrl, error: `HTTP ${res.status} ${text.slice(0, 200)}` };
+      }
+      return { ok: true, hubUrl };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: candidates[0] ?? "", error: lastError };
 }
 
 // ---- 发版冻结（REQ-410：标题栏直接看/切 Panel 的发版状态） ----------------
@@ -591,6 +689,9 @@ interface RequirementListItem {
   onesRef?: NonNullable<RequirementPayload["requirement"]>["onesRef"];
   isSubReq?: boolean;
   deleted?: boolean;
+  /** 关联产品/测试（DSK-REQ-494）：列表接口全量 JSON 自带。 */
+  product?: string | null;
+  tester?: string | null;
   userDriven?: unknown;
   userDrivenSource?: unknown;
   userDrivenSessionId?: unknown;
@@ -657,6 +758,8 @@ export function summarizeListItems(
       ...(asString(req.category) ? { category: asString(req.category)! } : {}),
       ...(typeof req.updatedAt === "number" ? { updatedAt: req.updatedAt } : {}),
       ...(asString(req.ones) ? { ones: asString(req.ones)! } : {}),
+      ...(asString(req.product) ? { product: asString(req.product)! } : {}),
+      ...(asString(req.tester) ? { tester: asString(req.tester)! } : {}),
       ...(onesRaw
         ? {
             onesRef: {

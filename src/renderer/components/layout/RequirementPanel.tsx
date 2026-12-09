@@ -11,6 +11,7 @@ import {
   Rocket,
 } from "lucide-react";
 import type {
+  PanelRosterEntry,
   HubTrafficSummary,
   PanelProjectRequirementBundle,
   PanelRequirement,
@@ -716,6 +717,10 @@ export function RequirementPanel() {
           )}
           {/* 右下角：当前选中需求的关键信息（REQ-386，目前只有 ONES 编号，后续可扩展） */}
           {selectedReq && <SelectedReqFooter req={selectedReq} />}
+          {/* 关联产品/测试下拉（DSK-REQ-494）：针对当前选中需求，选项名单在 hub 设置页维护 */}
+          {selectedReq && hubUrl && (
+            <ProductTesterPicker req={selectedReq} onSaved={() => void reload({ silent: true })} />
+          )}
         </>
       )}
       {hubUrl && (
@@ -943,6 +948,131 @@ function SelectedReqActions({
           跳转
         </a>
       )}
+    </div>
+  );
+}
+
+/**
+ * 需求关联产品/测试下拉行（DSK-REQ-494）：针对当前选中需求，一行两个下拉。
+ *
+ * - 选项 = hub config 的 productRoster/testerRoster（设置页「需求关联名单」维护）+「无」；
+ *   名单未配置（空）时只剩「无」，等于只提供清空能力；
+ * - 当前值不在名单（如历史上手填的多个邮箱）时追加一条「名单外」只读项保显示；
+ * - 选择即写 PATCH /api/requirement（product/tester 标量，空串 = 清空即「无」），
+ *   失败抛错经 pushNotice 提示、reload 回读真值回滚显示。
+ */
+let rosterCache: { at: number; product: PanelRosterEntry[]; tester: PanelRosterEntry[] } | null = null;
+const ROSTER_TTL_MS = 5 * 60 * 1000;
+
+function ProductTesterPicker({
+  req,
+  onSaved,
+}: {
+  req: PanelRequirement;
+  onSaved: () => void;
+}) {
+  const [roster, setRoster] = useState<{
+    product: PanelRosterEntry[];
+    tester: PanelRosterEntry[];
+  } | null>(() =>
+    rosterCache && Date.now() - rosterCache.at < ROSTER_TTL_MS
+      ? { product: rosterCache.product, tester: rosterCache.tester }
+      : null,
+  );
+  const [saving, setSaving] = useState<"product" | "tester" | null>(null);
+
+  useEffect(() => {
+    if (roster) return;
+    let cancelled = false;
+    void agentClient.panelReqRoster().then(
+      (r) => {
+        if (cancelled) return;
+        rosterCache = { at: Date.now(), product: r.productRoster, tester: r.testerRoster };
+        setRoster({ product: r.productRoster, tester: r.testerRoster });
+      },
+      () => {
+        if (!cancelled) setRoster({ product: [], tester: [] });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [roster]);
+
+  const write = async (field: "product" | "tester", value: string) => {
+    const current = field === "product" ? req.product : req.tester;
+    if (value === (current ?? "")) return;
+    setSaving(field);
+    try {
+      await agentClient.setRequirementProductTester({
+        reqId: req.id,
+        project: req.project ?? null,
+        ...(field === "product" ? { product: value } : { tester: value }),
+      });
+      useAgentStore
+        .getState()
+        .pushNotice(`${req.id} 关联${field === "product" ? "产品" : "测试"}已更新`);
+      onSaved();
+    } catch (err) {
+      useAgentStore
+        .getState()
+        .pushNotice(
+          `写入关联${field === "product" ? "产品" : "测试"}失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      onSaved(); // 回读真值，回滚下拉显示
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const optionsFor = (value: string | undefined, entries: PanelRosterEntry[]) => {
+    const opts = entries.map((e) => ({
+      value: e.email,
+      label: e.name && e.name !== e.email ? `${e.name}（${e.email}）` : e.email,
+    }));
+    // 名单外当前值（历史手填/多邮箱）：追加只读显示项，选它 = no-op 不误清
+    if (value && !opts.some((o) => o.value === value)) {
+      opts.unshift({ value, label: `名单外：${value}` });
+    }
+    return opts;
+  };
+
+  const renderPicker = (field: "product" | "tester") => {
+    const label = field === "product" ? "产品" : "测试";
+    const value = field === "product" ? req.product : req.tester;
+    const entries = roster?.[field] ?? [];
+    return (
+      <select
+        data-role={`req-${field}-picker`}
+        title={
+          roster
+            ? `关联${label}（选项名单在 hub 设置页「需求关联名单」维护；选「无」清空）`
+            : "名单加载中…"
+        }
+        disabled={saving !== null}
+        value={value ?? ""}
+        onChange={(e) => void write(field, e.target.value)}
+        className="min-w-0 flex-1 truncate rounded border border-border-subtle bg-surface-sunken/50 px-1 py-0.5 text-[10px] leading-none text-ink-muted transition hover:text-ink disabled:opacity-50"
+      >
+        <option value="">{saving === field ? "保存中…" : "无"}</option>
+        {optionsFor(value, entries).map((o) => (
+          <option key={`${o.value}-${o.label}`} value={o.value} title={o.label}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    );
+  };
+
+  return (
+    <div
+      data-role="req-product-tester-row"
+      className="flex items-center gap-1 border-t border-border-subtle px-2 py-1 text-[10px] leading-none"
+    >
+      <span className="shrink-0 text-ink-muted/60">产品</span>
+      {renderPicker("product")}
+      <span className="shrink-0 text-ink-muted/60">测试</span>
+      {renderPicker("tester")}
     </div>
   );
 }

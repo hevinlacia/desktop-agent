@@ -1,0 +1,45 @@
+src/main/agentProcess.ts
+  f9bd8672bbf156bf 23,381-388
+src/renderer/services/agentClient.ts
+  f9bd8672bbf156bf 133-137
+src/shared/desktopCommands.ts
+  f9bd8672bbf156bf 13-14,25-29
+src/agent/host.ts
+  f9bd8672bbf156bf 57,924-925,1974-1997
+src/renderer/stores/useAgentStore.ts
+  f9bd8672bbf156bf 170,764-774,779-783,787,915-916,930,932-936,938-962,965-990
+src/agent/mapping.test.ts
+  f9bd8672bbf156bf 115-125
+src/shared/agentIpc.ts
+  f9bd8672bbf156bf 16,85-89,135-136
+src/shared/bridge.ts
+  f9bd8672bbf156bf 28,95,97-98,202-207
+src/shared/protocol.ts
+  f9bd8672bbf156bf 45-53,311-323
+src/main/index.ts
+  f9bd8672bbf156bf 435,437
+src/agent/mapping.ts
+  f9bd8672bbf156bf 78-89
+src/shared/desktopCommands.test.ts
+  f9bd8672bbf156bf 11-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "54a94af2917a331488baa7f2368ab08aa5dd4c98",
+  "prompts": {
+    "f9bd8672bbf156bf": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25966-48d4-7553-8509-181bbdc30ba1",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 210,
+      "total_deletions": 40,
+      "accepted_lines": 204,
+      "overriden_lines": 0
+    }
+  }
+}

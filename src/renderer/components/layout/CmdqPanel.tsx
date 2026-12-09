@@ -14,7 +14,7 @@ import { useAgentStore } from "@/stores/useAgentStore";
 import type { CmdqListResult, CmdqTaskInfo, SubagentRunInfo } from "@shared/protocol";
 import { shortModelName } from "@shared/subagent";
 import { cn } from "@/lib/utils";
-import { runningSubagentCount, visibleSubagentRuns } from "@/lib/subagentRuns";
+import { runningSubagentCount, visibleSubagentRuns, type AttributedSubagentRun } from "@/lib/subagentRuns";
 
 /** 轮询间隔：队列是"看进展"的场景，3s 够用且开销小。 */
 const POLL_MS = 3000;
@@ -103,10 +103,10 @@ export function CmdqPanel() {
   const runningCount = all.filter((t) => t.state === "running" || t.state === "queued").length;
   /** 不属于当前会话的任务数（本会话为空时提示去哪看）。 */
   const otherTasks = all.filter((t) => t.sessionId !== sessionId).length;
-  // 子 agent 日志里没有 sessionId（扩展只写 agent/task/cwd），只能按 cwd 近似归属：
-  // 「本会话」筛选下只展示同目录的（subagent 继承发起方 cwd），并在标题上标明口径，
-  // 避免把别的会话跑的子 agent 误当成这个会话提交的。
-  const subagentRuns = visibleSubagentRuns(runs, filter, sessionCwd);
+  // 子 agent 归属（DSK-REQ-490）：meta 带 rootSessionId 的运行按会话 id 精确归属，
+  // 旧 meta（无 rootSessionId）才回落 cwd 近似并标记成 "cwd-fallback"（行上标注「按目录近似」）。
+  const subagentRuns = visibleSubagentRuns(runs, { scope: filter, sessionId, cwd: sessionCwd });
+  const approximateSubagentCount = subagentRuns.filter((r) => r.attribution === "cwd-fallback").length;
   const runningTotal = runningCount + runningSubagentCount(subagentRuns);
 
   return (
@@ -119,7 +119,7 @@ export function CmdqPanel() {
           本会话 {all.filter((t) => t.sessionId === sessionId).length}
         </FilterChip>
         {runningTotal > 0 && (
-          <span className="ml-auto flex items-center gap-1 text-ink-muted/70" title={filter === "session" ? "本会话口径：cmdq 任务按 sessionId，子 agent 按同目录近似" : undefined}>
+          <span className="ml-auto flex items-center gap-1 text-ink-muted/70" title={filter === "session" ? "本会话口径：cmdq 任务按 sessionId，子 agent 按 rootSessionId（旧 meta 按同目录近似，标记「按目录≈」）" : undefined}>
             <Loader2 size={9} className="animate-spin" />
             {runningTotal} 在跑
           </span>
@@ -161,7 +161,7 @@ export function CmdqPanel() {
 
         {subagentRuns.length > 0 && (
           <Section
-            label={`子 agent ${subagentRuns.length}${filter === "session" ? "（同目录近似）" : ""}`}
+            label={`子 agent ${subagentRuns.length}${filter === "session" ? (approximateSubagentCount > 0 ? `（${approximateSubagentCount} 条按目录近似）` : "（按会话归属）") : ""}`}
           >
             {subagentRuns.map((run) => (
               <SubagentRow key={run.id} run={run} />
@@ -220,7 +220,7 @@ export function CmdqPanel() {
  * 子 agent 运行行（REQ-403）：点开 = 它的完整对话（REQ-397 的视图，按 logPath 直连）。
  * 这是"多 subagent 异步派发"的可观测入口：谁在跑、跑多久、点了能看内容。
  */
-function SubagentRow({ run }: { run: SubagentRunInfo }) {
+function SubagentRow({ run }: { run: AttributedSubagentRun }) {
   const openSubagentView = useAgentStore((s) => s.openSubagentView);
   const style =
     run.state === "running"
@@ -235,6 +235,7 @@ function SubagentRow({ run }: { run: SubagentRunInfo }) {
       tabIndex={0}
       data-subagent-run={run.state}
       data-subagent-log={run.stdoutPath}
+      data-subagent-attribution={run.attribution}
       data-subagent-cwd={run.cwd ?? ""}
       title={`${run.agent}${run.dispatchedBy ? ` nested←${run.dispatchedBy}` : ""}\n${run.task.slice(0, 400)}${run.dispatchedBy ? "\n（嵌套派发：句柄在派发方子 agent 进程里，只能看不能操作）" : ""}`}
       onClick={() =>
@@ -262,6 +263,14 @@ function SubagentRow({ run }: { run: SubagentRunInfo }) {
       <span className={cn("size-1.5 shrink-0 rounded-full", style.dot)} />
       <span className="shrink-0 text-accent">{run.agent}</span>
       {run.dispatchedBy && <NestedBadge dispatcher={run.dispatchedBy} depth={run.dispatchDepth} />}
+      {run.attribution === "cwd-fallback" && (
+        <span
+          className="shrink-0 text-[9.5px] text-ink-muted/40"
+          title="这条运行没有 rootSessionId（旧版扩展落的 meta），只能按同目录近似归属"
+        >
+          按目录≈
+        </span>
+      )}
       {run.model && (
         <span
           className="shrink-0 text-[9.5px] text-ink-muted/50"

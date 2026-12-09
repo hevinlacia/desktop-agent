@@ -233,6 +233,10 @@ export async function listSubagentRuns(opts?: {
         ...(meta.dispatchedBy
           ? { dispatchedBy: meta.dispatchedBy, ...(typeof meta.dispatchDepth === "number" ? { dispatchDepth: meta.dispatchDepth } : {}) }
           : {}),
+        // DSK-REQ-490：根会话 id 透传给渲染层做精确归属（旧 meta 没有这个字段就不带，回落 cwd 近似）
+        ...(typeof meta.rootSessionId === "string" && meta.rootSessionId.trim()
+          ? { rootSessionId: meta.rootSessionId.trim() }
+          : {}),
         startedAtMs,
         state,
         stdoutPath,

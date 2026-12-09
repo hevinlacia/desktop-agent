@@ -677,6 +677,11 @@ export interface SubagentRunInfo {
   /** DSK-REQ-489：派发方身份（meta.json 还原）。非空 = 嵌套派发（subagent 再派发的 subagent）。 */
   dispatchedBy?: string;
   dispatchDepth?: number;
+  /**
+   * DSK-REQ-489 落的根会话 id（嵌套链最外层；顶层派发 = 派发方自己的会话）。
+   * DSK-REQ-490：队列面板「本会话」按它精确归属；旧 meta 没有该字段，才回落 cwd 近似。
+   */
+  rootSessionId?: string;
   stdoutPath: string;
   /** 日志文件大小，用来判断"还在写"。 */
   sizeBytes?: number;

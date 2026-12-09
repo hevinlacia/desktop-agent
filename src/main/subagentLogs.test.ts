@@ -100,11 +100,15 @@ describe("嵌套派发标注（DSK-REQ-489）", () => {
       const nestedRun = byId.get("stamp-111-worker-xxxxxx");
       expect(nestedRun?.dispatchedBy).toBe("worker");
       expect(nestedRun?.dispatchDepth).toBe(1);
+      // DSK-REQ-490：根会话 id 透传给渲染层做精确归属
+      expect(nestedRun?.rootSessionId).toBe("root-session-1");
       expect(nestedRun?.state).toBe("done");
       // 顶层运行不带嵌套字段
       const directRun = byId.get("stamp-222-main-yyyyyy");
       expect(directRun?.dispatchedBy).toBeUndefined();
       expect(directRun?.dispatchDepth).toBeUndefined();
+      // 旧 meta（`dispatchedBy: null` 的 489 前口径）无 rootSessionId，渲染层据此回落 cwd
+      expect(directRun?.rootSessionId).toBeUndefined();
       // cmdq 派发不进本地列表
       expect(byId.has("stamp-333-worker-zzzzzz")).toBe(false);
     } finally {

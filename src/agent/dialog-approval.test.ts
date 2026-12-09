@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dialogAnswerProblem, permissionQueueItem } from "./dialog-approval";
+import { dialogAnswerProblem, permissionQueueItem, questionQueueItem } from "./dialog-approval";
 import {
   ALLOW_ONCE_LABEL,
   ALLOW_SESSION_LABEL,
@@ -126,5 +126,76 @@ describe("dialogAnswerProblem（队列裁决能否代答这个对话框）", () 
     expect(
       dialogAnswerProblem({ sessionFile: base.sessionFile, request: { kind: "confirm" } }, { ...req, choice: "是" }),
     ).toBeNull();
+  });
+
+  it("question 条目放行自由文本（DSK-REQ-491）：答案本来就是用户的一句话", () => {
+    const askDialog = {
+      sessionFile: base.sessionFile,
+      request: { kind: "select", options: ["方案 A", "方案 B"], customLabel: "自定义回答" },
+      queueType: "question",
+    };
+    expect(dialogAnswerProblem(askDialog, { ...req, choice: "我觉得方案 A，但先跑个测试确认" })).toBeNull();
+    // 选项原文也照常可答
+    expect(dialogAnswerProblem(askDialog, { ...req, choice: "方案 B" })).toBeNull();
+    // 非空校验仍在
+    expect(dialogAnswerProblem(askDialog, { ...req, choice: "  " })).toBe("choice 不能为空");
+  });
+
+  it("带 customLabel 的 select 即使没标记 queueType 也放行自由文本（REQ-412 自定义回答）", () => {
+    const custom = {
+      sessionFile: base.sessionFile,
+      request: { kind: "select", options: ["方案 A"], customLabel: "自定义回答" },
+    };
+    expect(dialogAnswerProblem(custom, { ...req, choice: "两个都不要，重新出方案" })).toBeNull();
+  });
+
+  it("无 customLabel 的 select（权限确认）不因 queueType 缺席而放宽，也不会被 question 之外的类型误放宽", () => {
+    expect(dialogAnswerProblem(dialog, { ...req, choice: "随便说说" })).toBe(
+      `choice 必须是该对话框的选项原文之一：${PERMISSION.options.join(" / ")}`,
+    );
+    const strict = { ...dialog, queueType: "permission" };
+    expect(dialogAnswerProblem(strict, { ...req, choice: "随便说说" })).toBe(
+      `choice 必须是该对话框的选项原文之一：${PERMISSION.options.join(" / ")}`,
+    );
+  });
+});
+
+describe("questionQueueItem（提问 → 审批队列待决项，DSK-REQ-491）", () => {
+  it("来源指回那个对话框；type=question；risk 不设；选项/说明原样带上", () => {
+    const summary = {
+      kind: "select",
+      title: "用哪个方案实现分页？",
+      message: "A=offset 翻页，B=cursor 翻页",
+      options: ["方案 A", "方案 B"],
+      customLabel: "自定义回答",
+    };
+    const item = questionQueueItem({ ...base, summary });
+    expect(item).toMatchObject({
+      id: "",
+      source: {
+        kind: "sibling-dialog",
+        sessionFile: base.sessionFile,
+        sessionId: base.sessionId,
+        dialogId: base.dialogId,
+        groupPath: base.groupPath,
+      },
+      type: "question",
+      title: "用哪个方案实现分页？",
+      detail: "A=offset 翻页，B=cursor 翻页",
+      options: ["方案 A", "方案 B"],
+      status: "pending",
+      createdAt: 1_000_000,
+      expiresAt: 1_000_000 + 24 * 3_600_000,
+      version: 1,
+    });
+    expect(item.risk).toBeUndefined();
+  });
+
+  it("没有说明时 detail 退回标题；无选项时 options 为空数组（渲染层给自由文本框）", () => {
+    const summary = { kind: "input", title: "发布备注写什么？" };
+    const item = questionQueueItem({ ...base, groupPath: null, summary });
+    expect(item.detail).toBe("发布备注写什么？");
+    expect(item.options).toEqual([]);
+    expect("groupPath" in item.source).toBe(false);
   });
 });

@@ -56,7 +56,9 @@ function sourceLine(item: ApprovalQueueItem): string {
   const s = item.source;
   switch (s.kind) {
     case "sibling-dialog":
-      return `会话 ${s.sessionId ? s.sessionId.slice(0, 8) : "?"} 的权限确认`;
+      return item.type === "question"
+        ? `会话 ${s.sessionId ? s.sessionId.slice(0, 8) : "?"} 的提问`
+        : `会话 ${s.sessionId ? s.sessionId.slice(0, 8) : "?"} 的权限确认`;
     case "subagent-appeal":
       return `子 agent 申诉${s.cmdqTaskId ? ` · ${s.cmdqTaskId}` : ""}`;
     default:
@@ -168,7 +170,9 @@ export function ApprovalPanel() {
   async function decide(item: ApprovalQueueItem, choice: string) {
     if (busyId) return;
     setBusyId(item.id);
-    const note = notes[item.id]?.trim();
+    // 自由文本作答时输入框内容已是 choice，不再重复当备注提交（DSK-REQ-491）。
+    const raw = notes[item.id]?.trim();
+    const note = raw && raw !== choice ? raw : undefined;
     try {
       const res = await agentClient.approvalDecide(item.id, choice, note || undefined, item.version);
       const notice = `已裁决：${choice}`;
@@ -442,13 +446,50 @@ function ApprovalCard({
                       <span className="min-w-0 break-words">{option}</span>
                     </button>
                   ))
+                ) : item.type === "question" ? (
+                  <div className="text-[10.5px] text-ink-muted/60">
+                    这条提问没有预设选项：直接在下面输入框作答，提交后回写给发起会话。
+                  </div>
                 ) : (
                   <div className="text-[10.5px] text-ink-muted/60">
                     这条没有可点的选项：发起方没给选项，队列里无法裁决，请回到发起它的会话处理。
                   </div>
                 )}
               </div>
-              {item.options.length > 0 && (
+              {item.type === "question" ? (
+                <>
+                  {/* 提问的自由文本作答（DSK-REQ-491）：对齐 ask_user 的自定义回答（REQ-412）——
+                      答案本来就是用户的一句话，点选项或打字都一步作答；空着不误答空串。 */}
+                  <div className="mt-1.5 flex items-center gap-1">
+                    <input
+                      data-role="approval-answer"
+                      value={note}
+                      disabled={disabled || busy}
+                      onChange={(e) => onNote(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                        const answer = note.trim();
+                        if (answer) onDecide(answer);
+                      }}
+                      placeholder="也可以直接输入回答（回车或点提交）"
+                      className="selectable min-w-0 flex-1 rounded-md border border-border-subtle bg-surface px-2 py-1 text-[11px] outline-none focus:border-accent/60"
+                    />
+                    <button
+                      type="button"
+                      data-role="approval-answer-send"
+                      disabled={disabled || busy || !note.trim()}
+                      title="提交自由回答（会回写给发起会话）"
+                      onClick={() => onDecide(note.trim())}
+                      className="shrink-0 rounded-md bg-accent px-2 py-1 text-[10.5px] text-white transition hover:opacity-90 disabled:opacity-40"
+                    >
+                      提交
+                    </button>
+                  </div>
+                  <div className="mt-1 text-[10px] leading-snug text-ink-muted/50">
+                    点选项或输入回答即作答（提交后不能改）；回答会回写给发起会话。
+                  </div>
+                </>
+              ) : item.options.length > 0 ? (
                 <>
                   <input
                     data-role="approval-note"
@@ -462,7 +503,7 @@ function ApprovalCard({
                     点选项即裁决（提交后不能改选）；备注会一起回写给发起方。
                   </div>
                 </>
-              )}
+              ) : null}
             </>
           ) : (
             <div className="text-[11px] leading-relaxed text-ink-muted">

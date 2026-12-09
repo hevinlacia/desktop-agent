@@ -112,6 +112,8 @@ export const COMMANDS = [
   "config_set",
   "link_info",
   "panel_requirements",
+  "panel_req_roster",
+  "panel_req_set_product_tester",
   "panel_project_requirements",
   "panel_req_status_flow",
   "panel_req_branch_names",
@@ -251,6 +253,13 @@ export interface CommandIO {
   config_set: { args: { config: AppConfig }; result: AppConfig };
   /** 当前会话绑定的 Agent Panel 需求（右侧信息栏）。 */
   panel_requirements: { args: { sessionId: string | null }; result: PanelRequirementBundle };
+  /** 需求关联名单（DSK-REQ-494）：hub config 的产品/测试下拉选项，未配置 = 空数组。 */
+  panel_req_roster: { args: null; result: import("./protocol").PanelRoster };
+  /** 写选中需求的关联产品/测试（PATCH /api/requirement；空串 = 清空即「无」）。 */
+  panel_req_set_product_tester: {
+    args: { reqId: string; project?: string | null; product?: string; tester?: string };
+    result: { ok: boolean; error?: string };
+  };
   /** 命令队列（REQ-402）：worker 的任务列表 / 输出尾部 / 取消。 */
   cmdq_list: { args: null; result: import("./protocol").CmdqListResult };
   cmdq_output: {

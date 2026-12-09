@@ -47,7 +47,9 @@ import {
   fetchProjectStateMachines,
   fetchRequirementBrief,
   fetchRequirementStatusFlow,
+  fetchRequirementRoster,
   fetchSessionRequirements,
+  setRequirementProductTester,
   generateRequirementDiff,
   setRequirementStatus,
   setRequirementUserDriven,
@@ -472,6 +474,20 @@ function createHandlers(): CommandHandlers {
     // 右侧需求栏：只读 Agent Panel，失败降级为可展示的 error（不抛）。
     panel_requirements: ({ sessionId }) =>
       fetchSessionRequirements({ sessionId, configUrl: getConfig().panelUrl }),
+    // 需求关联名单（DSK-REQ-494）：产品/测试下拉选项（hub config，未配置 = 空）。
+    panel_req_roster: () => fetchRequirementRoster({ configUrl: getConfig().panelUrl }),
+    // 写选中需求的关联产品/测试（DSH-REQ-494）：失败抛给渲染层回滚下拉并提示。
+    panel_req_set_product_tester: async ({ reqId, project, product, tester }) => {
+      const res = await setRequirementProductTester({
+        reqId,
+        project,
+        product,
+        tester,
+        configUrl: getConfig().panelUrl,
+      });
+      if (!res.ok) throw new Error(res.error ?? "写入失败");
+      return { ok: true };
+    },
     // 需求「亲自控制」标记（DSH-REQ-481）：桌面勾选属人工（source=manual）；失败抛给渲染层
     // 以便回滚勾选（这句是用户点的，必须能感知失败）。
     agent_set_user_driven: async ({ reqId, userDriven }) => {

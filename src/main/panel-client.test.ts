@@ -9,7 +9,9 @@ import {
   enqueueApprovalQueue,
   fetchApprovalQueue,
   fetchRequirementBranchNames,
+  fetchRequirementRoster,
   fetchSessionRequirements,
+  setRequirementProductTester,
   isOnRealLan,
   normalizeReleaseAttachments,
   sessionRequirementIds,
@@ -589,5 +591,81 @@ describe("summarizeBranchRepos 涉及仓库提取（DSH-REQ-484）", () => {
     expect(summarizeBranchRepos({ scope: { repos: [] } })).toEqual([]);
     expect(summarizeBranchRepos({})).toEqual([]);
     expect(summarizeBranchRepos(null)).toEqual([]);
+  });
+});
+
+describe("fetchRequirementRoster（DSK-REQ-494）", () => {
+  it("读 config 的 productRoster/testerRoster，过滤无邮箱条目", async () => {
+    const seen: string[] = [];
+    const roster = await fetchRequirementRoster({
+      configUrl: "http://example.test",
+      fetchJson: async (url) => {
+        seen.push(url);
+        return {
+          productRoster: [
+            { name: "张三", email: "zhang@test.com" },
+            { name: "坏条目", email: "  " },
+          ],
+          testerRoster: [{ name: "李四", email: "li@test.com" }],
+        };
+      },
+    });
+    expect(seen[0]).toContain("/api/config");
+    expect(roster.ok).toBe(true);
+    expect(roster.productRoster).toEqual([{ name: "张三", email: "zhang@test.com" }]);
+    expect(roster.testerRoster).toEqual([{ name: "李四", email: "li@test.com" }]);
+  });
+
+  it("未配置名单 = 空数组（不算错误）", async () => {
+    const roster = await fetchRequirementRoster({
+      configUrl: "http://example.test",
+      fetchJson: async () => ({}),
+    });
+    expect(roster).toMatchObject({ ok: true, productRoster: [], testerRoster: [] });
+  });
+});
+
+describe("setRequirementProductTester（DSK-REQ-494）", () => {
+  it("PATCH /api/requirement 携带 reqId + expectProject + 变更字段", async () => {
+    const realFetch = globalThis.fetch;
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const res = await setRequirementProductTester({
+        reqId: "REQ-1",
+        project: "WMS",
+        product: "zhang@test.com",
+        configUrl: "http://example.test",
+      });
+      expect(res.ok).toBe(true);
+      const body = JSON.parse(String(calls[0]?.init?.body));
+      expect(calls[0]?.url).toContain("/api/requirement");
+      expect(String(calls[0]?.init?.method).toUpperCase()).toBe("PATCH");
+      expect(body).toEqual({ reqId: "REQ-1", expectProject: "WMS", product: "zhang@test.com" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("HTTP 非 2xx 返回 ok:false 与错误原文", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, _init?: RequestInit) => {
+      void url;
+      return new Response(JSON.stringify({ error: "nope" }), { status: 400 });
+    }) as typeof fetch;
+    try {
+      const res = await setRequirementProductTester({
+        reqId: "REQ-1",
+        tester: "",
+        configUrl: "http://example.test",
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain("400");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });

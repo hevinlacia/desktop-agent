@@ -277,8 +277,9 @@ export async function fetchSessionRequirements(opts: {
 // ---- 需求关联产品/测试（DSK-REQ-494）：名单读 + meta 写 ----------------
 
 /**
- * 读需求关联名单（hub config 的 productRoster/testerRoster，设置页维护）。
- * 未配置 = 空数组（下拉只剩「无」），不视为错误。
+ * 读需求关联名单（hub config 的 productRoster/testerRoster）。
+ * DSK-REQ-500：条目带 lastUsedAt（最近一次被绑定的时间，hub 绑定时自动刷新），
+ * 下拉据此把「最近使用」排前面；未配置 = 空数组（下拉只剩「无」），不视为错误。
  */
 export async function fetchRequirementRoster(opts: {
   configUrl: string;
@@ -297,7 +298,11 @@ export async function fetchRequirementRoster(opts: {
         const raw = Array.isArray(cfg[key]) ? cfg[key] : [];
         return raw
           .filter((e): e is Record<string, unknown> => isRecord(e))
-          .map((e) => ({ name: (asString(e.name) ?? "").trim(), email: (asString(e.email) ?? "").trim() }))
+          .map((e) => ({
+            name: (asString(e.name) ?? "").trim(),
+            email: (asString(e.email) ?? "").trim(),
+            lastUsedAt: (asString(e.lastUsedAt) ?? "").trim() || undefined,
+          }))
           .filter((e) => e.email);
       };
       return {

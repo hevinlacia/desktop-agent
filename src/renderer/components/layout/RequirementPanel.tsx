@@ -29,6 +29,13 @@ import {
   latencyDisplay,
   type LatencyTone,
 } from "@/lib/edgeProbe";
+import {
+  readGlobalTab,
+  resolvePanelTab,
+  writeGlobalTab,
+  writeSessionTab,
+  type PanelTab,
+} from "@/lib/panelTabMemory";
 import { CmdqPanel } from "./CmdqPanel";
 import { ReqBranchCard } from "./ReqBranchCard";
 import { ReqStatusPicker } from "./ReqStatusPicker";
@@ -45,17 +52,8 @@ const CLOSED_STATUSES = new Set([
   "发布就绪",
   "已修复",
 ]);
-/** 右侧栏视图记忆（需求 / 队列 / 审批）：跨会话保留，用户选哪个就一直看哪个（REQ-402、DSH-REQ-480）。 */
-const REQ_PANEL_TAB_KEY = "desktop-agent:req-panel-tab";
-type PanelTab = "req" | "queue" | "approval";
-const PANEL_TABS: readonly PanelTab[] = ["req", "queue", "approval"];
+/** 右侧栏 tab 文案（视图记忆本体在 lib/panelTabMemory.ts：会话记忆 + 全局兜底）。 */
 const PANEL_TAB_LABEL: Record<PanelTab, string> = { req: "需求", queue: "队列", approval: "审批" };
-
-/** 记住的视图（localStorage 里的旧值 / 脏值一律回「需求」）。 */
-function readPanelTab(): PanelTab {
-  const saved = localStorage.getItem(REQ_PANEL_TAB_KEY) as PanelTab | null;
-  return saved && PANEL_TABS.includes(saved) ? saved : "req";
-}
 
 /** 项目模式一次最多渲染多少张卡（几百条全渲染会拖慢滚动）。 */
 const PROJECT_RENDER_LIMIT = 80;
@@ -446,10 +444,26 @@ export function RequirementPanel() {
   const [branchCard, setBranchCard] = useState<{ reqId: string; title: string } | null>(null);
 
   /** 右侧栏视图：需求（会话绑定）/ 队列（cmdq 任务）/ 审批（待用户裁决的事项）。 */
-  const [panelTab, setPanelTab] = useState<PanelTab>(readPanelTab);
+  const [panelTab, setPanelTab] = useState<PanelTab>(readGlobalTab);
+
+  /**
+   * 手选 tab：状态 + 两份记忆一起写——会话记忆（切会话恢复该会话上次的选择）
+   * + 全局兜底（没记过的会话沿用最近一次手选，升级前行为不变）。
+   */
+  const switchPanelTab = useCallback(
+    (tab: PanelTab) => {
+      setPanelTab(tab);
+      writeGlobalTab(tab);
+      if (sessionId) writeSessionTab(sessionId, tab);
+    },
+    [sessionId],
+  );
+
+  // 切会话恢复该会话上次选中的 tab；没记过的会话回落全局兜底，sessionId 还没就绪时保持现状。
   useEffect(() => {
-    localStorage.setItem(REQ_PANEL_TAB_KEY, panelTab);
-  }, [panelTab]);
+    const restored = resolvePanelTab(sessionId);
+    if (restored) setPanelTab(restored);
+  }, [sessionId]);
 
   // 右下角 hub 条的延迟/速度（DSH-REQ-472）：挂在 hub 条同一条里，折叠时不探测（窄轨不显示）。
   const edgeMeters = useEdgeMeters(collapsed ? "" : hubUrl);
@@ -506,7 +520,7 @@ export function RequirementPanel() {
           <button
             type="button"
             data-panel-tab="req"
-            onClick={() => setPanelTab("req")}
+            onClick={() => switchPanelTab("req")}
             className={cn(
               "rounded px-1.5 py-0.5 transition",
               panelTab === "req"
@@ -520,7 +534,7 @@ export function RequirementPanel() {
             type="button"
             data-panel-tab="queue"
             title="命令队列：agent 提交的长任务（构建/部署/异步派发）"
-            onClick={() => setPanelTab("queue")}
+            onClick={() => switchPanelTab("queue")}
             className={cn(
               "rounded px-1.5 py-0.5 transition",
               panelTab === "queue"
@@ -534,7 +548,7 @@ export function RequirementPanel() {
             type="button"
             data-panel-tab="approval"
             title="审批队列：待你裁决的事项（权限确认 / 请示 / 状态推进 / 验收）"
-            onClick={() => setPanelTab("approval")}
+            onClick={() => switchPanelTab("approval")}
             className={cn(
               "rounded px-1.5 py-0.5 transition",
               panelTab === "approval"

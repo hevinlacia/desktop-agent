@@ -212,6 +212,25 @@ export interface AnswerableDialog {
   queueType?: string;
 }
 
+/**
+ * 弹窗挂起时用户是否就看着这个会话（DSK-REQ-499）。
+ *
+ * 主会话（当前前台会话）的弹窗 ExtensionUiDialog 直接可答，不再入审批队列、不打扰编排者——
+ * 入了队用户直答后必剩一张「会话内自答」死卡，点它只会「裁决失败」。调用方应在延迟器回调
+ * 时判定（而非弹窗当下）：用户中途切走了会话，弹窗从视野里消失，还是要入队兜底。
+ *
+ * `fallbackSessionFile` 对齐宿主既有的 currentFile 空值回落（主会话自身不在池内时
+ * currentFile 为空，用主会话文件兜），见 host.ts 同款写法。
+ */
+export function dialogVisibleToUser(
+  sessionFile: string | null,
+  currentSessionFile: string | null,
+  fallbackSessionFile: string | null,
+): boolean {
+  if (!sessionFile) return false;
+  return sessionFile === (currentSessionFile ?? fallbackSessionFile);
+}
+
 export interface DialogAnswerRequest {
   sessionFile: string;
   dialogId: string;

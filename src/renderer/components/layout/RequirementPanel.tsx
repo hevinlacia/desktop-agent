@@ -40,6 +40,10 @@ import { CmdqPanel } from "./CmdqPanel";
 import { ReqBranchCard } from "./ReqBranchCard";
 import { ReqStatusPicker } from "./ReqStatusPicker";
 import { ApprovalPanel } from "./ApprovalPanel";
+import { approvalPendingIndex } from "@shared/approval-queue";
+
+/** 审批待裁决轮询间隔（DSK-REQ-497）：比 ApprovalPanel 的 15s 慢一档——这里只喂角标/蓝点，不承载裁决。 */
+const APPROVAL_PENDING_POLL_MS = 30_000;
 
 /** 项目模式下的状态筛选（REQ-394）：需求池动辄几百条，默认只看进行中的。 */
 const ACTIVE_FILTER = "active";
@@ -465,6 +469,32 @@ export function RequirementPanel() {
     if (restored) setPanelTab(restored);
   }, [sessionId]);
 
+  /**
+   * 审批待裁决轮询（DSK-REQ-497）：本组件常驻挂载（含折叠窄轨态），在达里轮询才能让
+   * 角标/会话蓝点不依赖「审批 tab 是否激活」。页面不可见时跳过（回来那拍自然补上）；
+   * hub 不可达时保留上一份索引（角标宁旧勿闪）。ApprovalPanel 激活时自身还有 15s 轮询，
+   * pending 视图的拉取也会回写同一份索引，两边谁先到都一样。
+   */
+  const approvalPending = useAgentStore((s) => s.approvalPending);
+  useEffect(() => {
+    let cancelled = false;
+    const pull = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await agentClient.approvalList("pending");
+        if (!cancelled) useAgentStore.getState().setApprovalPending(approvalPendingIndex(res.items));
+      } catch {
+        /* 保留上一份 */
+      }
+    };
+    void pull();
+    const timer = window.setInterval(() => void pull(), APPROVAL_PENDING_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   // 右下角 hub 条的延迟/速度（DSH-REQ-472）：挂在 hub 条同一条里，折叠时不探测（窄轨不显示）。
   const edgeMeters = useEdgeMeters(collapsed ? "" : hubUrl);
   const edgeLatency = latencyDisplay(edgeMeters.latency, edgeMeters.failStreak);
@@ -503,6 +533,21 @@ export function RequirementPanel() {
         <span className="mt-2 select-none text-[10px] leading-tight text-ink-muted/60 [writing-mode:vertical-rl]">
           {PANEL_TAB_LABEL[panelTab]}
         </span>
+        {/* 审批待裁决（DSK-REQ-497）：折叠时也要能看到，不然窄轨把提示全挡住了。 */}
+        {approvalPending.count > 0 && (
+          <button
+            type="button"
+            data-role="approval-rail-badge"
+            title={`审批队列 ${approvalPending.count} 条待裁决，点击展开右栏`}
+            onClick={() => {
+              setCollapsed(false);
+              setPanelTab("approval");
+            }}
+            className="mt-1 rounded-full border border-sky-400/40 bg-sky-400/10 px-1 text-[9px] leading-none text-sky-300 tabular-nums transition hover:bg-sky-400/20"
+          >
+            {approvalPending.count}
+          </button>
+        )}
       </div>
     );
   }
@@ -550,13 +595,23 @@ export function RequirementPanel() {
             title="审批队列：待你裁决的事项（权限确认 / 请示 / 状态推进 / 验收）"
             onClick={() => switchPanelTab("approval")}
             className={cn(
-              "rounded px-1.5 py-0.5 transition",
+              "flex items-center gap-0.5 rounded px-1.5 py-0.5 transition",
               panelTab === "approval"
                 ? "bg-accent-soft text-accent"
                 : "text-ink-muted hover:text-ink",
             )}
           >
             审批
+            {/* 待裁决角标（DSK-REQ-497）：不切到审批 tab 也能看到有事等你；蓝色对应会话列表的蓝点。 */}
+            {approvalPending.count > 0 && (
+              <span
+                data-role="approval-tab-badge"
+                title={`审批队列 ${approvalPending.count} 条待裁决`}
+                className="rounded-full border border-sky-400/40 bg-sky-400/10 px-1 text-[9px] leading-none text-sky-300 tabular-nums"
+              >
+                {approvalPending.count}
+              </span>
+            )}
           </button>
         </div>
         {stale && (

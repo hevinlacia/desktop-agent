@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   dialogAnswerProblem,
   dialogQueueKind,
+  dialogVisibleToUser,
   pendingDialogNotifyText,
   permissionQueueItem,
   questionQueueItem,
@@ -338,5 +339,27 @@ describe("questionQueueItem（提问 → 审批队列待决项，DSK-REQ-491）"
     expect(item.detail).toBe("发布备注写什么？");
     expect(item.options).toEqual([]);
     expect("groupPath" in item.source).toBe(false);
+  });
+});
+
+describe("dialogVisibleToUser（DSK-REQ-499 主会话弹窗不入队）", () => {
+  const main = "/sessions/main.jsonl";
+  const other = "/sessions/other.jsonl";
+
+  it("弹窗会话 = 前台会话 → 可见（跳过入队）", () => {
+    expect(dialogVisibleToUser(main, main, null)).toBe(true);
+  });
+
+  it("currentFile 为空时回落主会话文件（主会话自身在池外的宿主同款写法）", () => {
+    expect(dialogVisibleToUser(main, null, main)).toBe(true);
+    expect(dialogVisibleToUser(other, null, main)).toBe(false);
+  });
+
+  it("弹窗会话 ≠ 前台（后台/用户已切走）→ 不可见，照旧入队兜底", () => {
+    expect(dialogVisibleToUser(other, main, null)).toBe(false);
+  });
+
+  it("内存会话（sessionFile 为 null）永不可见，不拦其它判定路径", () => {
+    expect(dialogVisibleToUser(null, main, main)).toBe(false);
   });
 });

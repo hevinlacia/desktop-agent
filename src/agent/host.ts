@@ -110,6 +110,7 @@ import { appendApprovalAudit } from "./approval-audit";
 import {
   dialogAnswerProblem,
   dialogQueueKind,
+  dialogVisibleToUser,
   pendingDialogNotifyText,
   permissionQueueItem,
   questionQueueItem,
@@ -2455,6 +2456,10 @@ export class AgentHost {
     // 归属解析（读会话头拿 cwd）放到定时器里做：对话框是热路径，不能为了发通知阻塞应答。
     const timer = setTimeout(() => {
       this.dialogNotifyTimers.delete(dialogId);
+      // 主会话（当前前台会话）的弹窗用户直接可答（DSK-REQ-499）：不入审批队列、不打扰编排者。
+      // 入了队用户直答后必剩一张「会话内自答」死卡；判定放回调时做——用户中途切走了会话，
+      // 弹窗已从视野消失，仍按后台弹窗入队兜底。
+      if (dialogVisibleToUser(sessionFile, this.currentFile, this.session.sessionFile ?? null)) return;
       const superFile = this.superFileForSession(sessionFile);
       if (!superFile || superFile === sessionFile) return; // 编排者自己的对话框走常规 UI
       void this.notifySuperOfPendingDialog(superFile, dialogId);

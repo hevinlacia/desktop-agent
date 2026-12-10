@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronRight, Loader2, RefreshCw, XCircle } from "lucide-react";
 import type { ApprovalQueueItem, ApprovalQueueType } from "@shared/protocol";
-import { approvalIsExpired, approvalStatusLabel, approvalTypeLabel } from "@shared/approval-queue";
+import { approvalIsExpired, approvalPendingIndex, approvalStatusLabel, approvalTypeLabel } from "@shared/approval-queue";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
@@ -130,6 +130,10 @@ export function ApprovalPanel() {
       setError(null);
       setNow(Date.now());
       setLoaded(true);
+      // pending 视图的拉取顺带回写待裁决索引（DSK-REQ-497）：正在看审批 tab 时角标/蓝点也保持新鲜。
+      if (wanted === "pending") {
+        useAgentStore.getState().setApprovalPending(approvalPendingIndex(res.items));
+      }
     } catch (err) {
       if (filterRef.current !== wanted) return;
       setError(errorText(err));

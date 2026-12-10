@@ -1,0 +1,27 @@
+src/agent/dialog-approval.test.ts
+  2cfca2765c39f9e6 5,344-363
+src/agent/dialog-approval.ts
+  2cfca2765c39f9e6 215-233
+src/agent/host.ts
+  2cfca2765c39f9e6 113,2459-2462
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "d8de9912de0e60a2749a35b803a50ff9580ffedd",
+  "prompts": {
+    "2cfca2765c39f9e6": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25de4-8704-75f4-8aa3-28e8088cf38f",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 47,
+      "total_deletions": 0,
+      "accepted_lines": 47,
+      "overriden_lines": 0
+    }
+  }
+}

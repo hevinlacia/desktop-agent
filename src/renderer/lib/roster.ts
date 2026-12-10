@@ -65,3 +65,20 @@ export function markRosterUsed(entries: PanelRosterEntry[], raw: string, now: st
   }
   return next;
 }
+
+/** 下拉里「手填邮箱」哨兵值（DSK-REQ-500）：选中后原地切成输入框，不当作邮箱写库。 */
+export const MANUAL_ROSTER_VALUE = "__manual__";
+
+/**
+ * 手填邮箱归一：支持逗号/分号/空白分隔多个（与 hub meta `product`/`tester` 多值口径一致），
+ * 统一用「, 」连接。任一项不是邮箱形态就返回 null（调用方提示重填），不做宽松猜测。
+ */
+export function normalizeManualEmail(raw: string): string | null {
+  const parts = raw
+    .split(/[,，;；\s]+/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  if (!parts.every((p) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p))) return null;
+  return parts.join(", ");
+}

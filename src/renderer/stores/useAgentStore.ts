@@ -25,6 +25,7 @@ import type {
   WireImage,
 } from "@shared/protocol";
 import { agentClient, cachedCommands, configClient } from "@/services/agentClient";
+import { EMPTY_APPROVAL_PENDING, type ApprovalPendingIndex } from "@shared/approval-queue";
 import { matchDesktopBuiltin } from "@shared/desktopCommands";
 import { addGroup, ensureGroups, lastActiveSessionFor, matchGroupForCwd, openSession, rememberGroupLastSession, rememberSessionGroup, resolveGroupForSession } from "@shared/session-groups";
 import { SESSION_MESSAGES_PAGE } from "@shared/protocol";
@@ -88,6 +89,12 @@ interface AgentStore {
     string,
     { running: boolean; permission: boolean; pendingKind?: "question" | "permission" | null }
   >;
+  /**
+   * 审批队列待裁决索引（DSK-REQ-497）：审批 tab 角标 + 会话/分组蓝点的数据源。
+   * 由需求栏的常驻轮询（30s、页面可见时）与 ApprovalPanel 的 pending 列表拉取共同回写；
+   * hub 不可达时保留上一份（角标宁旧勿闪）。
+   */
+  approvalPending: ApprovalPendingIndex;
   stats: SessionStats | null;
   lastUsage: Usage | null;
 
@@ -279,6 +286,8 @@ interface AgentStore {
   closeReqView: () => void;
   /** 往对话流推一条界面提示（info 级）。 */
   pushNotice: (text: string) => void;
+  /** 回写审批待裁决索引（DSK-REQ-497）：调用方先经 approvalPendingIndex 归一化。 */
+  setApprovalPending: (index: ApprovalPendingIndex) => void;
   /** 把当前会话登记到激活分组的「打开」清单（新会话、重启后恢复都走它）。 */
   registerCurrentSession: () => Promise<void>;
   /** 把指定会话文件登记进激活分组（newSession 拿到 state 后直接调）。 */
@@ -436,6 +445,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   hasOlder: false,
   loadingOlder: false,
   sessionStatuses: {},
+  approvalPending: EMPTY_APPROVAL_PENDING,
   queuedBySession: {},
   flushing: false,
 
@@ -1479,6 +1489,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
 
   pushNotice(text) {
     set((s) => ({ messages: [...s.messages, notice(text, "info")] }));
+  },
+
+  setApprovalPending(index) {
+    set({ approvalPending: index });
   },
 
   async createSessionInActiveGroup() {

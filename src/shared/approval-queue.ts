@@ -182,3 +182,57 @@ export function approvalStatusLabel(status: ApprovalQueueStatus | string): strin
 export function approvalIsExpired(item: Pick<ApprovalQueueItem, "expiresAt">, now: number): boolean {
   return item.expiresAt > 0 && now >= item.expiresAt;
 }
+
+// ---- 待裁决会话定位（DSK-REQ-497）------------------------------------------
+
+/**
+ * pending 项的会话定位索引：tab 角标只用 count；会话/分组蓝点按 paths/sessionIds 命中行。
+ * 纯数据（数组而非 Set），跨 store 传输可序列化；命中判断现场建 Set 或线性扫（量级是个位数）。
+ */
+export interface ApprovalPendingIndex {
+  /** 待裁决条数（含定位不到会话的条目——角标必须把它们数进去）。 */
+  count: number;
+  /** sessionFile 绝对路径与它的 basename（行 path 与广播键形式差异免疫，同 REQ-361 补丁二口径）。 */
+  paths: string[];
+  /** sessionId（条目没带 sessionFile 时用：行 basename 形如 `<时间戳>_<sessionId>.jsonl` 按后缀命中）。 */
+  sessionIds: string[];
+}
+
+export const EMPTY_APPROVAL_PENDING: ApprovalPendingIndex = { count: 0, paths: [], sessionIds: [] };
+
+/**
+ * 把审批队列条目压成待裁决会话索引。只有 pending 条目计入（decided/withdrawn 不再提示）。
+ * sibling-dialog 天然带 sessionFile；subagent-appeal 自 DSK-REQ-497 起由扩展补 sessionId/sessionFile，
+ * 旧条目缺会话标识时仍进 count（角标准确），只是会话行不亮蓝点。
+ */
+export function approvalPendingIndex(
+  items: ReadonlyArray<Pick<ApprovalQueueItem, "status" | "source">>,
+): ApprovalPendingIndex {
+  const paths = new Set<string>();
+  const sessionIds = new Set<string>();
+  let count = 0;
+  for (const item of items) {
+    if (item.status !== "pending") continue;
+    count += 1;
+    const file = item.source.sessionFile?.trim();
+    if (file) {
+      paths.add(file);
+      const base = file.split("/").pop();
+      if (base) paths.add(base);
+    }
+    const sid = item.source.sessionId?.trim();
+    if (sid) sessionIds.add(sid);
+  }
+  return { count, paths: [...paths], sessionIds: [...sessionIds] };
+}
+
+/**
+ * 会话行 path 是否命中待裁决索引。
+ * 三种命中：绝对路径相等、basename 相等（广播键形式差异）、basename 是 `<ts>_<sessionId>.jsonl` 后缀。
+ */
+export function approvalSessionHit(path: string, index: ApprovalPendingIndex): boolean {
+  if (index.count === 0) return false;
+  const base = path.split("/").pop() ?? path;
+  if (index.paths.includes(path) || index.paths.includes(base)) return true;
+  return index.sessionIds.some((id) => base.endsWith(`_${id}.jsonl`));
+}

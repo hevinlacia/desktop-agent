@@ -623,12 +623,14 @@ export interface PanelRequirement {
   userDrivenSessionId?: string;
 }
 
-/** 需求关联名单条目（DSK-REQ-494）：hub config productRoster/testerRoster 的元素。 */
+/** 需求关联名单条目（DSK-REQ-494 / DSK-REQ-500）：hub config productRoster/testerRoster 的元素。 */
 export interface PanelRosterEntry {
-  /** 展示名（后端归一化时空名回落邮箱）。 */
+  /** 展示名（后端归一化时空名回落邮箱；可以只填邮箱，中文名后补）。 */
   name: string;
   /** 邮箱（写入需求 meta 的值）。 */
   email: string;
+  /** 最近一次被绑定的时间（RFC3339，DSK-REQ-500）：下拉据此把「最近使用」排前面。 */
+  lastUsedAt?: string;
 }
 
 /** 需求关联名单（DSK-REQ-494）：GET /api/config 的 productRoster/testerRoster。 */

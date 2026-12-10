@@ -21,6 +21,7 @@ import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { pollDue, reqPanelIntervalMs, requirementPageUrl } from "@/lib/reqPanel";
+import { markRosterUsed, RECENT_LIMIT, rosterOption, splitRosterByUsage } from "@/lib/roster";
 import {
   EDGE_HISTORY_LIMIT,
   EDGE_LATENCY_POLL_MS,
@@ -1061,17 +1062,19 @@ function SelectedReqActions({
 }
 
 /**
- * 需求关联产品/测试下拉行（DSK-REQ-494）：针对当前选中需求，一行两个下拉。
+ * 需求关联产品/测试下拉行（DSK-REQ-494 / DSK-REQ-500）：针对当前选中需求，一行两个下拉。
  *
- * - 选项 = hub config 的 productRoster/testerRoster（设置页「需求关联名单」维护）+「无」；
- *   名单未配置（空）时只剩「无」，等于只提供清空能力；
+ * - 选项 = hub config 的 productRoster/testerRoster +「无」：hub 在每次绑定时自动把邮箱记入
+ *   名单（去重 + 刷新 lastUsedAt），所以选项会随绑定自然变长，不必先去设置页补人；
+ * - 按 lastUsedAt 把「最近使用」前 10 条置顶（optgroup），其余归「全部名单」分组；
+ *   两边都只靠名单本身兜底：从未用过的名单 > 10 条时仍可在全部名单里找到；
  * - 当前值不在名单（如历史上手填的多个邮箱）时追加一条「名单外」只读项保显示；
  * - 选择即写 PATCH /api/requirement（product/tester 标量，空串 = 清空即「无」），
+ *   成功后就地刷新本地名单里的 lastUsedAt（不必等下拉重新拉），
  *   失败抛错经 pushNotice 提示、reload 回读真值回滚显示。
  */
 let rosterCache: { at: number; product: PanelRosterEntry[]; tester: PanelRosterEntry[] } | null = null;
 const ROSTER_TTL_MS = 5 * 60 * 1000;
-
 function ProductTesterPicker({
   req,
   onSaved,
@@ -1117,6 +1120,9 @@ function ProductTesterPicker({
         project: req.project ?? null,
         ...(field === "product" ? { product: value } : { tester: value }),
       });
+      // hub 侧在 PATCH 里就把这个邮箱记进名单并刷了 lastUsedAt（DSK-REQ-500）；
+      // 本地同步一份，避免为了看到「最近使用」跳到首位而等下次拉名单。
+      bumpLocalRoster(field, value);
       useAgentStore
         .getState()
         .pushNotice(`${req.id} 关联${field === "product" ? "产品" : "测试"}已更新`);
@@ -1133,28 +1139,46 @@ function ProductTesterPicker({
     }
   };
 
-  const optionsFor = (value: string | undefined, entries: PanelRosterEntry[]) => {
-    const opts = entries.map((e) => ({
-      value: e.email,
-      label: e.name && e.name !== e.email ? `${e.name}（${e.email}）` : e.email,
-    }));
-    // 名单外当前值（历史手填/多邮箱）：追加只读显示项，选它 = no-op 不误清
-    if (value && !opts.some((o) => o.value === value)) {
-      opts.unshift({ value, label: `名单外：${value}` });
-    }
-    return opts;
+  const bumpLocalRoster = (field: "product" | "tester", value: string) => {
+    if (!value) return;
+    setRoster((prev) => {
+      const base = prev ?? { product: [], tester: [] };
+      const next = {
+        ...base,
+        [field]: markRosterUsed(base[field], value, new Date().toISOString()),
+      };
+      if (rosterCache) {
+        rosterCache = { ...rosterCache, at: Date.now(), [field]: next[field] };
+      }
+      return next;
+    });
   };
 
   const renderPicker = (field: "product" | "tester") => {
     const label = field === "product" ? "产品" : "测试";
     const value = field === "product" ? req.product : req.tester;
     const entries = roster?.[field] ?? [];
+    const { recent, rest } = splitRosterByUsage(entries);
+    const toOption = rosterOption;
+    // 名单外当前值（历史手填/多邮箱）：追加只读显示项，选它 = no-op 不误清。
+    const stray =
+      value && !entries.some((e) => e.email === value)
+        ? [{ value, label: `名单外：${value}` }]
+        : [];
+    const recentOpts = recent.map(toOption);
+    const restOpts = [...stray, ...rest.map(toOption)];
+    const grouped = recentOpts.length > 0 && restOpts.length > 0;
+    const option = (o: { value: string; label: string }) => (
+      <option key={`${field}-${o.value}`} value={o.value} title={o.label}>
+        {o.label}
+      </option>
+    );
     return (
       <select
         data-role={`req-${field}-picker`}
         title={
           roster
-            ? `关联${label}（选项名单在 hub 设置页「需求关联名单」维护；选「无」清空）`
+            ? `关联${label}：最近使用的 ${RECENT_LIMIT} 个置顶，其余在「全部名单」；绑定后自动入名单（去重）`
             : "名单加载中…"
         }
         disabled={saving !== null}
@@ -1163,11 +1187,14 @@ function ProductTesterPicker({
         className="min-w-0 flex-1 truncate rounded border border-border-subtle bg-surface-sunken/50 px-1 py-0.5 text-[10px] leading-none text-ink-muted transition hover:text-ink disabled:opacity-50"
       >
         <option value="">{saving === field ? "保存中…" : "无"}</option>
-        {optionsFor(value, entries).map((o) => (
-          <option key={`${o.value}-${o.label}`} value={o.value} title={o.label}>
-            {o.label}
-          </option>
-        ))}
+        {grouped ? (
+          <>
+            <optgroup label="最近使用">{recentOpts.map(option)}</optgroup>
+            <optgroup label="全部名单">{restOpts.map(option)}</optgroup>
+          </>
+        ) : (
+          [...recentOpts, ...restOpts].map(option)
+        )}
       </select>
     );
   };

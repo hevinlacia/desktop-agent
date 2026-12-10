@@ -1,0 +1,33 @@
+src/renderer/components/layout/SessionGroups.tsx
+  2cfca2765c39f9e6 19,49-50,119-124,607-610,688,813-814,894-896,904-906,997,1015-1016,1044-1048,1055-1059,1094-1103
+src/renderer/components/layout/RequirementPanel.tsx
+  2cfca2765c39f9e6 35-38,449-474,513-527,575,582-591
+src/shared/approval-queue.test.ts
+  2cfca2765c39f9e6 6-7,10,159-193
+src/shared/approval-queue.ts
+  2cfca2765c39f9e6 185-238
+src/renderer/stores/useAgentStore.ts
+  2cfca2765c39f9e6 28,92-97,289-290,448,1494-1495
+src/renderer/components/layout/ApprovalPanel.tsx
+  2cfca2765c39f9e6 17,133-136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "8250ea6cce9c5637730bad3cc53e63e8aa4e362d",
+  "prompts": {
+    "2cfca2765c39f9e6": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a25de4-8704-75f4-8aa3-28e8088cf38f",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 214,
+      "total_deletions": 13,
+      "accepted_lines": 214,
+      "overriden_lines": 0
+    }
+  }
+}

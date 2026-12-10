@@ -30,6 +30,7 @@ import {
   type LatencyTone,
 } from "@/lib/edgeProbe";
 import { CmdqPanel } from "./CmdqPanel";
+import { ReqBranchCard } from "./ReqBranchCard";
 import { ReqStatusPicker } from "./ReqStatusPicker";
 import { ApprovalPanel } from "./ApprovalPanel";
 
@@ -436,6 +437,14 @@ export function RequirementPanel() {
     userDriven: boolean;
   } | null>(null);
 
+  /**
+   * 需求详情弹卡（DSK-REQ-496）：点需求标题打开 ReqBranchCard
+   * （编号 / 需求分支 / 公司规范分支 / 涉及仓库），与项目需求大视图（DSK-REQ-482 点编号）
+   * 同一组件同一口径。根容器缺 relative，弹窗按最近定位祖先（app-shell）全窗居中，
+   * 长规范分支有足够宽度；点空白处关闭。
+   */
+  const [branchCard, setBranchCard] = useState<{ reqId: string; title: string } | null>(null);
+
   /** 右侧栏视图：需求（会话绑定）/ 队列（cmdq 任务）/ 审批（待用户裁决的事项）。 */
   const [panelTab, setPanelTab] = useState<PanelTab>(readPanelTab);
   useEffect(() => {
@@ -677,6 +686,7 @@ export function RequirementPanel() {
                     userDriven: req.userDriven === true,
                   })
                 }
+                onShowDetail={() => setBranchCard({ reqId: req.id, title: req.title })}
               />
             ))}
             {requirements.length > PROJECT_RENDER_LIMIT && (
@@ -709,6 +719,14 @@ export function RequirementPanel() {
                     `${statusPicker.reqId} ${next ? "已标记" : "已取消"}「亲自控制」`,
                   );
               }}
+            />
+          )}
+          {/* 需求详情弹卡（DSK-REQ-496）：点标题打开；编号点击仍是复制（卡片内第一行）。 */}
+          {branchCard && (
+            <ReqBranchCard
+              reqId={branchCard.reqId}
+              title={branchCard.title}
+              onClose={() => setBranchCard(null)}
             />
           )}
           {/* 底部动作条（REQ-391）：针对当前选中需求；卡片内不再放按钮 */}
@@ -780,12 +798,15 @@ function RequirementCard({
   selected,
   onSelect,
   onPickStatus,
+  onShowDetail,
 }: {
   req: PanelRequirement;
   selected: boolean;
   onSelect: () => void;
   /** 点状态胶囊 → 打开状态切换弹窗（REQ-415）：不必再开 Panel 网页改状态。 */
   onPickStatus: () => void;
+  /** 点需求标题 → 打开详情弹卡（DSK-REQ-496）：分支 / 规范分支 / 涉及仓库。 */
+  onShowDetail: () => void;
 }) {
   // REQ-391：动作按钮已移到侧栏底部（针对选中需求），卡片本身只负责选中与三要素展示。
 
@@ -806,8 +827,26 @@ function RequirementCard({
         </span>
       </div>
       <div
-        className="mt-1 line-clamp-3 text-[11px] leading-snug text-ink"
-        title={req.title}
+        role="button"
+        data-role="req-title-detail"
+        tabIndex={0}
+        title={`查看需求详情（分支 / 规范分支 / 涉及仓库）\n${req.title}`}
+        onClick={(e) => {
+          // 标题是卡片上的独立热区（DSK-REQ-496）：拦住冒泡，选中顺带做（底部动作条对齐），
+          // 弹卡由父级渲染。编号点击（上面）仍是复制，互不影响。
+          e.preventDefault();
+          e.stopPropagation();
+          onSelect();
+          onShowDetail();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelect();
+            onShowDetail();
+          }
+        }}
+        className="mt-1 cursor-pointer line-clamp-3 text-[11px] leading-snug text-ink transition hover:text-accent hover:underline"
       >
         {req.title || "(无标题)"}
       </div>

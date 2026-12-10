@@ -21,7 +21,14 @@ import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
 import { cn } from "@/lib/utils";
 import { pollDue, reqPanelIntervalMs, requirementPageUrl } from "@/lib/reqPanel";
-import { markRosterUsed, RECENT_LIMIT, rosterOption, splitRosterByUsage } from "@/lib/roster";
+import {
+  MANUAL_ROSTER_VALUE,
+  markRosterUsed,
+  normalizeManualEmail,
+  RECENT_LIMIT,
+  rosterOption,
+  splitRosterByUsage,
+} from "@/lib/roster";
 import {
   EDGE_HISTORY_LIMIT,
   EDGE_LATENCY_POLL_MS,
@@ -1091,6 +1098,9 @@ function ProductTesterPicker({
       : null,
   );
   const [saving, setSaving] = useState<"product" | "tester" | null>(null);
+  /** 手填邮箱的原地输入状态（DSK-REQ-500）：null = 正常下拉表现。 */
+  const [manual, setManual] = useState<{ field: "product" | "tester"; value: string } | null>(null);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (roster) return;
@@ -1110,9 +1120,9 @@ function ProductTesterPicker({
     };
   }, [roster]);
 
-  const write = async (field: "product" | "tester", value: string) => {
+  const write = async (field: "product" | "tester", value: string): Promise<boolean> => {
     const current = field === "product" ? req.product : req.tester;
-    if (value === (current ?? "")) return;
+    if (value === (current ?? "")) return true;
     setSaving(field);
     try {
       await agentClient.setRequirementProductTester({
@@ -1127,6 +1137,7 @@ function ProductTesterPicker({
         .getState()
         .pushNotice(`${req.id} 关联${field === "product" ? "产品" : "测试"}已更新`);
       onSaved();
+      return true;
     } catch (err) {
       useAgentStore
         .getState()
@@ -1134,6 +1145,7 @@ function ProductTesterPicker({
           `写入关联${field === "product" ? "产品" : "测试"}失败：${err instanceof Error ? err.message : String(err)}`,
         );
       onSaved(); // 回读真值，回滚下拉显示
+      return false;
     } finally {
       setSaving(null);
     }
@@ -1154,10 +1166,66 @@ function ProductTesterPicker({
     });
   };
 
+  /** 手填邮箱（DSK-REQ-500）：名单空/名单外的新人时从下拉切到小输入框，提交后同样自动入名单。 */
+  const submitManual = (field: "product" | "tester", value: string) => {
+    // 守卫：Enter 提交后输入框卸载可能再触发一次 blur，别重复 PATCH。
+    if (submittingRef.current) return;
+    const email = normalizeManualEmail(value);
+    if (!email) {
+      useAgentStore.getState().pushNotice("请输入邮箱（可用逗号分隔多个）");
+      return;
+    }
+    submittingRef.current = true;
+    void write(field, email)
+      .then((ok) => {
+        // 失败时保留输入框与原文，方便改完重试。
+        if (ok) setManual(null);
+      })
+      .finally(() => {
+        submittingRef.current = false;
+      });
+  };
+
+  /** 下拉末尾的「手填邮箱」入口：名单里没有的新人靠它首次绑定（绑完自动入名单）。 */
+  const manualOption = (field: "product" | "tester") => (
+    <option key={`${field}-manual`} value={MANUAL_ROSTER_VALUE} title="名单里没有？手动输入邮箱，提交后自动入名单">
+      ＋ 输入邮箱…
+    </option>
+  );
+
   const renderPicker = (field: "product" | "tester") => {
     const label = field === "product" ? "产品" : "测试";
     const value = field === "product" ? req.product : req.tester;
     const entries = roster?.[field] ?? [];
+    if (manual?.field === field) {
+      return (
+        <input
+          data-role={`req-${field}-manual`}
+          // eslint-disable-next-line jsx-a11y/no-autofocus -- 选中「输入邮箱…」后立即输入是预期交互
+          autoFocus
+          value={manual.value}
+          disabled={saving !== null}
+          placeholder={`${label}邮箱（可用逗号分隔多个）`}
+          title={`手动填${label}邮箱：回车提交（自动加入名单），Esc 取消`}
+          onChange={(e) => setManual({ field, value: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              submitManual(field, manual.value);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              setManual(null);
+            }
+          }}
+          onBlur={() => {
+            // 失焦且没内容 = 放弃；有内容当作确认（避免手滑点旁边就丢输入）。
+            if (manual.value.trim()) submitManual(field, manual.value);
+            else setManual(null);
+          }}
+          className="min-w-0 flex-1 rounded border border-border-subtle bg-surface-sunken/50 px-1 py-0.5 text-[10px] leading-none text-ink placeholder:text-ink-muted/40 disabled:opacity-50"
+        />
+      );
+    }
     const { recent, rest } = splitRosterByUsage(entries);
     const toOption = rosterOption;
     // 名单外当前值（历史手填/多邮箱）：追加只读显示项，选它 = no-op 不误清。
@@ -1183,17 +1251,29 @@ function ProductTesterPicker({
         }
         disabled={saving !== null}
         value={value ?? ""}
-        onChange={(e) => void write(field, e.target.value)}
+        onChange={(e) => {
+          if (e.target.value === MANUAL_ROSTER_VALUE) {
+            setManual({ field, value: "" });
+            return;
+          }
+          void write(field, e.target.value);
+        }}
         className="min-w-0 flex-1 truncate rounded border border-border-subtle bg-surface-sunken/50 px-1 py-0.5 text-[10px] leading-none text-ink-muted transition hover:text-ink disabled:opacity-50"
       >
         <option value="">{saving === field ? "保存中…" : "无"}</option>
         {grouped ? (
           <>
             <optgroup label="最近使用">{recentOpts.map(option)}</optgroup>
-            <optgroup label="全部名单">{restOpts.map(option)}</optgroup>
+            <optgroup label="全部名单">
+              {restOpts.map(option)}
+              {manualOption(field)}
+            </optgroup>
           </>
         ) : (
-          [...recentOpts, ...restOpts].map(option)
+          <>
+            {[...recentOpts, ...restOpts].map(option)}
+            {manualOption(field)}
+          </>
         )}
       </select>
     );

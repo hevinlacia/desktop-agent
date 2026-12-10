@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { PanelRosterEntry } from "@shared/protocol";
-import { markRosterUsed, RECENT_LIMIT, rosterOption, splitRosterByUsage } from "./roster";
+import {
+  markRosterUsed,
+  normalizeManualEmail,
+  RECENT_LIMIT,
+  rosterOption,
+  splitRosterByUsage,
+} from "./roster";
 
 function entry(email: string, name = email, lastUsedAt?: string): PanelRosterEntry {
   return { name, email, lastUsedAt };
@@ -74,5 +80,22 @@ describe("markRosterUsed", () => {
     const entries = [entry("old@x.com", "旧人", "2026-01-01T00:00:00Z")];
     const { recent } = splitRosterByUsage(markRosterUsed(entries, "new@x.com", now));
     expect(recent.map((e) => e.email)).toEqual(["new@x.com", "old@x.com"]);
+  });
+});
+
+describe("normalizeManualEmail", () => {
+  it("单邮箱 / 多邮箱（逗号、分号、空白分隔）统一成「, 」连接", () => {
+    expect(normalizeManualEmail("  a@x.com ")).toBe("a@x.com");
+    expect(normalizeManualEmail("a@x.com, b@x.com")).toBe("a@x.com, b@x.com");
+    expect(normalizeManualEmail("a@x.com;b@x.com")).toBe("a@x.com, b@x.com");
+    expect(normalizeManualEmail("a@x.com\nb@x.com")).toBe("a@x.com, b@x.com");
+  });
+
+  it("不像邮箱的一律拒绝（调用方提示重填，不做猜测）", () => {
+    expect(normalizeManualEmail("")).toBeNull();
+    expect(normalizeManualEmail("   ")).toBeNull();
+    expect(normalizeManualEmail("张三")).toBeNull();
+    expect(normalizeManualEmail("a@x")).toBeNull();
+    expect(normalizeManualEmail("a@x.com, 张三")).toBeNull();
   });
 });

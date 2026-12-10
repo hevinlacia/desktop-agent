@@ -3,8 +3,11 @@ import {
   approvalDeliveryPlan,
   approvalIsExpired,
   approvalNotifySuperText,
+  approvalPendingIndex,
+  approvalSessionHit,
   approvalStatusLabel,
   approvalTypeLabel,
+  EMPTY_APPROVAL_PENDING,
   normalizeApprovalItem,
   normalizeApprovalItems,
 } from "./approval-queue";
@@ -151,5 +154,42 @@ describe("展示用标签与过期判定", () => {
     expect(approvalIsExpired({ expiresAt: 100 }, 99)).toBe(false);
     expect(approvalIsExpired({ expiresAt: 100 }, 100)).toBe(true);
     expect(approvalIsExpired({ expiresAt: 0 }, 9_999_999)).toBe(false);
+  });
+});
+
+describe("待裁决会话定位（DSK-REQ-497）", () => {
+  const sid = "01a25de4-8704-75f4-8aa3-28e8088cf38f";
+  const file = "/home/u/.pi/agent/sessions/proj/20261210T0259_".concat(sid, ".jsonl");
+
+  it("只数 pending；sessionFile 同时收绝对路径与 basename", () => {
+    const idx = approvalPendingIndex([
+      { status: "pending", source: { kind: "sibling-dialog", sessionFile: file } },
+      { status: "decided", source: { kind: "sibling-dialog", sessionFile: file } },
+      { status: "pending", source: { kind: "orchestrator-decision" } },
+    ]);
+    expect(idx.count).toBe(2);
+    expect(idx.paths).toContain(file);
+    expect(idx.paths).toContain(file.split("/").pop());
+    expect(idx.sessionIds).toEqual([]);
+  });
+
+  it("subagent-appeal 的 sessionId 收进 sessionIds；空白串忽略", () => {
+    const idx = approvalPendingIndex([
+      { status: "pending", source: { kind: "subagent-appeal", cmdqTaskId: "t1", sessionId: sid } },
+      { status: "pending", source: { kind: "subagent-appeal", cmdqTaskId: "t2", sessionId: "  " } },
+    ]);
+    expect(idx.count).toBe(2);
+    expect(idx.sessionIds).toEqual([sid]);
+  });
+
+  it("行命中：绝对路径 / basename / `<ts>_<sid>.jsonl` 后缀三式；空索引不命中", () => {
+    const idx = approvalPendingIndex([
+      { status: "pending", source: { kind: "sibling-dialog", sessionFile: file, sessionId: sid } },
+    ]);
+    expect(approvalSessionHit(file, idx)).toBe(true);
+    expect(approvalSessionHit("/some/other/mount/".concat(file.split("/").pop() ?? ""), idx)).toBe(true);
+    expect(approvalSessionHit("/x/".concat("20261210T0259_", sid, ".jsonl"), idx)).toBe(true);
+    expect(approvalSessionHit("/x/别的会话.jsonl", idx)).toBe(false);
+    expect(approvalSessionHit(file, EMPTY_APPROVAL_PENDING)).toBe(false);
   });
 });

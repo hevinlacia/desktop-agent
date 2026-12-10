@@ -16,6 +16,7 @@ import type { AppConfig, SessionGroup } from "@shared/protocol";
 import { activeGroup, addGroup, clearGroupLastSession, clearSuperAgent, closeSession, ensureGroups, filterSessions, groupRunState, groupIdForSuperAgent, historySessions, lastActiveSessionFor, openSession, pinSuperAgentFirst, rememberSessionGroup, removeGroup, renameGroup, reorderOpenSession, setActiveGroup, setSuperAgent, superAgentFor, type GroupState } from "@shared/session-groups";
 import { agentClient, configClient, type SessionSummary } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
+import { approvalSessionHit } from "@shared/approval-queue";
 import { cn } from "@/lib/utils";
 import { cachedSessionName, rememberSessionNames, sessionLabel, SUPER_AGENT_TITLE, usableRequirement } from "@/lib/sessionLabel";
 
@@ -45,6 +46,8 @@ export function SessionGroups() {
   // 切换中的目标会话优先高亮（REQ-352）：冷加载几百 ms 期间侧栏立即反映用户点击。
   const switchSession = useAgentStore((s) => s.switchSession);
   const sessionStatuses = useAgentStore((s) => s.sessionStatuses);
+  // 审批队列待裁决索引（DSK-REQ-497）：会话/分组蓝点的数据源（需求栏常驻轮询回写）。
+  const approvalPending = useAgentStore((s) => s.approvalPending);
   // 前台会话的运行状态在 store 里有权威值（runStarted/runSettled 维护），不依赖 host 广播
   // （REQ-361 补丁）：广播链路任何抖动（host 未重启/键失配/时序）都不该让当前会话的组点熄灭。
   const running = useAgentStore((s) => s.running);
@@ -112,6 +115,12 @@ export function SessionGroups() {
     }
     return out;
   }, [sessionStatuses, state]);
+
+  /** 会话行是否在审批队列有待裁决项（DSK-REQ-497）：路径/basename/sessionId 后缀三式命中。 */
+  const hasApproval = useCallback(
+    (path: string) => approvalSessionHit(path, approvalPending),
+    [approvalPending],
+  );
 
   const activeByGroup = useMemo(() => {
     const out = new Map<string, number>();
@@ -595,6 +604,10 @@ export function SessionGroups() {
                       }
                     : effectiveStatuses;
                 const s = groupRunState(state.openSessions[g.id] ?? [], merged);
+                // 审批待裁决（DSK-REQ-497）插在授权之后、运行中之前：也是「用户不看就卡住」的状态。
+                if (s === "question" || s === "permission") return s;
+                const anyApproval = (state.openSessions[g.id] ?? []).some((p) => hasApproval(p));
+                if (anyApproval) return "approval";
                 if (s) return s;
                 // 兜底（REQ-361）：重启恢复可能产生「未登记进组清单的当前会话」（孤儿会话），
                 // 成员扫描找不到它——激活组直接反映当前会话的运行状态。
@@ -672,6 +685,7 @@ export function SessionGroups() {
                 path={path}
                 label={name}
                 active={path === (pendingSessionFile ?? currentFile)}
+                approvalPending={hasApproval(path)}
                 status={
                   path === currentFile
                     ? {
@@ -796,8 +810,8 @@ function GroupRow({
   activeCount: number;
   /** 分组是会话的容器，至少保留一个：删最后一个要禁止（REQ-344 ③）。 */
   canDelete: boolean;
-  /** 组内聚合状态（REQ-360/422）：question > permission > running > 无。 */
-  status: "question" | "permission" | "running" | null;
+  /** 组内聚合状态（REQ-360/422/497）：question > permission > approval > running > 无。 */
+  status: "question" | "permission" | "approval" | "running" | null;
   onPick: () => void;
   onRename: (label: string) => void;
   onDelete: () => void;
@@ -877,7 +891,9 @@ function GroupRow({
                 ? "分组内有会话等你回答问题"
                 : status === "permission"
                   ? "分组内有会话等待授权"
-                  : "分组内有会话运行中"
+                  : status === "approval"
+                    ? "分组内有会话在审批队列待裁决"
+                    : "分组内有会话运行中"
             }
             className={cn(
               "size-1.5 shrink-0 rounded-full",
@@ -885,7 +901,9 @@ function GroupRow({
                 ? "animate-pulse bg-sky-400"
                 : status === "permission"
                   ? "bg-amber-400"
-                  : "animate-pulse bg-emerald-400",
+                  : status === "approval"
+                    ? "bg-sky-400/80"
+                    : "animate-pulse bg-emerald-400",
             )}
           />
         )}
@@ -976,6 +994,7 @@ function SessionRow({
   subtitle,
   active,
   status,
+  approvalPending = false,
   superAgent,
   dragEnabled,
   hintEdge,
@@ -993,6 +1012,8 @@ function SessionRow({
   active?: boolean;
   /** 池内实时状态：运行中绿点、申请权限黄点（REQ-346 修复轮四）。 */
   status?: { running: boolean; permission: boolean; pendingKind?: "question" | "permission" | null };
+  /** 审批队列有待裁决项（DSK-REQ-497）：蓝点提示，优先级在提问/授权之后。 */
+  approvalPending?: boolean;
   /** 这条是分组的 super agent 会话（REQ-443）：行上加个机器人标记，与普通会话区分。 */
   superAgent?: boolean;
   /** 可拖拽排序（DSK-REQ-493）：搜索态/忙时/super 行（展示顶置）不可拖。 */
@@ -1020,18 +1041,22 @@ function SessionRow({
           ? "question"
           : status?.permission
             ? "permission"
-            : status?.running
-              ? "running"
-              : undefined
+            : approvalPending
+              ? "approval"
+              : status?.running
+                ? "running"
+                : undefined
       }
       title={
         status?.pendingKind === "question"
           ? "等你回答问题（切过去即可作答）"
           : status?.permission
             ? "等待权限/输入"
-            : status?.running
-              ? "运行中"
-              : undefined
+            : approvalPending
+              ? "审批队列有待裁决事项（右栏「审批」tab）"
+              : status?.running
+                ? "运行中"
+                : undefined
       }
       className={cn(
         "group mb-0.5 flex select-none items-center gap-1 rounded-md px-2 py-1 transition",
@@ -1066,7 +1091,16 @@ function SessionRow({
       {status?.permission && status?.pendingKind !== "question" && (
         <span className="size-1.5 shrink-0 rounded-full bg-amber-400" title="申请权限/等待输入" />
       )}
-      {status?.running && !status?.permission && (
+      {/* 审批待裁决（DSK-REQ-497）：静态蓝点（提问是脉冲蓝，同色系但节奏不同）；
+          优先级在提问/授权之后——后两者在会话内就有弹窗可答，蓝点不叠发。 */}
+      {approvalPending && status?.pendingKind !== "question" && !status?.permission && (
+        <span
+          data-role="session-approval-dot"
+          className="size-1.5 shrink-0 rounded-full bg-sky-400/80"
+          title="审批队列有待裁决事项"
+        />
+      )}
+      {status?.running && !status?.permission && !approvalPending && (
         <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400" title="运行中" />
       )}
       {onClose && (

@@ -172,6 +172,12 @@ export type AgentToMain =
    * hub 查同来源的 pending 项并落裁决（decidedBy=会话内直答）。找不到就静默跳过——
    * 入队失败/不存在都没关系，对话框本身已经答完，不回压给宿主。
    */
-  | { kind: "approvalAutoDecide"; sessionFile: string; dialogId: string; choice: string };
+  | { kind: "approvalAutoDecide"; sessionFile: string; dialogId: string; choice: string }
+  /**
+   * 取消自动撤回（DSK-REQ-502）：用户关闭/取消了已入队的对话框，队列里那条 pending 项
+   * 不该再等人答。请主进程去 hub 查同来源的 pending 项并 withdraw（原因=会话内已取消）。
+   * 找不到就静默跳过——同 approvalAutoDecide，不回压给宿主。
+   */
+  | { kind: "approvalAutoWithdraw"; sessionFile: string; dialogId: string; reason: string };
 
 export type AgentStatus = "ready" | "restarting" | "crashed";

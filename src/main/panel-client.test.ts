@@ -13,6 +13,7 @@ import {
   fetchSessionRequirements,
   setRequirementProductTester,
   isOnRealLan,
+  withdrawApprovalQueue,
   normalizeReleaseAttachments,
   sessionRequirementIds,
   summarize,
@@ -392,6 +393,47 @@ describe("decideApprovalQueue", () => {
     expect(mustFail(await decideApprovalQueue({ id: STORED.id, choice: "A", version: 1, configUrl: HUB, postJson: post })).error).toContain(
       "不要重复提交",
     );
+  });
+});
+
+describe("withdrawApprovalQueue", () => {
+  it("成功：POST withdraw，reason 非空才带；回撤回后的条目", async () => {
+    const { post, calls } = postStub([
+      { status: 200, payload: { ok: true, item: { ...STORED, status: "withdrawn", version: 2 } } },
+    ]);
+    const res = await withdrawApprovalQueue({ id: STORED.id, reason: "发起会话内已取消", configUrl: HUB, postJson: post });
+    expect(mustOk(res).item.status).toBe("withdrawn");
+    expect(calls).toEqual([
+      { url: `${HUB}/api/approval/queue/${STORED.id}/withdraw`, body: { reason: "发起会话内已取消" } },
+    ]);
+
+    const { post: post2, calls: calls2 } = postStub([{ status: 200, payload: { ok: true, item: { ...STORED, status: "withdrawn", version: 2 } } }]);
+    await withdrawApprovalQueue({ id: STORED.id, reason: "  ", configUrl: HUB, postJson: post2 });
+    expect(calls2[0]?.body).toEqual({});
+  });
+
+  it("空 id 直接判失败，不发请求", async () => {
+    const { post, calls } = postStub([]);
+    expect((await withdrawApprovalQueue({ id: "  ", configUrl: HUB, postJson: post })).ok).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("非 pending（409 already-decided / already-withdrawn）与 404：hub 明确答复，不换入口重试", async () => {
+    const decided = { ...STORED, status: "decided" as const, choice: "A", version: 2 };
+    const { post } = postStub([{ status: 409, payload: { ok: false, reason: "already-decided", current: decided } }]);
+    const res = mustFail(await withdrawApprovalQueue({ id: STORED.id, configUrl: HUB, postJson: post }));
+    expect(res.error).toContain("这条已被裁决");
+    expect(res.current).toEqual(decided);
+
+    const { post: post2 } = postStub([{ status: 404, payload: { ok: false, error: "not found" } }]);
+    expect(mustFail(await withdrawApprovalQueue({ id: "apq-x", configUrl: HUB, postJson: post2 })).error).toContain("没有这条待决项");
+  });
+
+  it("网络错误才换下一个候选地址", async () => {
+    const { post, calls } = postStub([new Error("ECONNREFUSED"), { status: 200, payload: { ok: true, item: { ...STORED, status: "withdrawn", version: 2 } } }]);
+    const res = mustOk(await withdrawApprovalQueue({ id: STORED.id, configUrl: HUB, postJson: post }));
+    expect(res.hubUrl).toBe(EDGE);
+    expect(calls.map((c) => c.url.split("/api")[0])).toEqual([HUB, EDGE]);
   });
 });
 

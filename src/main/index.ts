@@ -24,6 +24,7 @@ import {
   fetchDeployFreeze,
   setDeployFreeze,
   setPanelCmdqPool,
+  withdrawApprovalQueue,
 } from "./panel-client";
 import { probeEdge } from "./edgeProbe";
 import { hubTrafficSummary } from "./hubTraffic";
@@ -246,6 +247,30 @@ function wireAgentStreams(): void {
       console.warn(`[approval] 直答自动完结异常：${errorMessage(err)}`);
     });
   });
+  // 取消自动撤回（DSK-REQ-502）：用户关闭/取消了已入队的对话框，hub 上的对应 pending 项
+  // 不该再等人答（没人会答，hub 也不会自动收）——查同来源的 pending 项落撤回。
+  // 找不到就静默：入队失败/已被面板裁决/条目已终态都属正常，弹窗本身已关闭，不需要回压。
+  agent.onApprovalAutoWithdraw.add(({ sessionFile, dialogId, reason }) => {
+    void (async () => {
+      const list = await fetchApprovalQueue({ status: "pending", configUrl: getConfig().panelUrl });
+      if (!list.ok) {
+        console.warn(`[approval] 取消撤回查队列失败：${list.error}`);
+        return;
+      }
+      const matched = list.items.find(
+        (it) =>
+          it.source.kind === "sibling-dialog" &&
+          it.source.dialogId === dialogId &&
+          (it.source.sessionFile ?? "") === sessionFile,
+      );
+      if (!matched) return;
+      const res = await withdrawApprovalQueue({ id: matched.id, reason, configUrl: getConfig().panelUrl });
+      if (res.ok) console.log(`[approval] 取消自动撤回 ${res.item.id}（${reason}）`);
+      else console.warn(`[approval] 取消自动撤回失败（${matched.id}）：${res.error}`);
+    })().catch((err: unknown) => {
+      console.warn(`[approval] 取消自动撤回异常：${errorMessage(err)}`);
+    });
+  });
   agent.onEvent.add((event) => {
     sendToRenderer(AGENT_EVENT_CHANNEL, event);
     currentServe()?.broadcast({ kind: "event", event });
@@ -456,6 +481,13 @@ function createHandlers(): CommandHandlers {
         steer: (cmdqTaskId, input) => steerCmdqTask({ id: cmdqTaskId, input }),
         notifySuper: (text, groupPath) => agent.promptSuper(text, undefined, groupPath),
       }),
+    // 撤回待决项（DSK-REQ-502）：审批面板的人工兜底出口——取消弹窗/宿主重启后的孤儿、
+    // 误入队的条目，在 UI 里一键收掉，不用再手调 hub API。仅 pending 可撤（hub 校验）。
+    agent_approval_withdraw: async ({ id, reason }) => {
+      const res = await withdrawApprovalQueue({ id, reason, configUrl: getConfig().panelUrl });
+      if (!res.ok) throw new Error(res.error);
+      return { item: res.item };
+    },
     window_minimize: () => minimizeWindow(),
     window_close: () => closeWindow(),
     window_toggle_maximize: () => toggleMaximize(),

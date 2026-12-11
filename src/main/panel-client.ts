@@ -1772,6 +1772,50 @@ export async function decideApprovalQueue(opts: {
   return { ok: false, hubUrl: posted.hubUrl, ...failure };
 }
 
+export type ApprovalWithdrawResult =
+  | { ok: true; hubUrl: string; item: ApprovalQueueItem }
+  | { ok: false; hubUrl: string; error: string; current: ApprovalQueueItem | null };
+
+/**
+ * 撤回一条待决项（`POST /api/approval/queue/:id/withdraw`，DSK-REQ-502）。
+ *
+ * 与裁决不同：撤回不 CAS version（hub 端只要求 pending），发起方「这问题不需要人答了」就是
+ * 充分理由——弹窗被用户取消、发起会话已结束、面板兜底清理孤儿，都是同一句话。
+ */
+export async function withdrawApprovalQueue(opts: {
+  id: string;
+  reason?: string;
+  configUrl: string;
+  postJson?: PostJson;
+  timeoutMs?: number;
+}): Promise<ApprovalWithdrawResult> {
+  const candidates = candidateHubUrls(opts.configUrl);
+  const id = opts.id.trim();
+  if (!id) {
+    return { ok: false, hubUrl: candidates[0] ?? "", error: "缺少待决项编号", current: null };
+  }
+  const posted = await postHubJson({
+    candidates,
+    path: `/api/approval/queue/${encodeURIComponent(id)}/withdraw`,
+    body: opts.reason?.trim() ? { reason: opts.reason.trim() } : {},
+    postJson: opts.postJson ?? defaultPostJson,
+    timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
+  });
+  if ("error" in posted) return { ok: false, hubUrl: posted.hubUrl, error: posted.error, current: null };
+  if (posted.status >= 200 && posted.status < 300) {
+    const item = normalizeApprovalItem(isRecord(posted.payload) ? posted.payload.item : null);
+    if (item) return { ok: true, hubUrl: posted.hubUrl, item };
+    return {
+      ok: false,
+      hubUrl: posted.hubUrl,
+      error: "hub 已受理撤回，但返回的条目无法识别：切到「已裁决」筛可核对（withdrawn 也归在这里）",
+      current: null,
+    };
+  }
+  const failure = approvalDecideFailure(posted.status, posted.payload);
+  return { ok: false, hubUrl: posted.hubUrl, ...failure };
+}
+
 // ---- 需求「亲自控制」标记（DSH-REQ-481：hub `/api/requirement/user-driven`）----------
 //
 // 标记的 SSOT 在 hub；桌面端只做两件事：状态弹窗里人工勾选（source=manual）、

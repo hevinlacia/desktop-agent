@@ -813,6 +813,17 @@ export interface RequirementStatusSetResult {
   error?: string;
 }
 
+/**
+ * 会话绑定需求（DSK-REQ-501）：`POST /api/requirement/associate` 的结果。
+ * `boundReqIds` 是实际落库的绑定目标（需求组时含全部成员，通常 ≥1 条）。
+ */
+export interface RequirementAssociateResult {
+  ok: boolean;
+  hubUrl: string;
+  boundReqIds?: string[];
+  error?: string;
+}
+
 export interface DeployFreezeState {
   ok: boolean;
   hubUrl: string;

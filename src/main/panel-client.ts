@@ -24,6 +24,7 @@ import type {
   PanelRequirementRepoRef,
   PanelRoster,
   PanelRosterEntry,
+  RequirementAssociateResult,
   UserDrivenSource,
 } from "../shared/protocol";
 import { matchProjectForPath } from "../shared/projectMatch";
@@ -600,6 +601,72 @@ export async function setRequirementStatus(opts: {
       // 45s TTL 内拿到的仍是旧列表，行状态看起来“没变”。
       projectListCache = null;
       return { ok: true, hubUrl };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, hubUrl: candidates[0] ?? "", error: lastError };
+}
+
+/**
+ * 把 session 绑定到需求（POST /api/requirement/associate，DSK-REQ-501）。
+ *
+ * 与 hub 侧 `/api/requirement/new-session` 终端命令路径共用同一条持久关联
+ * （associations.json）：落库后 pi 的 agent-panel-context 扩展按当前 sessionId
+ * 反查绑定（by-session）并每轮自动注入需求上下文，桌面端无需 append-system-prompt。
+ * 需求组语义由 hub 处理：一次调用同时绑定组与全部成员（boundReqIds 可 >1）。
+ */
+export async function associateRequirementSession(opts: {
+  reqId: string;
+  sessionId: string;
+  configUrl: string;
+  timeoutMs?: number;
+}): Promise<RequirementAssociateResult> {
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const body = JSON.stringify({ reqId: opts.reqId, sessionId: opts.sessionId });
+      try {
+        const res = await hubFetch(`${hubUrl}/api/requirement/associate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body,
+          signal: controller.signal,
+        });
+        const text = await res.text();
+        noteHubResponse({
+          kind: "panel",
+          response: res,
+          bodyBytes: Buffer.byteLength(text),
+          upBytes: Buffer.byteLength(body),
+        });
+        if (!res.ok) {
+          let detail = text.slice(0, 400);
+          try {
+            const parsed = JSON.parse(text) as { error?: string; message?: string };
+            detail = parsed.error || parsed.message || detail;
+          } catch {
+            /* 非 JSON：保留原文 */
+          }
+          throw new Error(`HTTP ${res.status}：${detail}`);
+        }
+        let boundReqIds: string[] | undefined;
+        try {
+          const parsed = JSON.parse(text) as { boundReqIds?: unknown };
+          if (Array.isArray(parsed.boundReqIds)) {
+            boundReqIds = parsed.boundReqIds.filter((v): v is string => typeof v === "string");
+          }
+        } catch {
+          /* 绑定已成功，解析失败不作为错误 */
+        }
+        return { ok: true, hubUrl, ...(boundReqIds ? { boundReqIds } : {}) };
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
     }

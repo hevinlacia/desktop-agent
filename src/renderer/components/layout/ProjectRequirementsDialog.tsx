@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ClipboardList, ExternalLink, FileDiff, Loader2, RefreshCw, Search } from "lucide-react";
+import {
+  ClipboardList,
+  ExternalLink,
+  FileDiff,
+  Loader2,
+  MessageSquarePlus,
+  RefreshCw,
+  Search,
+} from "lucide-react";
 import type { PanelProjectRequirementBundle, PanelRequirement } from "@shared/protocol";
 import { agentClient } from "@/services/agentClient";
 import { useAgentStore } from "@/stores/useAgentStore";
@@ -44,7 +52,42 @@ export function ProjectRequirementsDialog() {
   } | null>(null);
   /** 分支名卡片（DSH-REQ-482）：点编号弹出，复制需求分支 / 公司规范分支。 */
   const [branchCard, setBranchCard] = useState<{ reqId: string; title: string } | null>(null);
+  /** 正在「新建绑定会话」的需求编号（DSK-REQ-501）：按钮转圈 + 防并发（一次只建一个）。 */
+  const [creatingFor, setCreatingFor] = useState<string | null>(null);
+  /** 新建绑定会话失败（弹窗留现场；newSession 可能已成功，错误文案落在弹窗里）。 */
+  const [createError, setCreateError] = useState<{ reqId: string; message: string } | null>(null);
   const path = view?.path ?? "";
+
+  /**
+   * 新建会话并绑定该需求（DSK-REQ-501）：newSession（cwd=当前分组，REQ-409 同口径）
+   * 拿到 sessionId 后调 hub associate 落库；绑定后 agent-panel-context 扩展每轮
+   * 自动注入需求上下文，右栏 5s 轮询也会亮出绑定。成功关弹窗，失败留弹窗展示错误。
+   */
+  const createBoundSession = async (req: PanelRequirement) => {
+    if (creatingFor) return;
+    const groupPath = view?.path ?? "";
+    setCreatingFor(req.id);
+    setCreateError(null);
+    try {
+      const store = useAgentStore.getState();
+      await store.newSession(groupPath || undefined);
+      const sessionId = useAgentStore.getState().sessionId;
+      if (!sessionId) throw new Error("新会话没有拿到 sessionId");
+      const res = await agentClient.associateRequirement(req.id, sessionId);
+      if (!res.ok) throw new Error(res.error ?? "绑定失败");
+      const bound = res.boundReqIds?.filter(Boolean).length ?? 1;
+      useAgentStore
+        .getState()
+        .pushNotice(
+          `已新建会话并绑定 ${req.id}${req.title ? ` ${req.title}` : ""}${bound > 1 ? `（需求组共 ${bound} 条）` : ""}`,
+        );
+      close();
+    } catch (e) {
+      setCreateError({ reqId: req.id, message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setCreatingFor(null);
+    }
+  };
 
   const load = useMemo(
     () => async () => {
@@ -211,11 +254,28 @@ export function ProjectRequirementsDialog() {
             {query ? "没有匹配的需求" : "没有符合当前筛选的需求"}
           </div>
         )}
+        {createError && (
+          <div
+            data-role="project-req-create-error"
+            className="mx-1 mb-1 rounded-md border border-border-subtle bg-surface px-2 py-1.5 text-[11px] leading-relaxed"
+          >
+            新建绑定会话失败（{createError.reqId}）：{createError.message}
+            <button
+              type="button"
+              className="ml-2 text-accent hover:underline"
+              onClick={() => setCreateError(null)}
+            >
+              知道了
+            </button>
+          </div>
+        )}
         {page.map((req) => (
           <Row
             key={req.id}
             req={req}
             hubUrl={hubUrl}
+            creating={creatingFor === req.id}
+            onNewSession={() => void createBoundSession(req)}
             onPickStatus={() =>
               setStatusPicker({
                 reqId: req.id,
@@ -340,16 +400,21 @@ function Chip({
   );
 }
 
-/** 一行需求：状态 · 编号 · 标题 · 类别/活跃时间 · 差异 / 跳转。 */
+/** 一行需求：状态 · 编号 · 标题 · 类别/活跃时间 · 新建绑定会话 / 差异 / 跳转。 */
 function Row({
   req,
   hubUrl,
+  creating,
+  onNewSession,
   onDiff,
   onPickStatus,
   onShowBranches,
 }: {
   req: PanelRequirement;
   hubUrl: string;
+  /** 本行正在创建绑定会话（DSK-REQ-501）：转圈置顶展示，其余行按钮禁用由父层 creatingFor 守卫。 */
+  creating: boolean;
+  onNewSession: () => void;
   onDiff: () => void;
   /** 点状态徽标 → 打开状态切换弹窗（REQ-415 弹窗复用，DSH-REQ-465）。 */
   onPickStatus: () => void;
@@ -391,6 +456,18 @@ function Row({
       <span className="w-16 shrink-0 text-right text-[10px] tabular-nums text-ink-muted/60">
         {formatUpdated(req.updatedAt)}
       </span>
+      <button
+        type="button"
+        data-role="project-req-new-session"
+        title={`新建会话并绑定 ${req.id}`}
+        onClick={onNewSession}
+        className={cn(
+          "shrink-0 rounded p-0.5 text-ink-muted/60 transition hover:bg-surface-raised hover:text-ink",
+          creating ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+        )}
+      >
+        {creating ? <Loader2 size={11} className="animate-spin" /> : <MessageSquarePlus size={11} />}
+      </button>
       <button
         type="button"
         data-role="project-req-diff"

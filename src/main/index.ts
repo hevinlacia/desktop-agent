@@ -53,6 +53,7 @@ import {
   generateRequirementDiff,
   setRequirementStatus,
   setRequirementUserDriven,
+  associateRequirementSession,
 } from "./panel-client";
 import { planUserDrivenRelease, type UserDrivenDetail } from "./userDrivenRelease";
 import {
@@ -595,6 +596,10 @@ function createHandlers(): CommandHandlers {
     },
     panel_req_set_status: async ({ reqId, status, note }) => {
       return await setRequirementStatus({ reqId, status, note, configUrl: getConfig().panelUrl });
+    },
+    // 会话绑定需求（DSK-REQ-501）：项目需求弹窗「新建绑定会话」的落库一步。
+    panel_req_associate_session: async ({ reqId, sessionId }) => {
+      return await associateRequirementSession({ reqId, sessionId, configUrl: getConfig().panelUrl });
     },
     // 发版冻结（REQ-410）：标题栏读/切 Panel 的发版状态。
     panel_deploy_freeze_get: () => fetchDeployFreeze({ configUrl: getConfig().panelUrl }),

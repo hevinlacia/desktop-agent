@@ -118,6 +118,8 @@ export const COMMANDS = [
   "panel_req_status_flow",
   "panel_req_branch_names",
   "panel_req_set_status",
+  // 会话绑定需求（DSK-REQ-501）：项目需求弹窗「新建绑定会话」的落库一步
+  "panel_req_associate_session",
   "panel_deploy_freeze_get",
   "panel_deploy_freeze_set",
   "subagent_open",
@@ -302,6 +304,11 @@ export interface CommandIO {
   panel_req_set_status: {
     args: { reqId: string; status: string; note?: string };
     result: import("./protocol").RequirementStatusSetResult;
+  };
+  /** 新建会话后把 sessionId 绑到需求（DSK-REQ-501）；需求组由 hub 一并处理。 */
+  panel_req_associate_session: {
+    args: { reqId: string; sessionId: string };
+    result: import("./protocol").RequirementAssociateResult;
   };
   /** 发版冻结（REQ-410）：读 Panel state / 显式切换。 */
   panel_deploy_freeze_get: { args: null; result: import("./protocol").DeployFreezeState };

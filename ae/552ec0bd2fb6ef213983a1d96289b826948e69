@@ -1,0 +1,39 @@
+src/agent/host.ts
+  d52eed6a71b51832 2309-2320,2720-2722
+src/main/panel-client.test.ts
+  d52eed6a71b51832 16,399-439
+src/main/panel-client.ts
+  d52eed6a71b51832 1775-1818
+src/main/agentProcess.ts
+  d52eed6a71b51832 82-88,223-225
+src/shared/bridge.ts
+  d52eed6a71b51832 103-104,229-235
+src/shared/agentIpc.ts
+  d52eed6a71b51832 175-181
+src/main/index.ts
+  d52eed6a71b51832 27,250-273,484-490
+src/renderer/services/agentClient.ts
+  d52eed6a71b51832 154-156
+src/renderer/components/layout/ApprovalPanel.tsx
+  d52eed6a71b51832 203-221,303,352,365-366,545-561
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "ae552ec0bd2fb6ef213983a1d96289b826948e69",
+  "prompts": {
+    "d52eed6a71b51832": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a2631b-9074-7289-9c6b-df60b00c3b53",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 205,
+      "total_deletions": 4,
+      "accepted_lines": 204,
+      "overriden_lines": 0
+    }
+  }
+}

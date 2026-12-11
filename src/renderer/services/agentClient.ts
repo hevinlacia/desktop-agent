@@ -176,6 +176,12 @@ export const agentClient = {
   setRequirementStatus: (reqId: string, status: string, note?: string) =>
     call("panel_req_set_status", { reqId, status, note }),
   /**
+   * 会话绑定需求（DSK-REQ-501）：新建会话拿到 sessionId 后调一次落库；
+   * 失败不抛（返回 ok:false + error，调用方决定提示与回滚）。
+   */
+  associateRequirement: (reqId: string, sessionId: string) =>
+    call("panel_req_associate_session", { reqId, sessionId }),
+  /**
    * 需求「亲自控制」标记（DSH-REQ-481）：勾选 = 手动标记/取消（source=manual）。
    * 失败抛错（调用方要回滚勾选）；成功回 `changed` 供界面判断要不要刷新数据。
    */

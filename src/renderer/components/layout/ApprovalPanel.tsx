@@ -200,6 +200,25 @@ export function ApprovalPanel() {
     }
   }
 
+  /** 撤回（DSK-REQ-502）：孤儿/误入队条目的人工兜底出口——发起方已取消/已死的卡一键收掉。 */
+  async function withdraw(item: ApprovalQueueItem) {
+    if (busyId) return;
+    setBusyId(item.id);
+    try {
+      const res = await agentClient.approvalWithdraw(item.id, "用户在审批面板手动撤回");
+      const notice = `已撤回：${item.title || res.item.id}`;
+      useAgentStore.getState().pushNotice(notice);
+      setOutcome({ tone: "ok", text: notice });
+    } catch (err) {
+      const failed = `撤回失败：${errorText(err)}`;
+      useAgentStore.getState().pushNotice(failed);
+      setOutcome({ tone: "error", text: failed });
+    } finally {
+      setBusyId(null);
+      await reload({ silent: true });
+    }
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-role="approval-panel" data-approval-filter={filter}>
       <div className="mb-1 flex shrink-0 items-center gap-1 px-2 text-[10px]">
@@ -281,6 +300,7 @@ export function ApprovalPanel() {
             onToggle={() => setOpenId((cur) => (cur === item.id ? null : item.id))}
             onNote={(text) => setNotes((cur) => ({ ...cur, [item.id]: text }))}
             onDecide={(choice) => void decide(item, choice)}
+            onWithdraw={() => void withdraw(item)}
           />
         ))}
         {items.length > RENDER_LIMIT && (
@@ -329,6 +349,7 @@ function ApprovalCard({
   onToggle,
   onNote,
   onDecide,
+  onWithdraw,
 }: {
   item: ApprovalQueueItem;
   now: number;
@@ -341,6 +362,8 @@ function ApprovalCard({
   onToggle: () => void;
   onNote: (text: string) => void;
   onDecide: (choice: string) => void;
+  /** 撤回（DSK-REQ-502）：不留裁决结论，仅把 pending 收掉（发起方已不需要答案时用）。 */
+  onWithdraw: () => void;
 }) {
   const pending = item.status === "pending";
   const expired = pending && approvalIsExpired(item, now);
@@ -519,6 +542,23 @@ function ApprovalCard({
                   </div>
                 </>
               ) : null}
+              {/* 撤回兜底（DSK-REQ-502）：发起方已取消/已死的孤儿条目，在面板里一键收掉，
+                  不用再手调 hub API。与裁决互斥（busy 互斥），撤后转 withdrawn 留痕不可恢复。 */}
+              <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-border-subtle pt-1.5">
+                <span className="min-w-0 text-[10px] leading-snug text-ink-muted/50">
+                  发起方已不需要答案（弹窗已关/会话已结束）？撤回收掉它。
+                </span>
+                <button
+                  type="button"
+                  data-role="approval-withdraw"
+                  disabled={disabled || busy}
+                  title="撤回这条待决项（留痕为已撤回，不可恢复，也不回写给发起方）"
+                  onClick={onWithdraw}
+                  className="shrink-0 rounded-md border border-border-subtle px-2 py-1 text-[10.5px] text-ink-muted transition hover:border-danger/50 hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {busy ? <Loader2 size={10} className="mx-auto animate-spin" /> : "撤回"}
+                </button>
+              </div>
             </>
           ) : (
             <div className="text-[11px] leading-relaxed text-ink-muted">

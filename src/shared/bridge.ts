@@ -100,6 +100,8 @@ export const COMMANDS = [
   // 审批队列（DSH-REQ-480）：右栏「审批」视图读 hub 待决项 / 裁决并回写
   "agent_approval_list",
   "agent_approval_decide",
+  // 撤回待决项（DSK-REQ-502）：孤儿/误入队列的清理出口（取消已自动撤回，这里是人工兜底）
+  "agent_approval_withdraw",
   // 需求「亲自控制」标记（DSH-REQ-481）：状态弹窗里勾选；关闭会话后自动解除 auto 标记
   "agent_set_user_driven",
   "panel_release_user_driven",
@@ -223,6 +225,14 @@ export interface CommandIO {
   agent_approval_decide: {
     args: { id: string; choice: string; note?: string; version?: number };
     result: { item: ApprovalQueueItem; delivered: boolean; deliverError?: string };
+  };
+  /**
+   * 撤回一条待决项（DSK-REQ-502）：`POST /api/approval/queue/:id/withdraw`。
+   * 仅 pending 可撤；撤后条目转 withdrawn 留痕（不删），不可再裁决。
+   */
+  agent_approval_withdraw: {
+    args: { id: string; reason?: string };
+    result: { item: ApprovalQueueItem };
   };
   /**
    * 需求「亲自控制」标记（DSH-REQ-481）：桌面勾选属人工（source 固定 manual）。

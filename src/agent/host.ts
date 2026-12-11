@@ -2306,6 +2306,18 @@ export class AgentHost {
         this.log("info", `直答自动完结：${dialog.sessionId.slice(0, 8)} ${response.id} → ${choice.slice(0, 80)}`);
       }
     }
+    // 取消自动撤回（DSK-REQ-502）：用户关掉了已入队的弹窗（未回答），队列里那条 pending
+    // 不会有人再来答——不收回就成了「无法作答也无法关闭」的孤儿卡（hub 不自动过期）。
+    // 只信本地 queuedDialogs 记录（入队成功才会记），找不到/未入队都不发，避免误撤。
+    if (queuedType && origin !== "queued" && response.kind === "cancelled" && dialog.sessionFile) {
+      this.send({
+        kind: "approvalAutoWithdraw",
+        sessionFile: dialog.sessionFile,
+        dialogId: response.id,
+        reason: "发起会话内已取消（用户关闭弹窗，未作答）",
+      });
+      this.log("info", `取消自动撤回：${dialog.sessionId.slice(0, 8)} ${response.id}`);
+    }
     dialog.settle(response);
   }
 
@@ -2705,7 +2717,9 @@ type AgentToMainLike =
   | { kind: "superSchedulesChanged"; superSchedules: Record<string, SuperScheduleItem[]> }
   | { kind: "approvalQueueItem"; item: ApprovalQueueItem }
   /** 直答自动完结（DSK-REQ-491）：与 shared/agentIpc.ts 的 AgentToMain 同形。 */
-  | { kind: "approvalAutoDecide"; sessionFile: string; dialogId: string; choice: string };
+  | { kind: "approvalAutoDecide"; sessionFile: string; dialogId: string; choice: string }
+  /** 取消自动撤回（DSK-REQ-502）：与 shared/agentIpc.ts 的 AgentToMain 同形。 */
+  | { kind: "approvalAutoWithdraw"; sessionFile: string; dialogId: string; reason: string };
 
 function diagnosticLevel(type: "info" | "warning" | "error"): LogLevel {
   return type === "warning" ? "warn" : type;

@@ -151,6 +151,9 @@ export const agentClient = {
       ...(note ? { note } : {}),
       ...(version !== undefined ? { version } : {}),
     }),
+  /** 撤回一条待决项（DSK-REQ-502）：孤儿/误入队的清理兜底，仅 pending 可撤。 */
+  approvalWithdraw: (id: string, reason?: string) =>
+    call("agent_approval_withdraw", { id, ...(reason ? { reason } : {}) }),
   /** 往前翻页拿更早的消息（REQ-346 首屏只渲染最近一页）。 */
   earlierMessages: (fromEnd: number, count: number) => call("agent_earlier_messages", { fromEnd, count }),
   userMessages: () => call("agent_user_messages"),

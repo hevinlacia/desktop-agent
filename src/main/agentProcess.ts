@@ -79,6 +79,13 @@ export class AgentProcess {
    * 把同来源 pending 项落成 decided（decidedBy=会话内直答）。
    */
   readonly onApprovalAutoDecide = new Set<(req: { sessionFile: string; dialogId: string; choice: string }) => void>();
+  /**
+   * 取消自动撤回（DSK-REQ-502）：用户关闭了已入队的对话框，主进程去 hub 把同来源
+   * pending 项 withdraw（不入队失败/已不存在都静默——对话框已关闭，无需回压）。
+   */
+  readonly onApprovalAutoWithdraw = new Set<
+    (req: { sessionFile: string; dialogId: string; reason: string }) => void
+  >();
   readonly onStatus = new Set<(status: AgentStatus) => void>();
 
   /**
@@ -213,6 +220,9 @@ export class AgentProcess {
       } else if (message.kind === "approvalAutoDecide") {
         const { sessionFile, dialogId, choice } = message;
         for (const fn of this.onApprovalAutoDecide) fn({ sessionFile, dialogId, choice });
+      } else if (message.kind === "approvalAutoWithdraw") {
+        const { sessionFile, dialogId, reason } = message;
+        for (const fn of this.onApprovalAutoWithdraw) fn({ sessionFile, dialogId, reason });
       } else this.emitLog(message.level, message.message);
       return;
     }

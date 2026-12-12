@@ -50,6 +50,8 @@ export type AgentEvent =
       /** 压缩成功时带回（pi TUI 同款）：摘要文本与压缩前 token 数，end 且无摘要时不带。 */
       summary?: string;
       tokensBefore?: number;
+      /** 压缩后估算 token 数（DSK-REQ-505）：compact 异步化后完成数字只能由事件带回，pi 不保证有。 */
+      tokensAfter?: number;
     }
   | { type: "error"; sessionId: string; message: string }
   /** 需要用户在 UI 上作答的扩展对话框（权限确认等）。 */
@@ -329,16 +331,15 @@ export interface SessionSummary {
 export type PromptOutcome = "started" | "queued" | "handled";
 
 /**
- * 手动压缩（`/compact`）的结果摘要（pi 的 `CompactionResult` 的子集）。
- * 完整摘要文本已作为 compactionSummary 消息进会话流（mapping 转提示样式），这里只带回展示用的数字。
+ * 手动压缩（`/compact`）的受理结果（DSK-REQ-505）：命令立即返回，压缩在后台跑。
+ * 压缩含一次 LLM 摘要调用（大会话分钟级），绝不能占着子进程的串行命令队列——
+ * 否则 compact 期间 switchSession/state 全部排队，界面卡在「会话恢复中」。
+ * 进度与结果走既有事件通道：compaction_start/end 经 mapping 进渲染层，
+ * 摘要与 token 数字由 compaction_end 事件带回。
  */
-export interface CompactOutcome {
-  /** 压缩前的上下文 token 数（pi 重建投影后重算，反映真实被替换的上下文）。 */
-  tokensBefore: number;
-  /** 压缩后重建消息上下文的启发式估算；pi 不保证有。 */
-  estimatedTokensAfter?: number;
-  /** 摘要文本（会话流里已呈现，供通知等处引用）。 */
-  summary: string;
+export interface CompactStartAck {
+  /** 固定 true：受理即回，压缩结果不在这条应答里。 */
+  started: true;
 }
 
 /**

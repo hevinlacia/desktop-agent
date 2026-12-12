@@ -24,7 +24,7 @@ export const DESKTOP_BUILTIN_COMMANDS: readonly SlashCommand[] = [
   },
   {
     name: "compact",
-    description: "压缩当前会话上下文：生成摘要释放 token；会先中止正在进行的运行（与 pi 终端一致）",
+    description: "压缩当前会话上下文：后台生成摘要释放 token（完成后提示）；会先中止正在进行的运行（与 pi 终端一致）",
     source: "builtin",
     argumentHint: "[摘要侧重指令]",
   },

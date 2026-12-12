@@ -112,7 +112,15 @@ describe("mapSessionEvent", () => {
     expect(mapSessionEvent({ type: "compaction_start", reason: "threshold" }, SID)).toEqual([
       { type: "compaction", sessionId: SID, phase: "start", reason: "threshold" },
     ]);
-    // 压缩成功：result 里的摘要与压缩前 token 数带回（渲染层落摘要消息用，pi TUI 同款）
+    // 压缩成功：result 里的摘要与压缩前 token 数带回（渲染层落摘要消息用，pi TUI 同款）；
+    // DSK-REQ-505：compact 异步化后估算 token 数也由这条事件带回
+    expect(
+      mapSessionEvent(
+        { type: "compaction_end", reason: "manual", result: { summary: "摘要", firstKeptEntryId: "e1", tokensBefore: 30741, estimatedTokensAfter: 5200 }, aborted: false, willRetry: false },
+        SID,
+      ),
+    ).toEqual([{ type: "compaction", sessionId: SID, phase: "end", reason: "manual", summary: "摘要", tokensBefore: 30741, tokensAfter: 5200 }]);
+    // 无估算 token 时不带 tokensAfter（pi 不保证有）
     expect(
       mapSessionEvent(
         { type: "compaction_end", reason: "manual", result: { summary: "摘要", firstKeptEntryId: "e1", tokensBefore: 30741 }, aborted: false, willRetry: false },

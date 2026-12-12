@@ -56,7 +56,7 @@ import type {
   SessionSummary,
   SlashCommand,
   WireImage,
-  CompactOutcome,
+  CompactStartAck,
 } from "@shared/protocol";
 import type { AgentInitOptions, AgentRequest, LogLevel } from "@shared/agentIpc";
 import type { EarlierMessagesResult } from "@shared/protocol";
@@ -1999,22 +1999,29 @@ export class AgentHost {
    * `session_before_compact` 钩子后生成摘要并追加 CompactionEntry；压缩期间的事件
    * （compaction_start/end）经 mapping 进渲染层展示「压缩中」状态。
    *
-   * 错误交由 pi 抛出（会话太小 / 已压缩无新内容 / 没选模型），这里只拦压缩中的重入，
-   * 返回展示用的数字摘要（完整摘要已作为 compactionSummary 消息进会话流）。
+   * DSK-REQ-505：压缩含一次 LLM 摘要调用（大会话分钟级），绝不能占着子进程的串行
+   * 命令队列——否则 compact 期间 switchSession/state/sessions 全部排队，界面卡在
+   * 「会话恢复中…」、侧栏与切模型全部假死。这里立即受理返回，压缩在后台跑完：
+   * - 进度/结果走既有事件通道（compaction_end 带回摘要与 token 数字，含失败路径——
+   *   pi 在 catch 里也保证发 compaction_end，isCompacting 一定复位）；
+   * - 切走后压缩照常完成、正常落盘（compact 只操作自己的 session 对象）；
+   * - 压缩期间 pi 会拒绝 prompt/reload/navigateTree，渲染层在 compacting 期间拦发送。
+   *
+   * 错误交由 pi 抛出（会话太小 / 已压缩无新内容 / 没选模型），这里只拦压缩中的重入。
    */
-  private async compactSession(customInstructions?: string): Promise<CompactOutcome> {
+  private compactSession(customInstructions?: string): CompactStartAck {
     const s = this.session;
     if (s.isCompacting) throw new Error("正在压缩上下文，等结束再 /compact");
-    const result = await s.compact(customInstructions);
-    this.log(
-      "info",
-      `已压缩上下文：${result.tokensBefore} → ${result.estimatedTokensAfter ?? "?"} tokens`,
-    );
-    return {
-      tokensBefore: result.tokensBefore,
-      ...(result.estimatedTokensAfter !== undefined ? { estimatedTokensAfter: result.estimatedTokensAfter } : {}),
-      summary: result.summary,
-    };
+    void s
+      .compact(customInstructions)
+      .then((result) => {
+        this.log("info", `已压缩上下文：${result.tokensBefore} → ${result.estimatedTokensAfter ?? "?"} tokens`);
+      })
+      .catch((err) => {
+        // 后台失败没有应答通道，走错误事件进渲染层；compaction_end 由 pi 自己发（复位压缩中状态）。
+        this.emitError(`压缩失败：${errorMessage(err)}`);
+      });
+    return { started: true };
   }
 
   private stats(): SessionStats {

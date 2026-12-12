@@ -598,6 +598,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
     // 会话切换期间旧事件必须丢弃，否则会串到新会话视图里。
     if (event.sessionId && current && event.sessionId !== current) return;
+    // 切换窗口期（DSK-REQ-505）丢弃一切内容类事件：旧会话仍等于 current，上一条过滤放行
+    // 它——曾把旧会话的中止残留消息/压缩提示堆进刚清空的目标视图（串会话；切换失败路径
+    // 不 rehydrate 时永久残留）。目标会话的内容只由 hydrate(state) 权威带入，窗口期丢掉的
+    // 运行中事件在 hydrate 快照里都有；extensionUi 若在窗口期到，pendingUi 也会由 hydrate 恢复。
+    if (get().sessionBusy === "switch") return;
 
     switch (event.type) {
       case "runStarted":
@@ -774,11 +779,14 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       case "compaction": {
         // 压缩完成后把 pi 带回的摘要落成一条消息（与恢复会话时 compactionSummary 的
         // mapping 文案一致）：运行中的 session.messages 不含 compactionSummary，
-        // 不主动落的话摘要要切走再切回（重建投影）才能看到。
+        // 不主动落的话摘要要切走再切回（重建投影）才能看到。DSK-REQ-505：压缩异步化后
+        // 完成 token 数字由这条事件带回，一并展示。
         const summaryMessage =
           event.phase === "end" && event.summary
             ? notice(
-                `上下文已压缩（压缩前 ${event.tokensBefore ?? "?"} tokens）：${event.summary.slice(0, 200)}`,
+                `上下文已压缩（压缩前 ${event.tokensBefore ?? "?"}${
+                  event.tokensAfter !== undefined ? ` → ${event.tokensAfter}` : ""
+                } tokens）：${event.summary.slice(0, 200)}`,
                 "info",
               )
             : null;
@@ -793,6 +801,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
                 ]
               : s.messages,
         }));
+        // 压缩结束后续排队列里的消息（DSK-REQ-505）：drainQueued 在压缩期间被拦下，
+        // 不在这里补一次触发，压缩前排队的消息要等到下轮结束才会被送出。
+        if (event.phase === "end") {
+          void get().drainQueued(get().sessionFile ?? get().sessionId ?? "");
+        }
         break;
       }
 
@@ -865,6 +878,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
    */
   async drainQueued(sessionKey) {
     if (get().flushing) return;
+    // 压缩期间不排空（DSK-REQ-505）：compact 异步化后 pi 会当场拒绝 prompt，而 sendCore
+    // 失败只补错误提示不回队列——消息会丢。留在队列里，compaction_end 后统一续排。
+    if (get().compacting) return;
     const currentKey = get().sessionFile ?? get().sessionId ?? "";
     if (currentKey !== sessionKey) return;
     const running = get().running;
@@ -918,6 +934,12 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async send(text, images) {
     const trimmed = text.trim();
     if (!trimmed && !images?.length) return;
+    // 压缩期间 pi 会拒绝 prompt（DSK-REQ-505）：提前给可读提示，不发请求。
+    // 不影响排队语义（running 的排队在下面），也不拦 /compact /reload（上面分流）。
+    if (get().compacting && !trimmed.startsWith("/")) {
+      get().pushNotice("正在压缩上下文，等压缩完成再发送");
+      return;
+    }
     // 桌面端实现的 pi 内置命令（REQ-458）：/reload 这类命令 pi 只在 TUI 里认，
     // 直接发下去会变成一条普通用户消息交给模型。所以在这里就分流，不进对话、不跑模型。
     const builtin = matchDesktopBuiltin(trimmed);
@@ -983,20 +1005,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         return;
       }
       // running 不拦：对齐 pi 终端语义，压缩会先中止当前运行（用户已确认）。
+      // DSK-REQ-505：压缩含一次 LLM 摘要调用（大会话分钟级），宿主改为受理即回、后台执行——
+      // 不再占着串行命令队列把 switchSession/state 全堵死（切会话卡「会话恢复中」的根因）。
+      // 完成提示由 compaction_end 事件统一带（含 token 数字），这里只报受理。
       const customInstructions = argsText?.slice(1 + name.length).trim() || undefined;
-      set({ commandRunning: true });
       try {
-        const result = await agentClient.compact(customInstructions);
-        const after = result.estimatedTokensAfter;
-        get().pushNotice(
-          after !== undefined
-            ? `已压缩上下文：${result.tokensBefore} → ${after} tokens`
-            : `已压缩上下文（压缩前 ${result.tokensBefore} tokens）`,
-        );
+        await agentClient.compact(customInstructions);
+        get().pushNotice("开始压缩上下文，完成后会提示结果…");
       } catch (e) {
         set((s) => ({ messages: [...s.messages, notice(errText(e), "error")] }));
-      } finally {
-        set({ commandRunning: false });
       }
       return;
     }

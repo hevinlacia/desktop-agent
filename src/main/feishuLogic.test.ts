@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, FeishuConfig } from "../shared/protocol";
 import {
+  buildDispatchText,
   buildStreamCard,
   checkWhitelist,
   clampReply,
@@ -166,6 +167,18 @@ describe("SeenEvents", () => {
     expect(seen.checkAndAdd("c")).toBe(false); // 挤掉 a
     expect(seen.checkAndAdd("b")).toBe(true); // b 仍在窗口内
     expect(seen.checkAndAdd("a")).toBe(false); // a 已被淘汰，重新视为新事件
+  });
+});
+
+describe("buildDispatchText（P2 飞书发送者前缀）", () => {
+  it("有名字时加前缀", () => {
+    expect(buildDispatchText("杨海文", "ping")).toBe("[飞书·杨海文] ping");
+    expect(buildDispatchText("  杨海文 ", "ping")).toBe("[飞书·杨海文] ping");
+  });
+
+  it("无名字（null/空白）不加前缀，文本原样", () => {
+    expect(buildDispatchText(null, "ping")).toBe("ping");
+    expect(buildDispatchText("   ", "ping")).toBe("ping");
   });
 });
 

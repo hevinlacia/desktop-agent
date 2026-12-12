@@ -174,4 +174,13 @@ describe("飞书桥配置（DSK-REQ-504）", () => {
     expect(resolveConfig({ feishu: { targetGroupId: "  " } }, "/home/u").feishu.targetGroupId).toBeUndefined();
     expect(resolveConfig({}, "/home/u").feishu.targetGroupId).toBeUndefined();
   });
+
+  it("senderNames（P2 发送者名）：只留 string→非空字符串", () => {
+    const cfg = resolveConfig(
+      { feishu: { senderNames: { ou_a: "杨海文", bad: "", n: 5 } } },
+      "/home/u",
+    );
+    expect(cfg.feishu.senderNames).toEqual({ ou_a: "杨海文" });
+    expect(resolveConfig({}, "/home/u").feishu.senderNames).toEqual({});
+  });
 });

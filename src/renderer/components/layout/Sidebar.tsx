@@ -706,7 +706,8 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
             )}
             <div className="mt-1 text-[10px] leading-snug text-ink-muted/60">
               appSecret 不在这里存：经 hub 密钥库（agent_credentials 的 JT_FEISHU_BOT_*）读取，不落盘。
-              保存后即时重绑长连接。
+              保存后即时重绑长连接。发送者名字可在 config 的 feishu.senderNames 手配
+              （open_id → 名字），未配时尝试 chats API 解析。
             </div>
           </Group>
         )}

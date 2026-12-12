@@ -19,6 +19,7 @@ import { Client, Domain, EventDispatcher, LoggerLevel, WSClient } from "@larksui
 import type { AgentEvent, AppConfig, PromptOutcome } from "../shared/protocol";
 import type { LogLevel } from "../shared/agentIpc";
 import {
+  buildDispatchText,
   buildStreamCard,
   checkWhitelist,
   clampReply,
@@ -127,6 +128,8 @@ export class FeishuBridge {
     string,
     { chatId: string; messageId: string; preview: StreamPreview; lastPatchAt: number }
   >();
+  /** chatId → 发送者/聊天名（chats API 解析缓存；空串 = 解析过但失败，避免重复打 API）。 */
+  private readonly nameCache = new Map<string, string>();
   /** 当前 watch 清单（已下发给子进程的）。 */
   private readonly watched = new Set<string>();
   private readonly seen = new SeenEvents();
@@ -184,6 +187,7 @@ export class FeishuBridge {
     this.buffers.clear();
     this.watched.clear();
     this.streams.clear();
+    this.nameCache.clear();
     if (!ws) return;
     try {
       await Promise.race([ws.close(), new Promise((resolve) => setTimeout(resolve, 2_000))]);
@@ -218,10 +222,36 @@ export class FeishuBridge {
       await this.sendText(msg.chatId, "（暂时只读得懂文本消息）");
       return;
     }
-    this.deps.log("info", `[feishu] 收到 ${msg.chatType} 消息：${text.slice(0, 60)}`);
+    const senderName = await this.resolveSenderName(msg);
+    this.deps.log(
+      "info",
+      `[feishu] 收到 ${msg.chatType} 消息（${senderName ?? msg.senderOpenId?.slice(0, 10) ?? "未知发送者"}）：${text.slice(0, 60)}`,
+    );
     // 占位回复先走（3 秒规则），真正的派发异步进行。
     await this.sendText(msg.chatId, "🔧 已收到，正在处理…");
-    void this.dispatch(msg.chatId, text, cfg);
+    void this.dispatch(msg.chatId, buildDispatchText(senderName, text), cfg);
+  }
+
+  /** 发送者名解析链：手配 senderNames → chats API（p2p 会话名=对方名；群聊=群名，按 chat 缓存）→ null。 */
+  private async resolveSenderName(msg: FeishuIncoming): Promise<string | null> {
+    const manual = this.deps.getConfig().feishu.senderNames?.[msg.senderOpenId ?? ""];
+    if (manual?.trim()) return manual.trim();
+    const cached = this.nameCache.get(msg.chatId);
+    if (cached !== undefined) return cached || null;
+    if (this.client) {
+      try {
+        const res = (await this.client.im.chat.get({ params: { chat_id: msg.chatId } })) as {
+          data?: { name?: string };
+        };
+        const name = res?.data?.name?.trim() || "";
+        this.nameCache.set(msg.chatId, name);
+        if (name) return name;
+      } catch (err) {
+        this.deps.log("warn", `[feishu] 解析聊天名称失败（降级 open_id）：${errorMessage(err)}`);
+        this.nameCache.set(msg.chatId, "");
+      }
+    }
+    return null;
   }
 
   /** 解析/新建会话 → 确保关注 → 派发。任何失败都以文本回给飞书侧（不静默吞）。 */

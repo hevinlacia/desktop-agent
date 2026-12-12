@@ -183,3 +183,12 @@ export function buildStreamCard(text: string, running: boolean): string {
   const content = running ? `${body}\n\n*（生成中…）*` : body;
   return JSON.stringify({ config: { wide_screen_mode: true }, elements: [{ tag: "markdown", content }] });
 }
+
+/**
+ * 派发文本前缀（P2）：标明来源渠道与飞书发送者——会话历史与 agent 都能看出「这句话是
+ * 谁在飞书发的」（Multica 同款做法：prompt 附带来源信息）。无名字时不加前缀。
+ */
+export function buildDispatchText(senderName: string | null, text: string): string {
+  const name = senderName?.trim();
+  return name ? `[飞书·${name}] ${text}` : text;
+}

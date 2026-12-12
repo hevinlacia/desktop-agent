@@ -66,9 +66,10 @@ export type AgentRequest =
   /**
    * 向指定会话派一条消息（DSK-REQ-504 飞书桥）：目标**不是**界面当前会话。
    * 复用编排者派活语义（ensureSiblingRuntime + 单飞队列）：受理即回，目标在跑则 followUp 排队；
-   * 卡在授权/提问时受理结果为 blocked，由调用方（桥）回文本告诉飞书侧。
+   * 卡在授权/提问时直接报错，由调用方（桥）回文本告诉飞书侧。`source` 传 "feishu" 时做来源标记
+   * （界面显示「飞书消息」而不是冒充用户自己说的话）。
    */
-  | { id: number; cmd: "promptSession"; sessionFile: string; text: string }
+  | { id: number; cmd: "promptSession"; sessionFile: string; text: string; source?: "feishu" }
   /**
    * 后台新建会话（DSK-REQ-504 飞书桥）：会话入池、绑扩展，但**不**接成界面当前会话，
    * 也不广播 siblingSessionCreated（侧栏登记留 P2）。调用方负责持久化 chatId → sessionFile。

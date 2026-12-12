@@ -66,7 +66,7 @@ export type AgentEvent =
       sessionId: string;
       text: string;
       timestamp: number;
-      source: "super" | "patrol" | "schedule";
+      source: "super" | "patrol" | "schedule" | "feishu";
     }
   /**
    * super agent 在分组里新建了一个普通会话（REQ-443 P1）：让侧栏把它登记进分组的打开清单，
@@ -140,10 +140,11 @@ export type ChatMessage =
       timestamp: number;
       /**
        * 这条用户消息是谁写的（REQ-443）：`user` = 用户自己，`super` = 分组 super agent（编排者）派发的指令，
-       * `patrol` = 定时巡检（应用自己发起），`schedule` = 定时任务到点（应用自己发起）。
+       * `patrol` = 定时巡检（应用自己发起），`schedule` = 定时任务到点（应用自己发起），
+       * `feishu` = 飞书桥转发（DSK-REQ-504 P2）。
        * 缺失视为 `user`（历史消息、普通会话都没有这个字段）。
        */
-      source?: "user" | "super" | "patrol" | "schedule";
+      source?: "user" | "super" | "patrol" | "schedule" | "feishu";
     }
   | {
       role: "assistant";
@@ -413,10 +414,15 @@ export interface FeishuConfig {
   allowedOpenIds: string[];
   /** 群白名单（chat_id）。群聊必配；空 = 所有群都不响应。 */
   allowedChatIds: string[];
-  /** 会话映射：chatId → 会话文件路径。私聊/群各自一条会话，重启保持。 */
+  /** 会话映射：chatId → 会话文件路径。私聊/群各自一条会话，重启保持。显式映射优先级高于 targetGroupId。 */
   chatSessions: Record<string, string>;
   /** 新建会话的工作目录；空 = 沿用全局 cwd。 */
   cwd?: string;
+  /**
+   * 路由到分组编排者（P2）：无显式 chatSessions 映射的聊天 → 派给该分组的 super agent
+   * （取 superAgents[groupId] 的会话文件，跨会话工具照常注入）。空/分组不存在 = 回落到新建会话。
+   */
+  targetGroupId?: string;
 }
 
 /** 定位一个模型：provider + 模型 id。 */
@@ -608,6 +614,9 @@ export interface AppConfig {
    */
   sessionHotPoolSize: number;
 }
+
+/** 用户消息来源（REQ-443 + DSK-REQ-504 P2 飞书桥）。 */
+export type InjectionSource = "super" | "patrol" | "schedule" | "feishu";
 
 /** 会话分组：一个工作目录。 */
 export interface SessionGroup {

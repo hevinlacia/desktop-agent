@@ -13,7 +13,7 @@
  * 纯函数，方便单测；不碰 IO。
  */
 
-export type InjectionKind = "super" | "patrol" | "schedule";
+export type InjectionKind = "super" | "patrol" | "schedule" | "feishu";
 
 export interface PendingInjection {
   text: string;

@@ -1,4 +1,4 @@
-import { AlertTriangle, Bot, Clock, Image as ImageIcon, Info, Sparkles, User } from "lucide-react";
+import { AlertTriangle, Bot, Clock, Image as ImageIcon, Info, Smartphone, Sparkles, User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn, isTransientStreamError } from "@/lib/utils";
 import type { ChatMessage, ContentBlock } from "@shared/protocol";
@@ -86,32 +86,36 @@ export function MessageBubble({
       // 定时巡检 / 定时任务（REQ-443 P2）：应用自己发起的那轮，既不是用户说的也不是派发的，灰色标识。
       const fromPatrol = message.source === "patrol";
       const fromSchedule = message.source === "schedule";
+      // 飞书桥转发（DSK-REQ-504 P2）：从飞书私聊/群 @ 过来的指令，标「飞书消息」。
+      const fromFeishu = message.source === "feishu";
       const fromAuto = fromPatrol || fromSchedule;
       return (
         <div
           className="group/msg flex gap-2 px-1 py-2"
-          data-role={fromSuper ? "super" : fromPatrol ? "patrol" : fromSchedule ? "schedule" : "user"}
+          data-role={fromSuper ? "super" : fromFeishu ? "feishu" : fromPatrol ? "patrol" : fromSchedule ? "schedule" : "user"}
         >
           <Avatar
             className={
               fromSuper
                 ? "bg-indigo-500/15 text-indigo-300"
-                : fromAuto
-                  ? "bg-surface-sunken text-ink-muted"
-                  : "bg-accent-soft text-accent"
+                : fromFeishu
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : fromAuto
+                    ? "bg-surface-sunken text-ink-muted"
+                    : "bg-accent-soft text-accent"
             }
           >
-            {fromSuper ? <Bot size={12} /> : fromAuto ? <Clock size={12} /> : <User size={12} />}
+            {fromSuper ? <Bot size={12} /> : fromFeishu ? <Smartphone size={12} /> : fromAuto ? <Clock size={12} /> : <User size={12} />}
           </Avatar>
           <div className="min-w-0 flex-1 pt-0.5">
-            {(fromSuper || fromAuto) && (
+            {(fromSuper || fromAuto || fromFeishu) && (
               <div
                 className={cn(
                   "mb-0.5 text-[10px] font-medium tracking-wide",
-                  fromSuper ? "text-indigo-300/80" : "text-ink-muted/60",
+                  fromSuper ? "text-indigo-300/80" : fromFeishu ? "text-emerald-300/80" : "text-ink-muted/60",
                 )}
               >
-                {fromSuper ? "编排者派发" : fromPatrol ? "定时巡检" : "定时任务"}
+                {fromSuper ? "编排者派发" : fromFeishu ? "飞书消息" : fromPatrol ? "定时巡检" : "定时任务"}
               </div>
             )}
             <div

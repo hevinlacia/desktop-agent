@@ -619,6 +619,98 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
           </Group>
         )}
 
+        {draft && (
+          <Group label="飞书桥（DSK-REQ-504）">
+            <label className="flex items-center gap-1.5 text-[11px]">
+              <input
+                type="checkbox"
+                data-role="feishu-enabled"
+                checked={draft.feishu.enabled}
+                onChange={(e) => setDraft({ ...draft, feishu: { ...draft.feishu, enabled: e.target.checked } })}
+                className="size-3 accent-[var(--color-accent)]"
+              />
+              启用：飞书私聊/群 @ 机器人驱动本机 Agent
+            </label>
+            <div className="mt-1 flex items-center gap-1">
+              <span className="shrink-0 text-[10px] text-ink-muted">路由编排者</span>
+              <select
+                data-role="feishu-target-group"
+                value={draft.feishu.targetGroupId ?? ""}
+                onChange={(e) =>
+                  setDraft({ ...draft, feishu: { ...draft.feishu, targetGroupId: e.target.value || undefined } })
+                }
+                className="min-w-0 flex-1 rounded border border-border-subtle bg-surface px-1.5 py-1 text-[11px] outline-none focus:border-accent/50"
+              >
+                <option value="">无（每个聊天新建专属会话）</option>
+                {draft.groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.label} 的编排者
+                  </option>
+                ))}
+              </select>
+            </div>
+            <textarea
+              data-role="feishu-open-ids"
+              value={draft.feishu.allowedOpenIds.join("\n")}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  feishu: {
+                    ...draft.feishu,
+                    allowedOpenIds: e.target.value.split("\n").map((s) => s.trim()).filter(Boolean),
+                  },
+                })
+              }
+              placeholder="发件人白名单（open_id，每行一个；空 = 拒绝一切）"
+              rows={2}
+              className="mt-1 w-full rounded border border-border-subtle bg-surface px-1.5 py-1 font-mono text-[10.5px] outline-none focus:border-accent/50"
+            />
+            <textarea
+              data-role="feishu-chat-ids"
+              value={draft.feishu.allowedChatIds.join("\n")}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  feishu: {
+                    ...draft.feishu,
+                    allowedChatIds: e.target.value.split("\n").map((s) => s.trim()).filter(Boolean),
+                  },
+                })
+              }
+              placeholder="群白名单（chat_id，每行一个；空 = 所有群不响应）"
+              rows={2}
+              className="mt-1 w-full rounded border border-border-subtle bg-surface px-1.5 py-1 font-mono text-[10.5px] outline-none focus:border-accent/50"
+            />
+            {Object.keys(draft.feishu.chatSessions).length > 0 && (
+              <div className="mt-1 space-y-0.5">
+                {Object.entries(draft.feishu.chatSessions).map(([chatId, sessionFile]) => (
+                  <div key={chatId} className="flex items-center gap-1 text-[10px] text-ink-muted">
+                    <span className="min-w-0 flex-1 truncate font-mono" title={sessionFile}>
+                      {chatId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = { ...draft.feishu.chatSessions };
+                        delete next[chatId];
+                        setDraft({ ...draft, feishu: { ...draft.feishu, chatSessions: next } });
+                      }}
+                      className="shrink-0 rounded border border-border-subtle px-1 py-0.5 text-[9.5px] transition hover:bg-surface-sunken"
+                    >
+                      解绑
+                    </button>
+                  </div>
+                ))}
+                <div className="text-[9.5px] text-ink-muted/60">解绑后该聊天下次消息按路由规则重新建会话。</div>
+              </div>
+            )}
+            <div className="mt-1 text-[10px] leading-snug text-ink-muted/60">
+              appSecret 不在这里存：经 hub 密钥库（agent_credentials 的 JT_FEISHU_BOT_*）读取，不落盘。
+              保存后即时重绑长连接。
+            </div>
+          </Group>
+        )}
+
         {lastUsage && (
           <Group label="上一轮用量">
             <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] text-ink-muted">

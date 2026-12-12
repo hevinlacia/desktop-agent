@@ -423,6 +423,8 @@ export interface FeishuConfig {
    * （取 superAgents[groupId] 的会话文件，跨会话工具照常注入）。空/分组不存在 = 回落到新建会话。
    */
   targetGroupId?: string;
+  /** 发送者显示名（open_id → 名字）：手配覆盖；未配时桥尝试 chats API 解析，再退化为 open_id 短码。 */
+  senderNames?: Record<string, string>;
 }
 
 /** 定位一个模型：provider + 模型 id。 */

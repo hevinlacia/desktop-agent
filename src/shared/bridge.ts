@@ -25,7 +25,7 @@ import type {
   LinkInfo,
   SessionSummary,
   SlashCommand,
-  CompactOutcome,
+  CompactStartAck,
   WireImage,
 } from "./protocol";
 
@@ -214,7 +214,7 @@ export interface CommandIO {
    * `customInstructions` 是命令后面的可选摘要侧重指令；不传 = pi 默认摘要格式。
    * 压缩中/已压缩无新内容/会话太小时以 error 带回可读原因。
    */
-  agent_compact: { args: { customInstructions?: string }; result: CompactOutcome };
+  agent_compact: { args: { customInstructions?: string }; result: CompactStartAck };
   /** 切换模型用的可选列表：当前有可用凭据的模型。 */
   agent_models: { args: null; result: ModelInfo[] };
   /** 审批队列列表（DSH-REQ-480）：按状态拉 hub 的待决项（缺省 pending），createdAt 倒序。 */

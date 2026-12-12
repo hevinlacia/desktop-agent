@@ -131,8 +131,9 @@ export const agentClient = {
     return list;
   },
   /**
-   * 手动压缩当前会话上下文（pi 的 `/compact`，REQ-458 同族）。
-   * `customInstructions` 是命令后面的可选摘要侧重指令；不传 = pi 默认摘要格式。
+   * 手动压缩当前会话上下文（pi 的 `/compact`，REQ-458 同族；DSK-REQ-505 起受理即回、
+   * 后台执行，结果由 compaction_end 事件带回）。`customInstructions` 是命令后面的可选
+   * 摘要侧重指令；不传 = pi 默认摘要格式。
    */
   compact: (customInstructions?: string) => call("agent_compact", { customInstructions }),
   /** 切换模型用的可选列表（当前有可用凭据的模型）。 */

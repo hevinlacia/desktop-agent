@@ -20,7 +20,7 @@ import type {
   SessionStats,
   SessionSummary,
   SlashCommand,
-  CompactOutcome,
+  CompactStartAck,
   SuperAgentConfig,
   SuperGroupStatus,
   SuperScheduleItem,
@@ -389,11 +389,12 @@ export class AgentProcess {
   }
 
   /**
-   * 手动压缩当前会话上下文（pi 的 `/compact`，REQ-458 同族）。
+   * 手动压缩当前会话上下文（pi 的 `/compact`，REQ-458 同族；DSK-REQ-505 起受理即回、
+   * 后台执行——压缩含 LLM 摘要调用，不能占串行命令队列堵死切会话）。
    * pi 同样只把这条命令做在 TUI 里，桌面端落到 `session.compact()`。
    */
   compact(customInstructions?: string) {
-    return this.send<CompactOutcome>((id) => ({ id, cmd: "compact", customInstructions }));
+    return this.send<CompactStartAck>((id) => ({ id, cmd: "compact", customInstructions }));
   }
 
   /** 切换模型用的可选列表。 */

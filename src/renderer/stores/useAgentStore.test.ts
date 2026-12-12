@@ -48,8 +48,9 @@ vi.mock("@/services/agentClient", () => ({
     abort: vi.fn(async () => undefined),
     newSession: vi.fn(async () => ({ sessionFile: "/s/new-session.jsonl" })),
     switchSession: vi.fn(async () => undefined),
-    // 桌面端内置命令 /reload（REQ-458）
+    // 桌面端内置命令 /reload（REQ-458）；/compact 受理即回（DSK-REQ-505）
     reload: vi.fn(async () => commands),
+    compact: vi.fn(async () => ({ started: true as const })),
     stats: vi.fn(async () => ({ userMessages: 0 })),
     setModel: vi.fn(async () => undefined),
     setThinkingLevel: vi.fn(async (level: string) => ({ level, levels: ["off", "low", "medium", "high"] })),
@@ -279,6 +280,105 @@ describe("useAgentStore 桌面端内置命令 /reload（REQ-458）", () => {
     await useAgentStore.getState().send("/reload");
     expect(useAgentStore.getState().commandRunning).toBe(false);
     expect(notices().at(-1)?.text).toContain("扩展语法错误");
+  });
+});
+
+describe("useAgentStore 切换窗口期丢弃内容事件（DSK-REQ-505）", () => {
+  const userMsg = (text: string) => ({ role: "user" as const, text, images: 0, timestamp: Date.now() });
+  const textList = () => useAgentStore.getState().messages.filter((m) => "text" in m).map((m) => m.text);
+
+  beforeEach(() => {
+    useAgentStore.setState({
+      sessionId: "s1",
+      sessionFile: "/s/a.jsonl",
+      messages: [],
+      sessionBusy: "switch",
+      pendingSessionFile: "/s/b.jsonl",
+      compacting: false,
+    });
+  });
+
+  it("窗口期旧会话（仍等于 current）的迟到事件不进已清空的视图", () => {
+    // 切换清屏不清 sessionId，旧过滤会放行旧会话事件；压缩场景下这里曾堆进
+    // 中止残留消息与压缩提示（串会话、失败路径永久残留）。
+    useAgentStore.getState().applyEvent({ type: "messageCommitted", sessionId: "s1", message: userMsg("旧会话迟到消息") });
+    useAgentStore.getState().applyEvent({ type: "compaction", sessionId: "s1", phase: "start" });
+    const s = useAgentStore.getState();
+    expect(s.messages).toEqual([]);
+    expect(s.compacting).toBe(false);
+  });
+
+  it("窗口期目标会话的事件也丢弃（内容由 hydrate 权威带入），窗口结束恢复既有过滤", () => {
+    useAgentStore.getState().applyEvent({ type: "messageCommitted", sessionId: "s2", message: userMsg("目标会话窗口期事件") });
+    expect(useAgentStore.getState().messages).toEqual([]);
+    useAgentStore.setState({ sessionBusy: null, pendingSessionFile: null, sessionId: "s2" });
+    useAgentStore.getState().applyEvent({ type: "messageCommitted", sessionId: "s2", message: userMsg("新会话消息") });
+    expect(textList()).toContain("新会话消息");
+    // 窗口结束后旧会话 id 的事件仍被既有 sessionId 过滤丢弃
+    useAgentStore.getState().applyEvent({ type: "messageCommitted", sessionId: "s1", message: userMsg("旧会话事件") });
+    expect(textList()).not.toContain("旧会话事件");
+  });
+});
+
+describe("useAgentStore /compact 异步化（DSK-REQ-505）", () => {
+  beforeEach(() => {
+    useAgentStore.setState({
+      sessionId: SID,
+      sessionFile: "/s/a.jsonl",
+      messages: [],
+      running: false,
+      compacting: false,
+      commandRunning: false,
+      fork: null,
+      queuedBySession: {},
+      flushing: false,
+    });
+    vi.mocked(agentClient.send).mockClear();
+    vi.mocked(agentClient.compact).mockClear();
+    vi.mocked(agentClient.compact).mockResolvedValue({ started: true });
+  });
+
+  it("/compact 受理即回不再等压缩结果，完成数字由 compaction_end 事件带上屏", async () => {
+    await useAgentStore.getState().send("/compact");
+    expect(vi.mocked(agentClient.compact)).toHaveBeenCalledTimes(1);
+    expect(notices().at(-1)?.text).toContain("开始压缩上下文");
+    useAgentStore.getState().applyEvent({
+      type: "compaction",
+      sessionId: SID,
+      phase: "end",
+      reason: "manual",
+      summary: "摘要内容",
+      tokensBefore: 30741,
+      tokensAfter: 5200,
+    });
+    const texts = notices().map((m) => m.text).join("\n");
+    expect(texts).toContain("上下文已压缩（压缩前 30741 → 5200 tokens）");
+    expect(useAgentStore.getState().compacting).toBe(false);
+  });
+
+  it("压缩期间拦普通发送，只提示不发请求", async () => {
+    useAgentStore.setState({ compacting: true });
+    await useAgentStore.getState().send("帮我看看这个");
+    expect(vi.mocked(agentClient.send)).not.toHaveBeenCalled();
+    expect(notices().at(-1)?.text).toContain("正在压缩上下文");
+  });
+
+  it("压缩期间排队消息不排空（pi 会当场拒绝、消息会丢），结束事件后续排", async () => {
+    useAgentStore.setState({
+      compacting: true,
+      queuedBySession: {
+        "/s/a.jsonl": [{ id: "q1", text: "排队消息", images: [], enqueuedAt: Date.now() - 10_000 }],
+      },
+    });
+    await useAgentStore.getState().drainQueued("/s/a.jsonl");
+    expect(vi.mocked(agentClient.send)).not.toHaveBeenCalled();
+    expect(useAgentStore.getState().queuedBySession["/s/a.jsonl"]).toHaveLength(1);
+    // compaction_end 复位 compacting 并触发续排：排队消息送出、队列清空
+    vi.mocked(agentClient.send).mockResolvedValue("started" as never);
+    useAgentStore.getState().applyEvent({ type: "compaction", sessionId: SID, phase: "end", reason: "manual" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(vi.mocked(agentClient.send)).toHaveBeenCalled();
+    expect(useAgentStore.getState().queuedBySession["/s/a.jsonl"]).toHaveLength(0);
   });
 });
 

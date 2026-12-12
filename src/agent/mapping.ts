@@ -77,13 +77,20 @@ export function mapSessionEvent(event: AgentSessionEvent, sessionId: string): Ag
     case "compaction_end":
       // pi TUI 在 compaction_end 里自己把 result 转成摘要消息展示（运行中的 session.messages
       // 不含 compactionSummary，只有恢复会话重建投影时才有）——这里把 result 带回给渲染层。
+      // DSK-REQ-505：compact 异步化后，完成时的 token 数字只能靠这条事件带回（命令应答改为受理即回）。
       return [
         ev({
           type: "compaction",
           phase: "end",
           reason: event.reason,
           ...(event.result && !event.aborted
-            ? { summary: event.result.summary, tokensBefore: event.result.tokensBefore }
+            ? {
+                summary: event.result.summary,
+                tokensBefore: event.result.tokensBefore,
+                ...(event.result.estimatedTokensAfter !== undefined
+                  ? { tokensAfter: event.result.estimatedTokensAfter }
+                  : {}),
+              }
             : {}),
         }),
       ];

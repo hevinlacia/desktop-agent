@@ -13,7 +13,7 @@ import type {
   SessionStats,
   SessionSummary,
   WireImage,
-  CompactOutcome,
+  CompactStartAck,
   SlashCommand,
 } from "./protocol";
 
@@ -133,7 +133,7 @@ export interface AgentReplies {
   /** 重载后刷新过的命令表（扩展/skill/模板可能变了）。 */
   reload: SlashCommand[];
   /** 手动压缩的结果摘要（完整摘要已进会话流）。 */
-  compact: CompactOutcome;
+  compact: CompactStartAck;
   models: ModelInfo[];
   stats: SessionStats;
   setModel: null;

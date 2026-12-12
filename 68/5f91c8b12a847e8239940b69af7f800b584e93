@@ -1,0 +1,39 @@
+src/renderer/stores/useAgentStore.test.ts
+  d22f2c35749321e2 51,53,286-384
+src/main/agentProcess.ts
+  d22f2c35749321e2 392-393
+src/renderer/services/agentClient.ts
+  d22f2c35749321e2 134-136
+src/shared/protocol.ts
+  d22f2c35749321e2 53-54,334-338,340-342
+src/agent/host.ts
+  d22f2c35749321e2 59,2002-2010,2012,2015-2024
+src/agent/mapping.ts
+  d22f2c35749321e2 80,87-93
+src/shared/desktopCommands.ts
+  d22f2c35749321e2 27
+src/renderer/stores/useAgentStore.ts
+  d22f2c35749321e2 601-605,782-783,787-789,804-808,881-883,937-942,1008-1010,1013-1014
+src/agent/mapping.test.ts
+  d22f2c35749321e2 115-123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "685f91c8b12a847e8239940b69af7f800b584e93",
+  "prompts": {
+    "d22f2c35749321e2": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a268f0-5cee-7098-9146-d2335078783b",
+        "model": "low-model-auto"
+      },
+      "human_author": "hevinlacia <hevinlacia@gmail.com>",
+      "messages": [],
+      "total_additions": 186,
+      "total_deletions": 44,
+      "accepted_lines": 184,
+      "overriden_lines": 0
+    }
+  }
+}

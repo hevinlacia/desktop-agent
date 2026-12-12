@@ -897,7 +897,12 @@ function applyConfig(next: AppConfig): AppConfig {
 }
 
 function sendToRenderer<C extends EventChannel>(channel: C, payload: EventPayloads[C]): void {
-  mainWindow()?.webContents.send(channel, payload);
+  // 退出期竞态防护（DSK-REQ-504 实装实测）：Agent 子进程的事件可能在窗口已销毁后才到
+  //（touch 重启/退出窗口期），optional chain 只能挡 null 挡不了 destroyed，裸 send 会抛
+  // Object has been destroyed 弹主进程错误框。
+  const win = mainWindow();
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  win.webContents.send(channel, payload);
 }
 
 function sendBootError(message: string): void {

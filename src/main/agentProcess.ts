@@ -337,9 +337,15 @@ export class AgentProcess {
     return this.send<NewSessionResult>((id) => ({ id, cmd: "newSuperAgent", cwd }));
   }
 
-  /** 向指定（非激活）会话派一条消息（DSK-REQ-504 飞书桥）：编排者派活同款语义。 */
-  promptSession(sessionFile: string, text: string) {
-    return this.send<PromptSessionResult>((id) => ({ id, cmd: "promptSession", sessionFile, text }));
+  /** 向指定（非激活）会话派一条消息（DSK-REQ-504 飞书桥）：source=feishu 时做来源标记。 */
+  promptSession(sessionFile: string, text: string, source?: "feishu") {
+    return this.send<PromptSessionResult>((id) => ({
+      id,
+      cmd: "promptSession",
+      sessionFile,
+      text,
+      ...(source ? { source } : {}),
+    }));
   }
 
   /** 后台新建会话（DSK-REQ-504 飞书桥）：入池绑扩展，不接成界面当前会话。 */

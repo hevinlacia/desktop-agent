@@ -166,4 +166,12 @@ describe("飞书桥配置（DSK-REQ-504）", () => {
     expect(resolveConfig({ feishu: "开" }, "/home/u").feishu.enabled).toBe(false);
     expect(resolveConfig({ feishu: { cwd: "   " } }, "/home/u").feishu.cwd).toBeUndefined();
   });
+
+  it("targetGroupId（P2 路由编排者）：合法保留，空/缺失回 undefined", () => {
+    expect(resolveConfig({ feishu: { targetGroupId: "developer-mxk6qoo3" } }, "/home/u").feishu.targetGroupId).toBe(
+      "developer-mxk6qoo3",
+    );
+    expect(resolveConfig({ feishu: { targetGroupId: "  " } }, "/home/u").feishu.targetGroupId).toBeUndefined();
+    expect(resolveConfig({}, "/home/u").feishu.targetGroupId).toBeUndefined();
+  });
 });

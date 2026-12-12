@@ -333,7 +333,7 @@ async function maybeStartServe(config: AppConfig, forceByFlag: boolean): Promise
 /** 飞书桥运行时依赖：派活走子进程命令，事件/配置/持久化交回宿主这一层。 */
 function feishuBridgeDeps(): FeishuBridgeDeps {
   return {
-    promptSession: (sessionFile, text) => agent.promptSession(sessionFile, text),
+    promptSession: (sessionFile, text, source) => agent.promptSession(sessionFile, text, source),
     createBackgroundSession: (cwd, name) => agent.createBackgroundSession(cwd, name),
     setWatchedSessions: (files) => agent.setWatchedSessions(files),
     events: {

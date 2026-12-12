@@ -133,3 +133,53 @@ export class SeenEvents {
     return false;
   }
 }
+
+// ---- 流式卡片预览（P2）：textDelta 增量 → 节流 patch；结算文本仍以 ReplyBuffer 权威值为准 ----
+
+export const STREAM_PATCH_MIN_MS = 1500;
+/** 卡片预览文本上限（防超长卡片；最终回复仍有 clampReply 的权威截断）。 */
+export const STREAM_PREVIEW_MAX_CHARS = 2800;
+
+export class StreamPreview {
+  private readonly blocks = new Map<number, string>();
+  private lastPatchAt = 0;
+
+  appendDelta(contentIndex: number, delta: string): void {
+    this.blocks.set(contentIndex, (this.blocks.get(contentIndex) ?? "") + delta);
+  }
+
+  /** 权威块内容覆盖（blockEnd），纠正流式拼接误差。 */
+  applyBlockEnd(contentIndex: number, text: string): void {
+    if (text.trim()) this.blocks.set(contentIndex, text);
+  }
+
+  reset(): void {
+    this.blocks.clear();
+    this.lastPatchAt = 0;
+  }
+
+  render(): string {
+    const parts = [...this.blocks.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, text]) => text.trim())
+      .filter(Boolean);
+    const joined = parts.join("\n\n");
+    if (joined.length <= STREAM_PREVIEW_MAX_CHARS) return joined;
+    return `${joined.slice(0, STREAM_PREVIEW_MAX_CHARS)}\n…（生成中，预览已截断）`;
+  }
+
+  shouldPatch(now: number, minIntervalMs = STREAM_PATCH_MIN_MS): boolean {
+    return this.blocks.size > 0 && now - this.lastPatchAt >= minIntervalMs;
+  }
+
+  markPatched(now: number): void {
+    this.lastPatchAt = now;
+  }
+}
+
+/** 飞书 interactive 卡片（单 markdown 元素）：running 时尾部带「生成中」提示。返回卡片 JSON 字符串。 */
+export function buildStreamCard(text: string, running: boolean): string {
+  const body = text.trim() || "…";
+  const content = running ? `${body}\n\n*（生成中…）*` : body;
+  return JSON.stringify({ config: { wide_screen_mode: true }, elements: [{ tag: "markdown", content }] });
+}

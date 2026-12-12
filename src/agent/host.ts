@@ -218,7 +218,7 @@ export class AgentHost {
    * super 注入的 user 消息（timestamp+文本为键）：会话文件 → 来源（`super` 派发 / `patrol` 定时巡检）。
    * 渲染层据此标「Super 派发」而不是冒充用户自己说的话。
    */
-  private readonly injectedTexts = new Map<string, Map<string, "super" | "patrol" | "schedule">>();
+  private readonly injectedTexts = new Map<string, Map<string, InjectionKind>>();
   /**
    * 排队中（preflight=queued）的派发：还没落盘，等的消息一落地就认领（DSH-REQ-478）。
    * key = 会话文件路径；数组按派发先后排列，认领时按先后一一对应。
@@ -872,7 +872,7 @@ export class AgentHost {
         return this.sendToSuperAgent(req.groupPath, req.text, req.images);
       case "promptSession":
         // 向指定（非激活）会话派一条消息（DSK-REQ-504 飞书桥）：编排者派活同款语义。
-        return this.promptSession(req.sessionFile, req.text);
+        return this.promptSession(req.sessionFile, req.text, req.source);
       case "createBackgroundSession":
         // 后台新建会话（DSK-REQ-504 飞书桥）：入池不接当前，调用方持久化 chatId → sessionFile。
         return this.createBackgroundSession(req.cwd, req.name);
@@ -1245,7 +1245,7 @@ export class AgentHost {
    * 减去 super 身份查找与注入来源记录：飞书消息先按普通输入呈现（来源标记 P2）。
    * 返回受理结果与目标会话 id：桥用 sessionId 把后续事件关联回 chatId。
    */
-  private async promptSession(sessionFile: string, text: string): Promise<PromptSessionResult> {
+  private async promptSession(sessionFile: string, text: string, source?: "feishu"): Promise<PromptSessionResult> {
     const body = text.trim();
     if (!body) throw new Error("派发内容为空");
     const before = this.siblingState(sessionFile);
@@ -1261,6 +1261,11 @@ export class AgentHost {
     const accepted = await this.enqueueSibling(sessionFile, () =>
       this.promptOn(rt.session, body, busy ? "followUp" : undefined),
     );
+    // 来源标记（DSK-REQ-504 P2）：桥转发的消息标「飞书消息」，不冒充用户自己说的话。
+    if (source) {
+      if (accepted === "started") await this.recordInjection(sessionFile, rt, body, source);
+      else if (accepted === "queued") this.queueInjectionRecord(sessionFile, rt, body, source);
+    }
     return { accepted, sessionId: rt.session.sessionId, sessionFile };
   }
 
@@ -1681,7 +1686,7 @@ export class AgentHost {
   private async injectIntoSession(
     path: string,
     text: string,
-    source: "super" | "patrol" | "schedule",
+    source: InjectionKind,
   ): Promise<{ accepted: PromptOutcome } | { skipped: "busy" | "missing" }> {
     if (!fs.existsSync(path)) return { skipped: "missing" };
     const hit = this.freshPoolEntry(path);
@@ -1716,7 +1721,7 @@ export class AgentHost {
    */
   private ensureInjectionIndex(path: string): void {
     if (this.injectedTexts.has(path)) return;
-    const index = new Map<string, "super" | "patrol" | "schedule">();
+    const index = new Map<string, InjectionKind>();
     const pendings: PendingInjection[] = [];
     const candidates: InjectionCandidate[] = [];
     try {
@@ -1792,7 +1797,7 @@ export class AgentHost {
       if (mapped?.role !== "user") continue;
       candidates.push({ text: mapped.text, timestamp: mapped.timestamp });
     }
-    const index = this.injectedTexts.get(path) ?? new Map<string, "super" | "patrol" | "schedule">();
+    const index = this.injectedTexts.get(path) ?? new Map<string, InjectionKind>();
     const claimed = claimPendingInjections(pendings, candidates);
     if (claimed.length === 0) return;
     for (const { pending, claimed: hit } of claimed) {
@@ -1821,7 +1826,7 @@ export class AgentHost {
     path: string,
     rt: AgentSessionRuntime,
     text: string,
-    kind: "super" | "patrol" | "schedule" = "super",
+    kind: InjectionKind = "super",
   ): Promise<void> {
     // preflightResult 在「消息已备好、首个请求还没发」时就 resolve，那一刻 user 条目可能刚写进去
     // 也可能还差一拍：轮询几拍再认领，宁可先不标也不能标错人（标错 = 把用户自己的话伪装成派发）。
@@ -1836,7 +1841,7 @@ export class AgentHost {
         if (mapped?.role !== "user") continue;
         if (mapped.text.trim() !== want) break; // 最后一条 user 不是它 → 还没落盘，等下一拍
         const key = injectionKey(mapped.text, mapped.timestamp);
-        const index = this.injectedTexts.get(path) ?? new Map<string, "super" | "patrol" | "schedule">();
+        const index = this.injectedTexts.get(path) ?? new Map<string, InjectionKind>();
         index.set(key, kind);
         this.injectedTexts.set(path, index);
         // 落成会话自定义条目（REQ-443 P1）：重启后读回来，来源标识不依赖内存。
@@ -1863,7 +1868,7 @@ export class AgentHost {
     this.log("warn", `super 派发已受理，但没认领到注入消息（${path}）：界面上会显示成普通用户消息`);
   }
 
-  private injectionSourceOf(path: string, text: string, timestamp: number): "super" | "patrol" | "schedule" | null {
+  private injectionSourceOf(path: string, text: string, timestamp: number): InjectionKind | null {
     this.ensureInjectionIndex(path);
     return this.injectedTexts.get(path)?.get(injectionKey(text, timestamp)) ?? null;
   }

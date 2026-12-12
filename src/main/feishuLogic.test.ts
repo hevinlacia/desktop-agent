@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, FeishuConfig } from "../shared/protocol";
 import {
+  buildStreamCard,
   checkWhitelist,
   clampReply,
   extractText,
@@ -9,6 +10,8 @@ import {
   newReplyBuffer,
   resolveChatSession,
   SeenEvents,
+  StreamPreview,
+  STREAM_PATCH_MIN_MS,
   type FeishuIncoming,
 } from "./feishuLogic";
 
@@ -163,5 +166,46 @@ describe("SeenEvents", () => {
     expect(seen.checkAndAdd("c")).toBe(false); // 挤掉 a
     expect(seen.checkAndAdd("b")).toBe(true); // b 仍在窗口内
     expect(seen.checkAndAdd("a")).toBe(false); // a 已被淘汰，重新视为新事件
+  });
+});
+
+describe("流式卡片预览（StreamPreview，P2）", () => {
+  it("textDelta 按 contentIndex 追加，render 按 index 序拼接", () => {
+    const p = new StreamPreview();
+    p.appendDelta(1, "世界");
+    p.appendDelta(0, "你好");
+    expect(p.render()).toBe("你好\n\n世界");
+  });
+
+  it("blockEnd 权威覆盖对应块", () => {
+    const p = new StreamPreview();
+    p.appendDelta(0, "拼接错误的内");
+    p.applyBlockEnd(0, "权威全文");
+    expect(p.render()).toBe("权威全文");
+  });
+
+  it("节流：窗口内不重复允许，超窗口后允许；空内容不允许", () => {
+    const p = new StreamPreview();
+    expect(p.shouldPatch(1000)).toBe(false); // 无内容
+    p.appendDelta(0, "hi");
+    p.markPatched(1000);
+    expect(p.shouldPatch(1000 + STREAM_PATCH_MIN_MS - 1)).toBe(false);
+    expect(p.shouldPatch(1000 + STREAM_PATCH_MIN_MS)).toBe(true);
+  });
+
+  it("render 超长截断并标注", () => {
+    const p = new StreamPreview();
+    p.appendDelta(0, "x".repeat(4000));
+    expect(p.render().length).toBeLessThan(4000);
+    expect(p.render()).toContain("预览已截断");
+  });
+});
+
+describe("buildStreamCard", () => {
+  it("空文本用省略号占位，running 时带生成中提示；非 running 不带", () => {
+    const running = JSON.parse(buildStreamCard("", true)) as { elements: { content: string }[] };
+    expect(running.elements[0]?.content).toContain("生成中");
+    const done = JSON.parse(buildStreamCard("结果", false)) as { elements: { content: string }[] };
+    expect(done.elements[0]?.content).toBe("结果");
   });
 });

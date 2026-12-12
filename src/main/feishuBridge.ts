@@ -19,6 +19,7 @@ import { Client, Domain, EventDispatcher, LoggerLevel, WSClient } from "@larksui
 import type { AgentEvent, AppConfig, PromptOutcome } from "../shared/protocol";
 import type { LogLevel } from "../shared/agentIpc";
 import {
+  buildStreamCard,
   checkWhitelist,
   clampReply,
   extractText,
@@ -26,6 +27,7 @@ import {
   newReplyBuffer,
   resolveChatSession,
   SeenEvents,
+  StreamPreview,
   type FeishuIncoming,
   type ReplyBuffer,
 } from "./feishuLogic";
@@ -37,10 +39,11 @@ const PANEL_SECRET_DIR = path.join(os.homedir(), ".agents", "scripts");
 
 /** 桥需要的宿主能力（index.ts 注入，避免桥反向依赖主流程；照 ServeDeps 范式）。 */
 export interface FeishuBridgeDeps {
-  /** 向指定（非激活）会话派一条消息（子进程 promptSession 命令）。 */
+  /** 向指定（非激活）会话派一条消息（子进程 promptSession 命令）；source=feishu 时做来源标记。 */
   promptSession(
     sessionFile: string,
     text: string,
+    source?: "feishu",
   ): Promise<{ accepted: PromptOutcome; sessionId: string | null; sessionFile: string }>;
   /** 后台新建会话（子进程 createBackgroundSession 命令）。 */
   createBackgroundSession(
@@ -114,6 +117,11 @@ export class FeishuBridge {
   private readonly sessionToChat = new Map<string, string>();
   /** 正在跑的一轮回复缓冲（sessionId → buffer）。 */
   private readonly buffers = new Map<string, ReplyBuffer>();
+  /** 流式卡片（sessionId → 卡片句柄）：textDelta 节流 patch，结算写权威全文。 */
+  private readonly streams = new Map<
+    string,
+    { chatId: string; messageId: string; preview: StreamPreview; lastPatchAt: number }
+  >();
   /** 当前 watch 清单（已下发给子进程的）。 */
   private readonly watched = new Set<string>();
   private readonly seen = new SeenEvents();
@@ -170,6 +178,7 @@ export class FeishuBridge {
     this.sessionToChat.clear();
     this.buffers.clear();
     this.watched.clear();
+    this.streams.clear();
     if (!ws) return;
     try {
       await Promise.race([ws.close(), new Promise((resolve) => setTimeout(resolve, 2_000))]);
@@ -213,7 +222,18 @@ export class FeishuBridge {
   /** 解析/新建会话 → 确保关注 → 派发。任何失败都以文本回给飞书侧（不静默吞）。 */
   private async dispatch(chatId: string, text: string, cfg: AppConfig["feishu"]): Promise<void> {
     try {
+      // 路由优先级（P2）：显式 chatSessions → targetGroupId 指向的分组编排者 → 新建后台会话。
       let sessionFile = resolveChatSession(chatId, cfg, (p) => fs.existsSync(p));
+      if (!sessionFile && cfg.targetGroupId) {
+        const superFile = this.deps.getConfig().superAgents?.[cfg.targetGroupId];
+        if (superFile && fs.existsSync(superFile)) {
+          sessionFile = superFile;
+          this.deps.log("info", `[feishu] ${chatId} 路由到分组编排者（${cfg.targetGroupId}）`);
+        } else {
+          await this.sendText(chatId, `⚠️ 目标分组（${cfg.targetGroupId}）没有配置编排者，或其会话文件已不存在`);
+          return;
+        }
+      }
       if (!sessionFile) {
         const created = await this.deps.createBackgroundSession(cfg.cwd || undefined, `feishu:${chatId.slice(-6)}`);
         sessionFile = created.sessionFile;
@@ -225,13 +245,44 @@ export class FeishuBridge {
         this.watched.add(sessionFile);
         await this.deps.setWatchedSessions([...this.watched]);
       }
-      const result = await this.deps.promptSession(sessionFile, text);
+      const result = await this.deps.promptSession(sessionFile, text, "feishu");
       if (result.sessionId) this.sessionToChat.set(result.sessionId, chatId);
       this.deps.log("info", `[feishu] 已派发（${result.accepted}）→ ${sessionFile}`);
+      // 已开跑：建流式卡片（排队则不建，回复走 settle 的文本路径）。
+      if (result.accepted === "started" && result.sessionId) {
+        await this.startStream(result.sessionId, chatId);
+      }
     } catch (err) {
       const message = errorMessage(err);
       this.deps.log("warn", `[feishu] 派发失败：${message}`);
       await this.sendText(chatId, `⚠️ 派发失败：${message}`);
+    }
+  }
+
+  /** 开跑即建流式卡片：后续 textDelta 节流 patch，结算写权威全文；创建失败退化为文本回复路径。 */
+  private async startStream(sessionId: string, chatId: string): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    try {
+      const res = (await client.im.message.create({
+        params: { receive_id_type: "chat_id" },
+        data: { receive_id: chatId, msg_type: "interactive", content: buildStreamCard("", true) },
+      })) as { data?: { message_id?: string } };
+      const messageId = res?.data?.message_id;
+      if (!messageId) throw new Error("响应里没有 message_id");
+      this.streams.set(sessionId, { chatId, messageId, preview: new StreamPreview(), lastPatchAt: Date.now() });
+    } catch (err) {
+      this.deps.log("warn", `[feishu] 流式卡片创建失败（退化为文本回复）：${errorMessage(err)}`);
+    }
+  }
+
+  private async patchCard(messageId: string, content: string): Promise<void> {
+    const client = this.client;
+    if (!client || !messageId) return;
+    try {
+      await client.im.message.patch({ path: { message_id: messageId }, data: { content } });
+    } catch (err) {
+      this.deps.log("warn", `[feishu] 卡片更新失败（忽略）：${errorMessage(err)}`);
     }
   }
 
@@ -250,10 +301,26 @@ export class FeishuBridge {
     }
   }
 
-  /** agent 事件 → 回复缓冲状态机；runSettled 时把最终文本回发对应会话的 chat。 */
+  /** agent 事件 → 流式预览 + 回复缓冲；runSettled 时把权威全文回发对应会话的 chat。 */
   private onAgentEvent(event: AgentEvent): void {
     const chatId = this.sessionToChat.get(event.sessionId);
     if (!chatId) return;
+    const stream = this.streams.get(event.sessionId);
+    if (stream && event.type === "textDelta") {
+      // 流式预览：节流 patch 卡片（结算后走权威文本路径，这里只管“看起来在动”）。
+      stream.preview.appendDelta(event.contentIndex, event.delta);
+      const now = Date.now();
+      if (stream.preview.shouldPatch(now)) {
+        stream.lastPatchAt = now;
+        void this.patchCard(stream.messageId, buildStreamCard(stream.preview.render(), true));
+      }
+      return;
+    }
+    if (stream && event.type === "blockEnd" && event.block.type === "text") {
+      // 权威块覆盖，纠正流式拼接误差；不触发 patch（由下一个 textDelta 或结算统一推）。
+      stream.preview.applyBlockEnd(event.contentIndex, event.block.text);
+      return;
+    }
     let buffer = this.buffers.get(event.sessionId);
     if (!buffer) {
       // 首个事件不一定是 runStarted（桥可能中途接管关注）：缺缓冲就现建。
@@ -266,6 +333,12 @@ export class FeishuBridge {
     let reply = settled.trim();
     if (buffer.aborted) reply = `（已中止）${reply}`.trim();
     if (!reply) reply = "（本轮没有文本输出）";
+    if (stream) {
+      this.streams.delete(event.sessionId);
+      void this.patchCard(stream.messageId, buildStreamCard(clampReply(reply), false));
+      this.deps.log("info", `[feishu] 已回发（卡片定稿）${reply.length} 字 → ${chatId}`);
+      return;
+    }
     void this.sendText(chatId, clampReply(reply));
     this.deps.log("info", `[feishu] 已回发 ${reply.length} 字 → ${chatId}`);
   }

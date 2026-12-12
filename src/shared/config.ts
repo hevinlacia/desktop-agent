@@ -108,6 +108,7 @@ function feishuConfig(v: unknown, d: FeishuConfig, homeDir: string): FeishuConfi
     allowedChatIds: stringList(v.allowedChatIds),
     chatSessions: stringMap(v.chatSessions),
     cwd: cwdText ? expandHome(cwdText, homeDir) : undefined,
+    targetGroupId: text(v.targetGroupId),
   };
 }
 

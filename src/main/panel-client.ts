@@ -24,6 +24,10 @@ import type {
   PanelRequirementRepoRef,
   PanelRoster,
   PanelRosterEntry,
+  PanelOnesParseResult,
+  PanelOnesRef,
+  PanelOnesSetResult,
+  PanelOnesTasks,
   RequirementAssociateResult,
   UserDrivenSource,
 } from "../shared/protocol";
@@ -368,6 +372,177 @@ export async function setRequirementProductTester(opts: {
     }
   }
   return { ok: false, hubUrl: candidates[0] ?? "", error: lastError };
+}
+
+// ---- ONES 绑定（DSK-REQ-503：需求栏底部 ONES 行点击弹窗绑定） ----------------
+
+/** hub parse_ones_ref 响应 → PanelOnesRef（字段缺失时降级，别把整次成功拖成失败）。 */
+function normalizeOnesRef(payload: unknown): PanelOnesRef | null {
+  if (!isRecord(payload)) return null;
+  const label = (asString(payload.label) ?? "").trim();
+  if (!label) return null;
+  const raw = (asString(payload.raw) ?? "").trim();
+  return {
+    raw,
+    ...(asString(payload.url) ? { url: asString(payload.url) } : {}),
+    label,
+    ...(asString(payload.title) ? { title: asString(payload.title) } : {}),
+    ...(asString(payload.numericId) ? { numericId: asString(payload.numericId) } : {}),
+  };
+}
+
+/** recommendations/warnings 数组元素的安全读取（hub 数据不可信，逐字段归一化）。 */
+function normalizeOnesTasks(payload: unknown, hubUrl: string, reqId: string): PanelOnesTasks {
+  const body = isRecord(payload) ? payload : {};
+  const recommendations = (Array.isArray(body.recommendations) ? body.recommendations : [])
+    .filter((e): e is Record<string, unknown> => isRecord(e))
+    .map((e) => ({
+      displayId: (asString(e.displayId) ?? "").trim(),
+      name: (asString(e.name) ?? "").trim(),
+      project: (asString(e.project) ?? "").trim(),
+      url: (asString(e.url) ?? "").trim(),
+      refText: (asString(e.refText) ?? "").trim(),
+      sources: Array.isArray(e.sources)
+        ? e.sources.map((s) => (asString(s) ?? "").trim()).filter(Boolean)
+        : [],
+      score: typeof e.score === "number" ? e.score : 0,
+      ...(e.displayIdBoost === true ? { displayIdBoost: true } : {}),
+    }))
+    .filter((e) => e.displayId && e.refText);
+  return {
+    ok: true,
+    hubUrl,
+    reqId,
+    requirementTitle: (asString(body.requirementTitle) ?? "").trim(),
+    recommendations,
+    warnings: (Array.isArray(body.warnings) ? body.warnings : [])
+      .map((w) => (asString(w) ?? "").trim())
+      .filter(Boolean),
+    cacheHit: body.cacheHit === true,
+    cachedAt: typeof body.cachedAt === "number" ? body.cachedAt : 0,
+  };
+}
+
+/**
+ * ONES 候选推荐（`GET /api/ones/tasks?reqId=`）：绑定弹窗打开时现取，不做缓存。
+ * 该端点在 WORKER_PROXY_PATHS 里（GET 也转发）：hub 代理转发在线 worker 本机执行（Chrome 登录态），
+ * worker 离线时 503 明确报错，弹窗降级为纯手粘。
+ */
+export async function fetchOnesTasks(opts: {
+  reqId: string;
+  /** true = 无视进程内缓存强制回源 ONES（弹窗「刷新」）。 */
+  refresh?: boolean;
+  configUrl: string;
+  fetchJson?: FetchJson;
+  timeoutMs?: number;
+}): Promise<PanelOnesTasks> {
+  const fetchJson = opts.fetchJson ?? defaultFetchJson;
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const candidates = candidateHubUrls(opts.configUrl);
+  const query = `reqId=${encodeURIComponent(opts.reqId)}${opts.refresh ? "&refresh=true" : ""}`;
+  let lastError = "Agent Panel 不可达";
+  for (const hubUrl of candidates) {
+    try {
+      const payload = await fetchJson(`${hubUrl}/api/ones/tasks?${query}`, timeoutMs);
+      return normalizeOnesTasks(payload, hubUrl, opts.reqId);
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return {
+    ok: false,
+    hubUrl: candidates[0] ?? "",
+    reqId: opts.reqId,
+    requirementTitle: "",
+    recommendations: [],
+    warnings: [],
+    cacheHit: false,
+    cachedAt: 0,
+    error: lastError,
+  };
+}
+
+/**
+ * ONES 粘贴文本解析预览（POST /api/requirement/compliance-branch/preview 只取 onesRef）：
+ * 保存前给用户确认识别出的编号/标题；不取 branchName，桌面端不做建分支。
+ * hub 4xx 是明确答复（未识别出编号等）不换候选重试，原样透传给渲染层展示。
+ */
+export async function parseOnesRef(opts: {
+  reqId: string;
+  ones: string;
+  configUrl: string;
+  postJson?: PostJson;
+  timeoutMs?: number;
+}): Promise<PanelOnesParseResult> {
+  const posted = await postHubJson({
+    candidates: candidateHubUrls(opts.configUrl),
+    path: "/api/requirement/compliance-branch/preview",
+    body: { reqId: opts.reqId, ones: opts.ones },
+    postJson: opts.postJson ?? defaultPostJson,
+    timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
+  });
+  if ("error" in posted) {
+    return { ok: false, hubUrl: posted.hubUrl, ref: null, error: posted.error };
+  }
+  if (posted.status < 200 || posted.status >= 300) {
+    return {
+      ok: false,
+      hubUrl: posted.hubUrl,
+      ref: null,
+      error: hubErrorText(posted.status, posted.payload),
+    };
+  }
+  const body = isRecord(posted.payload) ? posted.payload : {};
+  const ref = normalizeOnesRef(body.onesRef);
+  if (!ref) {
+    return {
+      ok: false,
+      hubUrl: posted.hubUrl,
+      ref: null,
+      error: "未识别出 ONES 编号，请按「编号 + 标题 + 链接」格式粘贴完整文本",
+    };
+  }
+  return { ok: true, hubUrl: posted.hubUrl, ref };
+}
+
+/**
+ * 写 ONES 绑定（`POST /api/requirement/ones`；ones 空串 = 解绑）。
+ * 成功返回落盘后的原文与派生 ref（渲染层刷新 footer 显示）；失败不抛错，
+ * 由调用方拿 error 文案就地提示（弹窗是显式用户动作，不跟其它 IPC 的抛错约定）。
+ */
+export async function setRequirementOnes(opts: {
+  reqId: string;
+  ones: string;
+  configUrl: string;
+  postJson?: PostJson;
+  timeoutMs?: number;
+}): Promise<PanelOnesSetResult> {
+  const posted = await postHubJson({
+    candidates: candidateHubUrls(opts.configUrl),
+    path: "/api/requirement/ones",
+    body: { reqId: opts.reqId, ones: opts.ones },
+    postJson: opts.postJson ?? defaultPostJson,
+    timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
+  });
+  if ("error" in posted) {
+    return { ok: false, hubUrl: posted.hubUrl, ones: opts.ones, ref: null, error: posted.error };
+  }
+  const body = isRecord(posted.payload) ? posted.payload : {};
+  if (posted.status < 200 || posted.status >= 300 || body.ok === false) {
+    return {
+      ok: false,
+      hubUrl: posted.hubUrl,
+      ones: opts.ones,
+      ref: null,
+      error: hubErrorText(posted.status, posted.payload),
+    };
+  }
+  return {
+    ok: true,
+    hubUrl: posted.hubUrl,
+    ones: (asString(body.ones) ?? opts.ones).trim(),
+    ref: normalizeOnesRef(body.ref),
+  };
 }
 
 // ---- 发版冻结（REQ-410：标题栏直接看/切 Panel 的发版状态） ----------------

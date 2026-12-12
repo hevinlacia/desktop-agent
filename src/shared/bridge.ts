@@ -116,6 +116,10 @@ export const COMMANDS = [
   "panel_requirements",
   "panel_req_roster",
   "panel_req_set_product_tester",
+  // ONES 绑定（DSK-REQ-503）：候选推荐 / 粘贴解析 / 写绑定（空串=解绑）
+  "panel_ones_tasks",
+  "panel_ones_parse",
+  "panel_req_set_ones",
   "panel_project_requirements",
   "panel_req_status_flow",
   "panel_req_branch_names",
@@ -271,6 +275,21 @@ export interface CommandIO {
   panel_req_set_product_tester: {
     args: { reqId: string; project?: string | null; product?: string; tester?: string };
     result: { ok: boolean; error?: string };
+  };
+  /** ONES 候选推荐（DSK-REQ-503）：绑定弹窗打开时现取（refresh=true 强制回源 ONES）。 */
+  panel_ones_tasks: {
+    args: { reqId: string; refresh?: boolean };
+    result: import("./protocol").PanelOnesTasks;
+  };
+  /** ONES 粘贴文本解析预览（DSK-REQ-503）：只取 onesRef，不做建分支。 */
+  panel_ones_parse: {
+    args: { reqId: string; ones: string };
+    result: import("./protocol").PanelOnesParseResult;
+  };
+  /** 写 ONES 绑定（DSK-REQ-503）：ones 空串 = 解绑；失败抛错给渲染层提示。 */
+  panel_req_set_ones: {
+    args: { reqId: string; ones: string };
+    result: import("./protocol").PanelOnesSetResult;
   };
   /** 命令队列（REQ-402）：worker 的任务列表 / 输出尾部 / 取消。 */
   cmdq_list: { args: null; result: import("./protocol").CmdqListResult };

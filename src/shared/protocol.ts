@@ -908,6 +908,67 @@ export interface PanelRequirementBranchNames {
   error?: string;
 }
 
+/** ONES 绑定引用（hub parse_ones_ref 的派生形态，DSK-REQ-503）：绑定/解析结果里回显用。 */
+export interface PanelOnesRef {
+  /** 原文（写入 meta.md ones: 字段的完整文本）。 */
+  raw: string;
+  /** 任务链接（无链接粘贴时为 null）。 */
+  url?: string | null;
+  /** 任务编号（如 JTYC-1348467）。 */
+  label: string;
+  title?: string | null;
+  numericId?: string | null;
+}
+
+/** ONES 候选推荐条目（DSK-REQ-503）：GET /api/ones/tasks 的 recommendations 元素。 */
+export interface PanelOnesRecommendation {
+  displayId: string;
+  name: string;
+  project: string;
+  url: string;
+  /** 可直接写入 meta.md ones 字段的整段文本（编号 + 标题 + 链接），点击填入输入框。 */
+  refText: string;
+  /** 信号来源：notice（消息通知）/ manhour（登记过工时）。 */
+  sources: string[];
+  /** 按需求标题匹配度 0~1（保留两位）。 */
+  score: number;
+  /** 需求文本里已引用该编号（最强直接信号，UI 标注）。 */
+  displayIdBoost?: boolean;
+}
+
+/** ONES 候选推荐查询（DSK-REQ-503）：绑定弹窗打开时现取，不做缓存。 */
+export interface PanelOnesTasks {
+  ok: boolean;
+  hubUrl: string;
+  reqId: string;
+  requirementTitle: string;
+  recommendations: PanelOnesRecommendation[];
+  /** 单一信号源失败等降级警告（候选仍可用）。 */
+  warnings: string[];
+  cacheHit: boolean;
+  /** 候选缓存时间（毫秒时间戳，实时回源为 0）。 */
+  cachedAt: number;
+  error?: string;
+}
+
+/** ONES 粘贴文本解析预览（DSK-REQ-503）：POST compliance-branch/preview 只取 onesRef，不做建分支。 */
+export interface PanelOnesParseResult {
+  ok: boolean;
+  hubUrl: string;
+  ref: PanelOnesRef | null;
+  error?: string;
+}
+
+/** 写 ONES 绑定（DSK-REQ-503）：POST /api/requirement/ones；ones 空串 = 解绑。 */
+export interface PanelOnesSetResult {
+  ok: boolean;
+  hubUrl: string;
+  /** 落盘后的 ONES 原文（解绑为空串）。 */
+  ones: string;
+  ref: PanelOnesRef | null;
+  error?: string;
+}
+
 export interface PanelProjectRequirementBundle {
   ok: boolean;
   hubUrl: string;

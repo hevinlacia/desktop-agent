@@ -1,4 +1,4 @@
-import type { AppConfig, RemoteConfig, ServeConfig, SessionGroup, SuperAgentConfig } from "./protocol";
+import type { AppConfig, FeishuConfig, RemoteConfig, ServeConfig, SessionGroup, SuperAgentConfig } from "./protocol";
 import { DEFAULT_SUPER_AGENT_CONFIG } from "./protocol";
 
 /** 窗口尺寸下限，创建窗口时作为 minWidth / minHeight，也是 resize 的夹取下限。 */
@@ -41,6 +41,7 @@ export function defaultConfig(homeDir: string): AppConfig {
     sessionIdleSuspendMinutes: DEFAULT_SESSION_IDLE_SUSPEND_MINUTES,
     sessionHotPoolSize: DEFAULT_SESSION_HOT_POOL_SIZE,
     serve: { enabled: false, host: DEFAULT_SERVE_HOST, port: DEFAULT_SERVE_PORT, token: "" },
+    feishu: { enabled: false, allowedOpenIds: [], allowedChatIds: [], chatSessions: {} },
     remote: null,
   };
 }
@@ -81,6 +82,7 @@ export function resolveConfig(raw: unknown, homeDir: string): AppConfig {
     sessionIdleSuspendMinutes: num(raw.sessionIdleSuspendMinutes, d.sessionIdleSuspendMinutes, 0, 1440),
     sessionHotPoolSize: num(raw.sessionHotPoolSize, d.sessionHotPoolSize, 0, MAX_SESSION_POOL_SIZE),
     serve: serveConfig(raw.serve, d.serve),
+    feishu: feishuConfig(raw.feishu, d.feishu, homeDir),
     remote: remoteConfig(raw.remote),
   };
 }
@@ -94,6 +96,25 @@ function serveConfig(v: unknown, d: ServeConfig): ServeConfig {
     port: port(v.port, d.port),
     token: typeof v.token === "string" ? v.token.trim() : d.token,
   };
+}
+
+/** 飞书桥设置（DSK-REQ-504）：脏数据逐项回退；白名单/映射只留非空字符串条目；cwd 同全局一样做 ~ 展开。 */
+function feishuConfig(v: unknown, d: FeishuConfig, homeDir: string): FeishuConfig {
+  if (!isRecord(v)) return d;
+  const cwdText = text(v.cwd);
+  return {
+    enabled: bool(v.enabled, d.enabled),
+    allowedOpenIds: stringList(v.allowedOpenIds),
+    allowedChatIds: stringList(v.allowedChatIds),
+    chatSessions: stringMap(v.chatSessions),
+    cwd: cwdText ? expandHome(cwdText, homeDir) : undefined,
+  };
+}
+
+/** 字符串数组：只留非空字符串（白名单共用）。 */
+function stringList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim());
 }
 
 /** 远程目标：host 与 token 缺一不可，否则当作「没配置」（继续用本机 Agent）。 */

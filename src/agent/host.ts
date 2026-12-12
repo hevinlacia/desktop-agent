@@ -39,6 +39,8 @@ import type { AgentSession, AgentSessionRuntime, CreateAgentSessionRuntimeFactor
 import type {
   AgentEvent,
   ApprovalQueueItem,
+  BackgroundSessionResult,
+  PromptSessionResult,
   SessionIndexRow,
   SuperAgentConfig,
   SuperGroupStatus,
@@ -208,6 +210,11 @@ export class AgentHost {
   /** 被 super agent 持有的会话（已排队/正在派活）：驱逐与闲置挂起都要跳过，否则排队中的派活悬空。 */
   private readonly heldFiles = new Set<string>();
   /**
+   * 桥关注的后台会话（DSK-REQ-504 飞书桥）：清单内的池内会话事件也转发主进程
+   * （默认只转当前会话）。飞书桥靠它拿到回复文本；照 setSuperAgents 范式热推。
+   */
+  private watchedFiles = new Set<string>();
+  /**
    * super 注入的 user 消息（timestamp+文本为键）：会话文件 → 来源（`super` 派发 / `patrol` 定时巡检）。
    * 渲染层据此标「Super 派发」而不是冒充用户自己说的话。
    */
@@ -288,7 +295,10 @@ export class AgentHost {
     const existing = this.sessionSubs.get(session);
     if (existing) return existing;
     const rawUnsub = session.subscribe((event) => {
-      if (rt === this.runtime) {
+      // 转发条件：当前会话照旧；桥关注的后台会话（DSK-REQ-504）也转发——飞书桥靠这些事件
+      // 拿回复文本。事件带各自 sessionId，主进程按它路由（渲染层照旧丢弃非激活会话的迟到事件）。
+      const watched = session.sessionFile ? this.watchedFiles.has(session.sessionFile) : false;
+      if (rt === this.runtime || watched) {
         for (const mapped of mapSessionEvent(event, session.sessionId)) {
           this.trackExecSnapshot(rt, mapped);
           this.send({ kind: "event", event: mapped });
@@ -860,6 +870,16 @@ export class AgentHost {
         // 把消息转给本组编排者（DSH-REQ-479）：渲染层「发到编排者」目标切换的宿主实现。
         // 图片随消息一起转发；编排者侧来源标 super（复用 DSH-REQ-478 的排队认领）。
         return this.sendToSuperAgent(req.groupPath, req.text, req.images);
+      case "promptSession":
+        // 向指定（非激活）会话派一条消息（DSK-REQ-504 飞书桥）：编排者派活同款语义。
+        return this.promptSession(req.sessionFile, req.text);
+      case "createBackgroundSession":
+        // 后台新建会话（DSK-REQ-504 飞书桥）：入池不接当前，调用方持久化 chatId → sessionFile。
+        return this.createBackgroundSession(req.cwd, req.name);
+      case "setWatchedSessions":
+        // 同步桥关注清单（DSK-REQ-504）：清单内后台会话事件也转发主进程。
+        this.watchedFiles = new Set(req.files);
+        return null;
       case "abort":
         if (req.target === "fork") {
           if (this.fork) await this.fork.runtime.session.abort();
@@ -1217,6 +1237,61 @@ export class AgentHost {
     });
     this.siblingQueues.set(key, next);
     return next;
+  }
+
+  /**
+   * 向指定（非激活）会话派一条消息（DSK-REQ-504 飞书桥）。
+   * 编排者 sendToSuperAgent 的同款派活语义（pendingKind 守卫 + 单飞提交 + followUp 排队），
+   * 减去 super 身份查找与注入来源记录：飞书消息先按普通输入呈现（来源标记 P2）。
+   * 返回受理结果与目标会话 id：桥用 sessionId 把后续事件关联回 chatId。
+   */
+  private async promptSession(sessionFile: string, text: string): Promise<PromptSessionResult> {
+    const body = text.trim();
+    if (!body) throw new Error("派发内容为空");
+    const before = this.siblingState(sessionFile);
+    if (before.pendingKind) {
+      throw new Error(
+        before.pendingKind === "permission"
+          ? "会话正卡在授权确认上：先在桌面端处理那个对话框，再发下一条"
+          : "会话在等你回答一个问题：先在桌面端处理那个对话框，再发下一条",
+      );
+    }
+    const rt = await this.ensureSiblingRuntime(sessionFile);
+    const busy = rt.session.isStreaming || rt.session.isCompacting;
+    const accepted = await this.enqueueSibling(sessionFile, () =>
+      this.promptOn(rt.session, body, busy ? "followUp" : undefined),
+    );
+    return { accepted, sessionId: rt.session.sessionId, sessionFile };
+  }
+
+  /**
+   * 后台新建会话（DSK-REQ-504 飞书桥）：siblingSpawn 同款池登记（入池、绑扩展、不接当前），
+   * 减 super 工具注入 / 任务派发 / 侧栏广播（侧栏登记与「飞书」分组留 P2）。
+   */
+  private async createBackgroundSession(cwd?: string, name?: string): Promise<BackgroundSessionResult> {
+    const dir = cwd?.trim() || this.runtime.cwd;
+    const sm = this.pi.SessionManager.create(dir);
+    const rt = await this.pi.createAgentSessionRuntime(this.createRuntime, {
+      cwd: sm.getCwd(),
+      agentDir: this.agentDir,
+      sessionManager: sm,
+      sessionStartEvent: { type: "session_start", reason: "new" },
+    });
+    const file = rt.session.sessionFile ?? null;
+    if (!file) throw new Error("新建会话失败：宿主没有拿到会话文件（大概是 pi 的会话目录不可写）");
+    rt.setRebindSession(() => (rt === this.runtime ? this.rebind() : Promise.resolve()));
+    this.pool.set(file, { runtime: rt, lastUsedAt: Date.now(), unsub: this.subscribeRuntime(rt) });
+    await this.bindRuntime(rt);
+    this.evictIfNeeded();
+    const label = name?.trim();
+    if (label) {
+      try {
+        rt.session.setSessionName(label);
+      } catch (err) {
+        this.log("warn", `飞书会话命名失败（忽略）：${errorMessage(err)}`);
+      }
+    }
+    return { sessionId: rt.session.sessionId, sessionFile: file, cwd: sm.getCwd() };
   }
 
   /** 冷加载一个会话 runtime 用于派活（**不**接成界面当前会话）。 */

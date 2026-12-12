@@ -1,6 +1,8 @@
 import type {
   AgentEvent,
   ApprovalQueueItem,
+  BackgroundSessionResult,
+  PromptSessionResult,
   SuperAgentConfig,
   SuperScheduleItem,
   EarlierMessagesResult,
@@ -61,6 +63,22 @@ export type AgentRequest =
    */
   | { id: number; cmd: "prompt"; text: string; streamingBehavior?: "steer" | "followUp"; images?: WireImage[]; target?: "fork" }
   | { id: number; cmd: "promptSuper"; text: string; images?: WireImage[]; groupPath: string }
+  /**
+   * 向指定会话派一条消息（DSK-REQ-504 飞书桥）：目标**不是**界面当前会话。
+   * 复用编排者派活语义（ensureSiblingRuntime + 单飞队列）：受理即回，目标在跑则 followUp 排队；
+   * 卡在授权/提问时受理结果为 blocked，由调用方（桥）回文本告诉飞书侧。
+   */
+  | { id: number; cmd: "promptSession"; sessionFile: string; text: string }
+  /**
+   * 后台新建会话（DSK-REQ-504 飞书桥）：会话入池、绑扩展，但**不**接成界面当前会话，
+   * 也不广播 siblingSessionCreated（侧栏登记留 P2）。调用方负责持久化 chatId → sessionFile。
+   */
+  | { id: number; cmd: "createBackgroundSession"; cwd?: string; name?: string }
+  /**
+   * 同步「桥关注的后台会话」清单（DSK-REQ-504 飞书桥）：清单内的池内会话事件也转发给主进程
+   *（默认只转发当前会话）。照 setSuperAgents 范式热推，启动与映射变化后由主进程下发。
+   */
+  | { id: number; cmd: "setWatchedSessions"; files: string[] }
   | { id: number; cmd: "abort"; target?: "fork" }
   /** Fork 旁路会话（REQ-445）：创建 / 同步到最新位置 / 收起 / 取状态。 */
   | { id: number; cmd: "forkCreate" }
@@ -145,6 +163,10 @@ export interface AgentReplies {
   setSuperSchedules: null;
   superGroupStatus: import("./protocol").SuperGroupStatus;
   newSuperAgent: NewSessionResult;
+  /** 指定会话派活（DSK-REQ-504）：受理结果 + 会话 id（桥用它把事件关联回 chatId）。 */
+  promptSession: PromptSessionResult;
+  createBackgroundSession: BackgroundSessionResult;
+  setWatchedSessions: null;
   earlierMessages: EarlierMessagesResult;
   userMessages: { entryId: string; text: string }[];
   navigateToMessage: { editorText: string | null };

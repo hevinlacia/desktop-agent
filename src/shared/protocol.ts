@@ -330,6 +330,20 @@ export interface SessionSummary {
 /** `agent_send` 的受理结果：立即开跑 / 排队（steer、followUp）/ 被扩展命令直接处理。 */
 export type PromptOutcome = "started" | "queued" | "handled";
 
+/** 后台新建会话的结果（DSK-REQ-504 飞书桥）：会话入池但**不**接成界面当前会话。 */
+export interface BackgroundSessionResult {
+  sessionId: string;
+  sessionFile: string;
+  cwd: string;
+}
+
+/** 向指定会话派一条消息的结果（DSK-REQ-504 飞书桥）：受理结果 + 会话 id（事件关联用）。 */
+export interface PromptSessionResult {
+  accepted: PromptOutcome;
+  sessionId: string | null;
+  sessionFile: string;
+}
+
 /**
  * 手动压缩（`/compact`）的受理结果（DSK-REQ-505）：命令立即返回，压缩在后台跑。
  * 压缩含一次 LLM 摘要调用（大会话分钟级），绝不能占着子进程的串行命令队列——
@@ -385,6 +399,24 @@ export interface RemoteConfig {
   host: string;
   port: number;
   token: string;
+}
+
+/**
+ * 飞书桥（DSK-REQ-504）：飞书私聊/群 @ 机器人 → 驱动本机会话，回复回发飞书。
+ * 安全默认全部收紧：开关默认关、白名单默认空（不配 = 拒绝一切）。
+ * appSecret 刻意不入配置：运行时从 hub agent_credentials 读（env 可覆盖），不落盘。
+ */
+export interface FeishuConfig {
+  /** 总开关：false = 不建长连接（默认）。 */
+  enabled: boolean;
+  /** 发件人白名单（open_id）。私聊必配；群聊里除了群白名单也校验它。空 = 拒绝一切。 */
+  allowedOpenIds: string[];
+  /** 群白名单（chat_id）。群聊必配；空 = 所有群都不响应。 */
+  allowedChatIds: string[];
+  /** 会话映射：chatId → 会话文件路径。私聊/群各自一条会话，重启保持。 */
+  chatSessions: Record<string, string>;
+  /** 新建会话的工作目录；空 = 沿用全局 cwd。 */
+  cwd?: string;
 }
 
 /** 定位一个模型：provider + 模型 id。 */
@@ -515,6 +547,8 @@ export interface AppConfig {
    * 远程实例接管（方案 A：工具仍在本机执行）。
    */
   serve: ServeConfig;
+  /** 飞书桥（DSK-REQ-504）：默认关闭。 */
+  feishu: FeishuConfig;
   /** 远程连接目标：非空时不再拉起本机 Agent，而是连到对端 serve 实例。 */
   remote: RemoteConfig | null;
   /** Agent Panel 地址（右侧需求栏用）。空串 = 自动探测（env → 内网 → tailnet）。 */

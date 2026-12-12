@@ -10,12 +10,14 @@ import { localLink } from "./agentLink";
 import type {
   AgentEvent,
   ApprovalQueueItem,
+  BackgroundSessionResult,
   EarlierMessagesResult,
   ExtensionUiResponse,
   ForkSessionInfo,
   ModelInfo,
   NewSessionResult,
   PromptOutcome,
+  PromptSessionResult,
   SessionState,
   SessionStats,
   SessionSummary,
@@ -333,6 +335,26 @@ export class AgentProcess {
   /** 在分组目录里新建 super agent 会话（宿主会给它的运行时注入跨会话工具）。 */
   newSuperAgent(cwd: string) {
     return this.send<NewSessionResult>((id) => ({ id, cmd: "newSuperAgent", cwd }));
+  }
+
+  /** 向指定（非激活）会话派一条消息（DSK-REQ-504 飞书桥）：编排者派活同款语义。 */
+  promptSession(sessionFile: string, text: string) {
+    return this.send<PromptSessionResult>((id) => ({ id, cmd: "promptSession", sessionFile, text }));
+  }
+
+  /** 后台新建会话（DSK-REQ-504 飞书桥）：入池绑扩展，不接成界面当前会话。 */
+  createBackgroundSession(cwd?: string, name?: string) {
+    return this.send<BackgroundSessionResult>((id) => ({
+      id,
+      cmd: "createBackgroundSession",
+      ...(cwd ? { cwd } : {}),
+      ...(name ? { name } : {}),
+    }));
+  }
+
+  /** 同步桥关注的后台会话清单（DSK-REQ-504）：清单内事件也转发主进程。 */
+  setWatchedSessions(files: string[]) {
+    return this.send<void>((id) => ({ id, cmd: "setWatchedSessions", files }));
   }
 
   /** super agent 运行参数（REQ-443 P2）：即时生效，不重启。 */

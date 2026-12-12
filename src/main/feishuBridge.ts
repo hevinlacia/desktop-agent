@@ -52,6 +52,11 @@ export interface FeishuBridgeDeps {
   ): Promise<{ sessionId: string; sessionFile: string; cwd: string }>;
   /** 同步桥关注的后台会话清单（子进程 setWatchedSessions 命令）。 */
   setWatchedSessions(files: string[]): Promise<void>;
+  /**
+   * 解析/自愈编排者目标（P2）：映射有效返回其会话文件；映射缺失或死映射（编排者建了但没发过
+   * 消息、pi 未落盘）时新建分组编排者并持久化映射；分组不存在或创建失败返回 null。
+   */
+  resolveSuperTarget(groupId: string): Promise<string | null>;
   /** agent 事件订阅（停止桥时用 delete 退订）。 */
   events: { add(tap: (event: AgentEvent) => void): void; delete(tap: (event: AgentEvent) => void): void };
   /** 每次事件现读配置（白名单/映射改动即时生效）。 */
@@ -222,17 +227,16 @@ export class FeishuBridge {
   /** 解析/新建会话 → 确保关注 → 派发。任何失败都以文本回给飞书侧（不静默吞）。 */
   private async dispatch(chatId: string, text: string, cfg: AppConfig["feishu"]): Promise<void> {
     try {
-      // 路由优先级（P2）：显式 chatSessions → targetGroupId 指向的分组编排者 → 新建后台会话。
+      // 路由优先级（P2）：显式 chatSessions → targetGroupId 指向的分组编排者（缺失/死映射自愈新建）→ 新建后台会话。
       let sessionFile = resolveChatSession(chatId, cfg, (p) => fs.existsSync(p));
       if (!sessionFile && cfg.targetGroupId) {
-        const superFile = this.deps.getConfig().superAgents?.[cfg.targetGroupId];
-        if (superFile && fs.existsSync(superFile)) {
-          sessionFile = superFile;
-          this.deps.log("info", `[feishu] ${chatId} 路由到分组编排者（${cfg.targetGroupId}）`);
-        } else {
-          await this.sendText(chatId, `⚠️ 目标分组（${cfg.targetGroupId}）没有配置编排者，或其会话文件已不存在`);
+        const superFile = await this.deps.resolveSuperTarget(cfg.targetGroupId);
+        if (!superFile) {
+          await this.sendText(chatId, `⚠️ 目标分组（${cfg.targetGroupId}）没有可用的编排者（创建失败或分组不存在）`);
           return;
         }
+        sessionFile = superFile;
+        this.deps.log("info", `[feishu] ${chatId} 路由到分组编排者（${cfg.targetGroupId}）→ ${superFile}`);
       }
       if (!sessionFile) {
         const created = await this.deps.createBackgroundSession(cfg.cwd || undefined, `feishu:${chatId.slice(-6)}`);

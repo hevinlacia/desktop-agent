@@ -336,6 +336,24 @@ function feishuBridgeDeps(): FeishuBridgeDeps {
     promptSession: (sessionFile, text, source) => agent.promptSession(sessionFile, text, source),
     createBackgroundSession: (cwd, name) => agent.createBackgroundSession(cwd, name),
     setWatchedSessions: (files) => agent.setWatchedSessions(files),
+    resolveSuperTarget: async (groupId) => {
+      const cfg = getConfig();
+      const group = cfg.groups.find((g) => g.id === groupId);
+      if (!group) return null;
+      const mapped = cfg.superAgents?.[groupId];
+      if (mapped && fs.existsSync(mapped)) return mapped;
+      // 映射缺失/死映射（编排者建了但没发过消息，pi 未落盘，启动对账会清掉）：新建分组编排者
+      // 并持久化映射 + 热推子进程。注意 newSuperAgent 走渲染层建编排者的同一条路径，会把新会话
+      // 接成界面当前会话——编排者首次启用时用户正在看的会话会被切走一次，属既有语义。
+      const created = await agent.newSuperAgent(group.path);
+      const file = created.sessionFile;
+      if (!file) return null;
+      const superAgents = { ...(cfg.superAgents ?? {}), [groupId]: file };
+      saveConfig({ ...cfg, superAgents });
+      await agent.setSuperAgents(superAgents);
+      console.log(`[feishu] 已为目标分组新建编排者会话：${groupId} → ${file}`);
+      return file;
+    },
     events: {
       add: (tap) => agent.onEvent.add(tap),
       delete: (tap) => agent.onEvent.delete(tap),

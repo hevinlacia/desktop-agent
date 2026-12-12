@@ -270,7 +270,8 @@ export class AgentHost {
       // super agent（REQ-443）：只有它的运行时拿到跨会话工具，普通会话不注入。
       ...(superTarget ? { customTools: this.superTools(target) } : {}),
     });
-    // super 会话统一叫「分组组长」（REQ-443）：老会话没名字的在这里补齐，新建的也走这条，
+    // super 会话统一叫「编排者」（REQ-443 + DSK-REQ-504：与渲染层 sessionLabel.SUPER_AGENT_TITLE 统一；
+    // 旧名「分组组长」已弃用）：老会话没名字的在这里补齐，新建的也走这条，
     // 这样终端 / 历史 / 侧栏看到的是同一个名字（侧栏另有同值兜底）。
     if (superTarget && !created.session.sessionName) {
       try {
@@ -2851,8 +2852,9 @@ function sanitizeScheduleGroups(raw: unknown): Record<string, SuperSchedule[]> {
   return out;
 }
 
-/** super agent 会话的统一名字（REQ-443）：与渲染层 sessionLabel.SUPER_AGENT_TITLE 保持一致。 */
-const SUPER_AGENT_TITLE = "分组组长";
+/** super agent 会话的统一名字（REQ-443）：与渲染层 sessionLabel.SUPER_AGENT_TITLE 保持一致
+ *  （2026-12-12 统一为「编排者」——此前宿主「分组组长」/渲染层「编排者」漂移，DSK-REQ-504 实测发现）。 */
+const SUPER_AGENT_TITLE = "编排者";
 
 /** 巡检指令（REQ-443 P2）：固定文本，只让它看状态、只报变化，避免每轮都长篇汇报。 */
 const PATROL_PROMPT =

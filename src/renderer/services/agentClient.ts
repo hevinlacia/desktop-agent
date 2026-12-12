@@ -176,6 +176,12 @@ export const agentClient = {
     product?: string;
     tester?: string;
   }) => call("panel_req_set_product_tester", args),
+  /** ONES 候选推荐（DSK-REQ-503）：绑定弹窗打开时现取；失败抛错，弹窗降级为纯手粘。 */
+  onesTasks: (reqId: string, refresh?: boolean) => call("panel_ones_tasks", { reqId, refresh }),
+  /** ONES 粘贴文本解析预览（DSK-REQ-503）：保存前确认识别出的编号/标题；失败抛错（含 hub 原因）。 */
+  onesParse: (reqId: string, ones: string) => call("panel_ones_parse", { reqId, ones }),
+  /** 写 ONES 绑定（DSK-REQ-503）：ones 空串 = 解绑。失败抛错，弹窗就地提示。 */
+  setRequirementOnes: (reqId: string, ones: string) => call("panel_req_set_ones", { reqId, ones }),
   setRequirementStatus: (reqId: string, status: string, note?: string) =>
     call("panel_req_set_status", { reqId, status, note }),
   /**

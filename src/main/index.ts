@@ -51,6 +51,9 @@ import {
   fetchRequirementRoster,
   fetchSessionRequirements,
   setRequirementProductTester,
+  fetchOnesTasks,
+  parseOnesRef,
+  setRequirementOnes,
   generateRequirementDiff,
   setRequirementStatus,
   setRequirementUserDriven,
@@ -520,6 +523,24 @@ function createHandlers(): CommandHandlers {
       });
       if (!res.ok) throw new Error(res.error ?? "写入失败");
       return { ok: true };
+    },
+    // ONES 候选推荐（DSK-REQ-503）：绑定弹窗打开时现取；失败抛错给弹窗降级为纯手粘。
+    panel_ones_tasks: async ({ reqId, refresh }) => {
+      const res = await fetchOnesTasks({ reqId, refresh, configUrl: getConfig().panelUrl });
+      if (!res.ok) throw new Error(res.error ?? "获取 ONES 候选失败");
+      return res;
+    },
+    // ONES 粘贴文本解析预览（DSK-REQ-503）：保存前确认识别出的编号/标题。
+    panel_ones_parse: async ({ reqId, ones }) => {
+      const res = await parseOnesRef({ reqId, ones, configUrl: getConfig().panelUrl });
+      if (!res.ok) throw new Error(res.error ?? "解析失败");
+      return res;
+    },
+    // 写 ONES 绑定（DSK-REQ-503）：ones 空串 = 解绑；失败抛错给弹窗就地提示。
+    panel_req_set_ones: async ({ reqId, ones }) => {
+      const res = await setRequirementOnes({ reqId, ones, configUrl: getConfig().panelUrl });
+      if (!res.ok) throw new Error(res.error ?? "写入失败");
+      return res;
     },
     // 需求「亲自控制」标记（DSH-REQ-481）：桌面勾选属人工（source=manual）；失败抛给渲染层
     // 以便回滚勾选（这句是用户点的，必须能感知失败）。

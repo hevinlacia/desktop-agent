@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   ExternalLink,
   FileDiff,
+  Link2,
   Loader2,
   RefreshCw,
   Rocket,
@@ -45,6 +46,7 @@ import {
   type PanelTab,
 } from "@/lib/panelTabMemory";
 import { CmdqPanel } from "./CmdqPanel";
+import { OnesBindDialog } from "./OnesBindDialog";
 import { ReqBranchCard } from "./ReqBranchCard";
 import { ReqStatusPicker } from "./ReqStatusPicker";
 import { ApprovalPanel } from "./ApprovalPanel";
@@ -455,6 +457,12 @@ export function RequirementPanel() {
    */
   const [branchCard, setBranchCard] = useState<{ reqId: string; title: string } | null>(null);
 
+  /**
+   * ONES 绑定弹窗（DSK-REQ-503）：底部 ONES 行打开——未绑定灰字可点，已绑定标签旁小入口。
+   * 数据（候选推荐/解析/写入）由弹窗自己拉 hub；保存成功后回读刷新 footer 显示。
+   */
+  const [onesBindReqId, setOnesBindReqId] = useState<string | null>(null);
+
   /** 右侧栏视图：需求（会话绑定）/ 队列（cmdq 任务）/ 审批（待用户裁决的事项）。 */
   const [panelTab, setPanelTab] = useState<PanelTab>(readGlobalTab);
 
@@ -806,12 +814,32 @@ export function RequirementPanel() {
               onClose={() => setBranchCard(null)}
             />
           )}
+          {/* ONES 绑定弹窗（DSK-REQ-503）：底部 ONES 行打开；保存成功回读刷新 footer。 */}
+          {onesBindReqId && (
+            <OnesBindDialog
+              reqId={onesBindReqId}
+              title={selectedReq?.id === onesBindReqId ? selectedReq.title : undefined}
+              currentOnes={selectedReq?.id === onesBindReqId ? selectedReq.ones : null}
+              currentLabel={
+                selectedReq?.id === onesBindReqId
+                  ? selectedReq.onesRef?.label || deriveOnesLabel(selectedReq.ones)
+                  : ""
+              }
+              onClose={() => setOnesBindReqId(null)}
+              onSaved={() => void reload({ silent: true })}
+            />
+          )}
           {/* 底部动作条（REQ-391）：针对当前选中需求；卡片内不再放按钮 */}
           {selectedReq && (
             <SelectedReqActions req={selectedReq} hubUrl={hubUrl} />
           )}
-          {/* 右下角：当前选中需求的关键信息（REQ-386，目前只有 ONES 编号，后续可扩展） */}
-          {selectedReq && <SelectedReqFooter req={selectedReq} />}
+          {/* 右下角：当前选中需求的关键信息（REQ-386）：ONES 绑定行（DSK-REQ-503 起可点弹窗） */}
+          {selectedReq && (
+            <SelectedReqFooter
+              req={selectedReq}
+              onOpenBind={() => setOnesBindReqId(selectedReq.id)}
+            />
+          )}
           {/* 关联产品/测试下拉（DSK-REQ-494）：针对当前选中需求，选项名单在 hub 设置页维护 */}
           {selectedReq && hubUrl && (
             <ProductTesterPicker req={selectedReq} onSaved={() => void reload({ silent: true })} />
@@ -992,13 +1020,6 @@ function RequirementCard({
 export { statusClass, formatUpdated };
 export type { PanelRequirement };
 
-/**
- * 卡片底部的 ONES 关联行（REQ-383/384）。
- *
- * - 绑定：`ONES JTYC-1348772` 可点击复制编号（点击后短暂显示「已复制」），hover 提示给原文全文；
- * - 未绑定：灰字「ONES 未绑定」，提示去面板需求页 / meta.md 的 `ones:` 登记；
- * - 兜底：旧版 hub 只回 `ones` 原文不回 structured onesRef 时，前端从原文里取编号与标题。
- */
 /**
  * 侧栏底部动作条（REQ-391）：差异 / 审查 / 上线 / 跳转，全部针对**当前选中**的需求。
  * 卡片里不再重复放按钮，侧栏底部一行到底，列表区更干净。
@@ -1292,7 +1313,15 @@ function ProductTesterPicker({
   );
 }
 
-function SelectedReqFooter({ req }: { req: PanelRequirement }) {
+/**
+ * 卡片底部的 ONES 关联行（REQ-383/384；DSK-REQ-503 起可打开绑定弹窗）。
+ *
+ * - 绑定：`ONES JTYC-1348772` 可点击复制编号（点击后短暂显示「已复制」），hover 提示给原文全文；
+ *   标签旁加小入口（Link2 图标）打开绑定弹窗换绑/解绑（复制行为不变，用户拍板）；
+ * - 未绑定：灰字「ONES 未绑定」可点，直接打开绑定弹窗（候选推荐 + 粘贴解析 + 保存）；
+ * - 兜底：旧版 hub 只回 `ones` 原文不回 structured onesRef 时，前端从原文里取编号与标题。
+ */
+function SelectedReqFooter({ req, onOpenBind }: { req: PanelRequirement; onOpenBind: () => void }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -1306,8 +1335,16 @@ function SelectedReqFooter({ req }: { req: PanelRequirement }) {
   if (!label) {
     return (
       <div
-        className="flex items-center border-t border-border-subtle px-2 py-1 text-[10px] leading-none text-ink-muted/40"
-        title={`${req.id} 未绑定 ONES：在面板需求页「ONES 关联」或 meta.md 的 ones: 字段登记`}
+        data-role="ones-footer-unbound"
+        role="button"
+        aria-pressed={false}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenBind();
+        }}
+        className="flex cursor-pointer items-center border-t border-border-subtle px-2 py-1 text-[10px] leading-none text-ink-muted/40 transition hover:bg-surface-sunken hover:text-ink-muted"
+        title={`点击绑定 ONES：${req.id} 尚未关联 ONES 任务，弹窗内可从候选选择或粘贴任务文本`}
       >
         ONES 未绑定
       </div>
@@ -1344,6 +1381,21 @@ function SelectedReqFooter({ req }: { req: PanelRequirement }) {
       {taskTitle && (
         <span className="min-w-0 truncate text-ink-muted/50">{taskTitle}</span>
       )}
+      {/* 换绑/解绑入口（DSK-REQ-503）：小图标；点击复制编号的行为不变 */}
+      <span
+        data-role="ones-footer-edit"
+        role="button"
+        aria-pressed={false}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenBind();
+        }}
+        title={`换绑 / 解绑 ONES（当前 ${label}）`}
+        className="shrink-0 cursor-pointer rounded p-px text-ink-muted/30 transition hover:bg-surface-sunken hover:text-ink-muted"
+      >
+        <Link2 size={9} />
+      </span>
     </div>
   );
 }

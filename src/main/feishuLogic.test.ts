@@ -1,0 +1,167 @@
+import { describe, expect, it } from "vitest";
+import type { AgentEvent, FeishuConfig } from "../shared/protocol";
+import {
+  checkWhitelist,
+  clampReply,
+  extractText,
+  feedEvent,
+  MAX_REPLY_CHARS,
+  newReplyBuffer,
+  resolveChatSession,
+  SeenEvents,
+  type FeishuIncoming,
+} from "./feishuLogic";
+
+const CFG: FeishuConfig = {
+  enabled: true,
+  allowedOpenIds: ["ou_owner"],
+  allowedChatIds: ["oc_group_ok"],
+  chatSessions: { oc_chat_alive: "/sessions/alive.jsonl", oc_chat_dead: "/sessions/gone.jsonl" },
+};
+
+function msg(overrides: Partial<FeishuIncoming> = {}): FeishuIncoming {
+  return {
+    eventId: "ev_1",
+    messageId: "om_1",
+    chatId: "oc_dm",
+    chatType: "p2p",
+    messageType: "text",
+    senderOpenId: "ou_owner",
+    content: '{"text":"你好"}',
+    ...overrides,
+  };
+}
+
+describe("checkWhitelist（DSK-REQ-504）", () => {
+  it("私聊：发件人在白名单即放行", () => {
+    expect(checkWhitelist(msg(), CFG)).toEqual({ ok: true });
+  });
+
+  it("私聊：发件人不在白名单/缺 open_id 拒绝", () => {
+    expect(checkWhitelist(msg({ senderOpenId: "ou_stranger" }), CFG).ok).toBe(false);
+    expect(checkWhitelist(msg({ senderOpenId: null }), CFG).ok).toBe(false);
+  });
+
+  it("群聊：群与发件人双白名单，缺一即拒", () => {
+    expect(checkWhitelist(msg({ chatId: "oc_group_ok", chatType: "group" }), CFG)).toEqual({ ok: true });
+    expect(checkWhitelist(msg({ chatId: "oc_group_bad", chatType: "group" }), CFG).ok).toBe(false);
+    const stranger = checkWhitelist(msg({ chatId: "oc_group_ok", chatType: "group", senderOpenId: "ou_x" }), CFG);
+    expect(stranger.ok).toBe(false);
+  });
+
+  it("安全默认：白名单为空 = 拒绝一切", () => {
+    const empty: FeishuConfig = { ...CFG, allowedOpenIds: [], allowedChatIds: [] };
+    expect(checkWhitelist(msg(), empty).ok).toBe(false);
+  });
+});
+
+describe("extractText", () => {
+  it("解析 text 内容并剥离 @ 提及（群聊 @机器人）", () => {
+    expect(extractText(msg({ content: '{"text":"@_user_1 帮我查下构建"}' }))).toBe("帮我查下构建");
+    expect(extractText(msg())).toBe("你好");
+  });
+
+  it("非文本消息 / 脏 JSON / 缺 text 字段返回 null", () => {
+    expect(extractText(msg({ messageType: "image", content: '{"image_key":"img_v2"}' }))).toBeNull();
+    expect(extractText(msg({ content: "not-json" }))).toBeNull();
+    expect(extractText(msg({ content: '{"foo":1}' }))).toBeNull();
+  });
+});
+
+describe("resolveChatSession", () => {
+  it("映射存在且文件在 → 返回会话文件", () => {
+    expect(resolveChatSession("oc_chat_alive", CFG, () => true)).toBe("/sessions/alive.jsonl");
+  });
+
+  it("没映射过 / 文件已不存在 → null（需新建）", () => {
+    expect(resolveChatSession("oc_new", CFG, () => true)).toBeNull();
+    expect(resolveChatSession("oc_chat_dead", CFG, () => false)).toBeNull();
+  });
+});
+
+describe("clampReply", () => {
+  it("不超限原样返回（含 trim）", () => {
+    expect(clampReply("  hi  ")).toBe("hi");
+  });
+
+  it("超限截断并标注", () => {
+    const long = "x".repeat(MAX_REPLY_CHARS + 100);
+    const out = clampReply(long);
+    expect(out.length).toBeLessThan(long.length);
+    expect(out).toContain("过长已截断");
+  });
+});
+
+describe("回复缓冲状态机（feedEvent）", () => {
+  const SID = "s1";
+  const started: AgentEvent = { type: "runStarted", sessionId: SID };
+  const emptyAssistant: AgentEvent = {
+    type: "messageCommitted",
+    sessionId: SID,
+    message: { role: "assistant", blocks: [], timestamp: 1 },
+  };
+  const textAssistant: AgentEvent = {
+    type: "messageCommitted",
+    sessionId: SID,
+    message: { role: "assistant", blocks: [{ type: "text", text: "答案" }], timestamp: 2 },
+  };
+  const settled: AgentEvent = { type: "runSettled", sessionId: SID, aborted: false };
+
+  it("runStarted 清空 → messageCommitted 取 assistant 文本 → runSettled 结算", () => {
+    const buffer = newReplyBuffer();
+    expect(feedEvent(buffer, started)).toBeNull();
+    expect(feedEvent(buffer, emptyAssistant)).toBeNull(); // pi 的空首条要跳过
+    expect(feedEvent(buffer, textAssistant)).toBeNull();
+    expect(feedEvent(buffer, settled)).toBe("答案");
+  });
+
+  it("无文本输出结算为空串（区别于未结算的 null）；aborted 标记透传", () => {
+    const buffer = newReplyBuffer();
+    feedEvent(buffer, started);
+    expect(feedEvent(buffer, { type: "runSettled", sessionId: SID, aborted: true })).toBe("");
+    expect(buffer.aborted).toBe(true);
+  });
+
+  it("多轮 assistant 文本：后到的权威值覆盖", () => {
+    const buffer = newReplyBuffer();
+    feedEvent(buffer, started);
+    feedEvent(buffer, textAssistant);
+    const second: AgentEvent = {
+      type: "messageCommitted",
+      sessionId: SID,
+      message: { role: "assistant", blocks: [{ type: "text", text: "更正：答案2" }], timestamp: 3 },
+    };
+    feedEvent(buffer, second);
+    expect(feedEvent(buffer, settled)).toBe("更正：答案2");
+  });
+
+  it("非 assistant 消息不进缓冲", () => {
+    const buffer = newReplyBuffer();
+    feedEvent(buffer, started);
+    feedEvent(buffer, {
+      type: "messageCommitted",
+      sessionId: SID,
+      message: { role: "user", text: "问题", images: 0, timestamp: 1 },
+    });
+    expect(feedEvent(buffer, settled)).toBe("");
+  });
+});
+
+describe("SeenEvents", () => {
+  it("重复 id 返回 true；无 id 永远视为新事件", () => {
+    const seen = new SeenEvents();
+    expect(seen.checkAndAdd("a")).toBe(false);
+    expect(seen.checkAndAdd("a")).toBe(true);
+    expect(seen.checkAndAdd(undefined)).toBe(false);
+    expect(seen.checkAndAdd(undefined)).toBe(false);
+  });
+
+  it("容量淘汰最早的", () => {
+    const seen = new SeenEvents(2);
+    seen.checkAndAdd("a");
+    seen.checkAndAdd("b");
+    expect(seen.checkAndAdd("c")).toBe(false); // 挤掉 a
+    expect(seen.checkAndAdd("b")).toBe(true); // b 仍在窗口内
+    expect(seen.checkAndAdd("a")).toBe(false); // a 已被淘汰，重新视为新事件
+  });
+});

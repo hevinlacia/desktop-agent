@@ -10,6 +10,7 @@ import path from "node:path";
 import { AgentProcess } from "./agentProcess";
 import { remoteLink } from "./agentLink";
 import { currentServe, restartServe, type ServeRuntimeDeps } from "./serve";
+import { restartFeishuBridge, stopFeishuBridge, type FeishuBridgeDeps } from "./feishuBridge";
 import { configPath, getConfig, loadConfig, saveConfig } from "./config";
 import { legacyKWinWarning } from "./legacy";
 import { registerIpc, type CommandHandlers } from "./ipc";
@@ -174,12 +175,17 @@ function wireAppEvents(): void {
     event.preventDefault();
     unregisterShortcuts();
     const startedAt = Date.now();
-    void agent
-      .shutdown()
-      .catch((err: unknown) => console.error("Agent 关闭失败：", err))
+    // 先停飞书桥（不再受理新消息），再收 Agent（等会话落盘）。
+    void stopFeishuBridge()
+      .catch((err: unknown) => console.error("飞书桥关闭失败：", err))
       .finally(() => {
-        console.log(`[quit] Agent 已收尾（${Date.now() - startedAt}ms），退出`);
-        app.exit();
+        void agent
+          .shutdown()
+          .catch((err: unknown) => console.error("Agent 关闭失败：", err))
+          .finally(() => {
+            console.log(`[quit] Agent 已收尾（${Date.now() - startedAt}ms），退出`);
+            app.exit();
+          });
       });
   });
 
@@ -324,6 +330,39 @@ async function maybeStartServe(config: AppConfig, forceByFlag: boolean): Promise
   await restartServe(serveDeps(), config, { forceByFlag });
 }
 
+/** 飞书桥运行时依赖：派活走子进程命令，事件/配置/持久化交回宿主这一层。 */
+function feishuBridgeDeps(): FeishuBridgeDeps {
+  return {
+    promptSession: (sessionFile, text) => agent.promptSession(sessionFile, text),
+    createBackgroundSession: (cwd, name) => agent.createBackgroundSession(cwd, name),
+    setWatchedSessions: (files) => agent.setWatchedSessions(files),
+    events: {
+      add: (tap) => agent.onEvent.add(tap),
+      delete: (tap) => agent.onEvent.delete(tap),
+    },
+    getConfig: () => getConfig(),
+    persistChatSession: (chatId, sessionFile) => {
+      const cfg = getConfig();
+      saveConfig({
+        ...cfg,
+        feishu: { ...cfg.feishu, chatSessions: { ...cfg.feishu.chatSessions, [chatId]: sessionFile } },
+      });
+      console.log(`[feishu] 会话映射已持久化：${chatId} → ${sessionFile}`);
+    },
+    log: (level, message) => {
+      if (level === "error") console.error(message);
+      else if (level === "warn") console.warn(message);
+      else console.log(message);
+    },
+    bootError: (message) => sendBootError(message),
+  };
+}
+
+/** 启动 / 停止飞书桥（DSK-REQ-504）：具体语义全在 feishuBridge.ts 的 restartFeishuBridge。 */
+async function maybeStartFeishu(config: AppConfig): Promise<void> {
+  await restartFeishuBridge(feishuBridgeDeps(), config);
+}
+
 async function boot(): Promise<void> {
   const loaded = loadConfig();
   const config = loaded.config;
@@ -361,6 +400,9 @@ async function boot(): Promise<void> {
   }
 
   await maybeStartServe(config, wantsServe(process.argv));
+
+  // 飞书桥（DSK-REQ-504）：enabled 且本机模式下才建长连接；自检/远程模式在 restart 内部强制跳过。
+  await maybeStartFeishu(config);
 
   // 端到端自检：跑完直接退出，退出码即结果。
   const selfTestDir = process.env.DESKTOP_AGENT_SELFTEST;
@@ -793,6 +835,15 @@ function applyConfig(next: AppConfig): AppConfig {
     setTimeout(() => {
       void maybeStartServe(saved, false).catch((err: unknown) =>
         sendBootError(`serve 重绑失败：${errorMessage(err)}`),
+      );
+    }, 0);
+  }
+
+  // 飞书桥配置变化（DSK-REQ-504）：开关/白名单/映射任一改动都重绑（照 serve 范式延时一拍）。
+  if (JSON.stringify(saved.feishu) !== JSON.stringify(prev.feishu)) {
+    setTimeout(() => {
+      void maybeStartFeishu(saved).catch((err: unknown) =>
+        sendBootError(`飞书桥重绑失败：${errorMessage(err)}`),
       );
     }, 0);
   }

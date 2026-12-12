@@ -135,3 +135,35 @@ describe("super agent 运行参数（REQ-443 P2）", () => {
     expect(cfg.superAgents).toEqual({ a: "/s/a.jsonl" });
   });
 });
+
+describe("飞书桥配置（DSK-REQ-504）", () => {
+  it("缺省：关闭、白名单空、映射空（安全默认：不配 = 不启用不响应）", () => {
+    const cfg = resolveConfig(null, "/home/u");
+    expect(cfg.feishu).toEqual({ enabled: false, allowedOpenIds: [], allowedChatIds: [], chatSessions: {} });
+  });
+
+  it("白名单只留非空字符串且去首尾空白；映射只留 string→非空字符串", () => {
+    const cfg = resolveConfig(
+      {
+        feishu: {
+          enabled: true,
+          allowedOpenIds: ["ou_xxx", "  ", 42, " ou_yyy "],
+          allowedChatIds: ["oc_1", ""],
+          chatSessions: { oc_1: "/s/a.jsonl", bad: "", num: 7 },
+          cwd: "~/work",
+        },
+      },
+      "/home/u",
+    );
+    expect(cfg.feishu.enabled).toBe(true);
+    expect(cfg.feishu.allowedOpenIds).toEqual(["ou_xxx", "ou_yyy"]);
+    expect(cfg.feishu.allowedChatIds).toEqual(["oc_1"]);
+    expect(cfg.feishu.chatSessions).toEqual({ oc_1: "/s/a.jsonl" });
+    expect(cfg.feishu.cwd).toBe("/home/u/work");
+  });
+
+  it("feishu 节不是对象或 cwd 为空时逐项回默认", () => {
+    expect(resolveConfig({ feishu: "开" }, "/home/u").feishu.enabled).toBe(false);
+    expect(resolveConfig({ feishu: { cwd: "   " } }, "/home/u").feishu.cwd).toBeUndefined();
+  });
+});
